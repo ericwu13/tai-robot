@@ -52,7 +52,8 @@ def _bot(base, name, trades, *, retired=False):
         "point_value": PV, "target_interval": 900, "trading_mode": "auto",
         "broker": {"trades": trades, "position_size": 0}}), encoding="utf-8")
     if retired:
-        old = time.time() - 30 * 86400
+        # The age must be relative to the pinned NOW, not the real clock, or the test becomes a date bomb.
+        old = NOW.timestamp() - 30 * 86400
         for f in d.iterdir():
             os.utime(f, (old, old))
     return d
