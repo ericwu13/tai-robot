@@ -220,6 +220,28 @@ def test_monday_quiet_pass_continues_the_net(tmp_path):
     assert state["session_net"] == pytest.approx(-0.6 * decay, abs=1e-4)
 
 
+def test_quiet_monday_writes_nothing_article_pass_writes_the_vote(tmp_path):
+    """A hold can leave |session_net| past 0.85 with no vote on disk.
+    The quiet Monday pass keeps v2_active_vote empty and writes nothing.
+    The next pass that scores same-direction news writes Monday's vote."""
+    state, _, vote_file = _run(
+        tmp_path, _SAT, _live_state(_MON_KEY, -1.0, ""), articles=[])
+    assert abs(state["session_net"]) > 0.85
+    assert state["v2_active_vote"] == ""
+    assert not vote_file.exists()
+
+    state, _, vote_file = _run(tmp_path, _MON_05, state, articles=[])
+    assert state["v2_active_vote"] == ""
+    assert not vote_file.exists()
+
+    state, _, vote_file = _run(
+        tmp_path, _MON_05 + timedelta(minutes=30), state, pipe=_pipe(_EVENT))
+    vote = read_regime_vote(vote_file, _MON_KEY)
+    assert vote is not None and vote.direction == "trending-down"
+    assert state["session_key"] == _MON_KEY
+    assert state["v2_active_vote"] == "trending-down"
+
+
 def test_weekend_sequence_holds_then_monday_continues(tmp_path):
     state, _, vote_file = _run(tmp_path, _SAT, {"seen_guids": []})
     sat_net = state["session_net"]

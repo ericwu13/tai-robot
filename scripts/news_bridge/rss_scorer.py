@@ -1631,7 +1631,8 @@ def _run_v2_live(
             )
             state["session_key"] = session_key
             state["session_net"] = routing.session_net
-            state["v2_active_vote"] = "" if hold else (routing.vote_direction or "")
+            state["v2_active_vote"] = (
+                "" if (hold or not active_vote) else (routing.vote_direction or ""))
             if not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
                 print(
                     f"  VOTE WITHDRAWN: session net {routing.session_net:+.2f} "
