@@ -1367,7 +1367,7 @@ def check_once(cfg: dict, state: dict, vote_out: str,
             print(f"  VOTE WRITTEN: {direction} for {session_key} -> {vote_out}")
         except Exception as e:  # noqa: BLE001
             print(f"  vote write failed: {type(e).__name__}: {e}")
-    elif not direction and not api_error and not hold and withdraw_w3_vote(vote_out, session_key):
+    elif not direction and not api_error and withdraw_w3_vote(vote_out, session_key):
         print(f"  VOTE WITHDRAWN: session net {cum:+.2f} back under "
               f"±{SESSION_VOTE_THRESHOLD} -> removed W3 vote")
 
@@ -1610,11 +1610,13 @@ def _run_v2_live(
         state["session_net"] = 0.0
         state["session_peak"] = 0.0
         state["v2_active_vote"] = ""
-        if not hold:
-            withdraw_w3_vote(vote_out, session_key)  # quiet pass skips withdraw once both are empty
+        withdraw_w3_vote(vote_out, session_key)  # quiet pass skips withdraw once both are empty
+    # Snapshot the standing vote before a hold clears it, so this pass's
+    # router sees the same active vote master would. The value stored
+    # afterwards is still forced to "" while held.
+    active_vote = str(state.get("v2_active_vote") or "")
     if hold:
         state["v2_active_vote"] = ""
-    active_vote = str(state.get("v2_active_vote") or "")
 
     if not guid_new:
         state["last_dup_stories"] = 0
@@ -1630,7 +1632,7 @@ def _run_v2_live(
             state["session_key"] = session_key
             state["session_net"] = routing.session_net
             state["v2_active_vote"] = "" if hold else (routing.vote_direction or "")
-            if not hold and not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
+            if not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
                 print(
                     f"  VOTE WITHDRAWN: session net {routing.session_net:+.2f} "
                     f"decayed below withdraw threshold -> removed W3 vote"
@@ -1769,7 +1771,7 @@ def _run_v2_live(
             print(f"  VOTE WRITTEN: {direction} for {session_key} -> {vote_out}")
         except Exception as e:  # noqa: BLE001
             print(f"  vote write failed: {type(e).__name__}: {e}")
-    elif not direction and not api_error and not hold and withdraw_w3_vote(vote_out, session_key):
+    elif not direction and not api_error and withdraw_w3_vote(vote_out, session_key):
         print(f"  VOTE WITHDRAWN: session net {cum:+.2f} back under threshold -> removed W3 vote")
 
     if (

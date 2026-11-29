@@ -149,14 +149,14 @@ def test_session_target_weekday_sweep_matches_calendar():
 @pytest.mark.parametrize("now, key", [(_SAT, _MON_KEY), (_HOLIDAY, "2026-01-02|NIGHT")])
 def test_no_session_run_scores_but_writes_nothing(tmp_path, now, key):
     vote_file = tmp_path / "regime_vote_w3.json"
-    # A scorer vote already on disk for the target night must not be withdrawn.
+    # No direction (the hold) withdraws a W3 vote for the run's key, same
+    # as master. Nothing new is written, and risk_off stays off.
     write_regime_vote(str(tmp_path / "regime_vote.json"), "trending-up", key, source="W3")
-    before = vote_file.read_text(encoding="utf-8")
     state, risk_off, _ = _run(tmp_path, now, {"seen_guids": []})
     assert state["pipeline_v2_last_stats"]["l3_attempted"] == 1          # it scored
     assert state["session_key"] == key and state["session_net"] != 0.0
     assert state["v2_active_vote"] == ""
-    assert vote_file.read_text(encoding="utf-8") == before            # no write, no withdraw
+    assert not vote_file.exists()
     assert risk_off.call_count == 0
     rows = [json.loads(x) for p in (tmp_path / "news").glob("news_log_*.jsonl")
             for x in p.read_text(encoding="utf-8").splitlines()]
@@ -170,11 +170,14 @@ def test_weekday_control_writes_vote_and_risk_off(tmp_path):
     assert risk_off.call_count == 1 and state["v2_active_vote"] == "trending-down"
 
 
-def test_quiet_no_session_pass_does_not_withdraw(tmp_path):
+def test_quiet_no_session_pass_withdraws_inside_the_band(tmp_path):
+    """Net 0.1 is inside ±0.45, so the quiet pass has no direction and
+    withdraws the run key's W3 vote, same as master. The active vote is
+    still cleared."""
     write_regime_vote(str(tmp_path / "regime_vote.json"), "trending-up", _MON_KEY, source="W3")
     state, _, vote_file = _run(tmp_path, _SAT, _live_state(_MON_KEY, 0.1, "trending-up"),
                                articles=[])
-    assert vote_file.exists() and state["v2_active_vote"] == ""
+    assert not vote_file.exists() and state["v2_active_vote"] == ""
 
 
 @pytest.mark.parametrize("patch_kw", [{"return_value": None},
@@ -349,3 +352,51 @@ def test_v2_all_mode_hold_still_posts_gemini_error_and_recovery(tmp_path):
     assert embed.call_count == 3
     assert "recovered" in embed.call_args.kwargs["note"]
     assert state["error_notified"] is False
+
+
+# ── withdraws stay on during a hold; hysteresis does not ────────────────
+
+def test_m13_hold_quiet_routing_does_not_latch_monday_vote(tmp_path):
+    """Carried net between the 0.45 withdraw line and the 0.85 entry line.
+    A hold quiet pass still routes the standing vote, then forces
+    v2_active_vote to "". Monday must not keep or create a vote."""
+    state = _live_state(_MON_KEY, -0.6, "trending-down")
+    state, _, vote_file = _run(tmp_path, _SAT, state, articles=[])
+    assert state["v2_active_vote"] == ""
+    assert not vote_file.exists()
+    assert 0.45 < abs(state["session_net"]) < 0.85
+
+    state, _, vote_file = _run(tmp_path, _MON_05, state, pipe=_pipe(json.dumps(_NEUTRAL)))
+    assert state["session_key"] == _MON_KEY
+    assert state["v2_active_vote"] == ""
+    assert read_regime_vote(vote_file, _MON_KEY) is None
+    assert 0.45 < abs(state["session_net"]) < 0.85
+
+
+def test_m16_v1_hold_withdraws_like_master(tmp_path):
+    cfg = _cfg(tmp_path, pipeline_v2="off")
+    vote_base = str(tmp_path / "regime_vote.json")
+    write_regime_vote(vote_base, "trending-up", _MON_KEY, source="W3")
+    arts = [{"guid": "b0", "title": "Quiet tape", "summary": "", "source": "R",
+             "link": "https://r.com/0", "published_dt": _SAT}]
+    with mock.patch.object(rss_scorer, "fetch_all_feeds", return_value=arts), \
+         mock.patch.object(rss_scorer, "score_article",
+                           return_value={"direction": "neutral", "confidence": 0.2, "reason": "x"}):
+        state = rss_scorer.check_once(cfg, {"seen_guids": []}, vote_base, now=_SAT)
+    assert state["session_key"] == _MON_KEY
+    assert not (tmp_path / "regime_vote_w3.json").exists()
+
+
+def test_calendar_error_withdraws_stale_weekday_vote(tmp_path):
+    """switch_logic raises on a weekday after a W3 vote was written for
+    the calendar key. The run holds on that key and withdraws the vote,
+    the same as a no-direction pass on master."""
+    import src.regime.switch_logic as sl
+    key = "2026-11-24|NIGHT"
+    write_regime_vote(str(tmp_path / "regime_vote.json"), "trending-down", key, source="W3")
+    with mock.patch.object(sl, "upcoming_night_session", side_effect=RuntimeError("calendar")):
+        state, risk_off, vote_file = _run(tmp_path, _TUE, _live_state(key, -0.2, "trending-down"))
+    assert state["session_key"] == key
+    assert state["v2_active_vote"] == ""
+    assert not vote_file.exists()
+    assert risk_off.call_count == 0

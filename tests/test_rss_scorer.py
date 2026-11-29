@@ -472,6 +472,30 @@ class TestEmbedGating:
         assert "recovered" not in (mock_embed.call_args.kwargs.get("note") or "")
         assert state["vote_hold_notified"] is False
 
+    @patch("rss_scorer.post_discord_embed", return_value=True)
+    @patch("rss_scorer.fetch_all_feeds")
+    @patch("rss_scorer.score_article")
+    def test_m17_latched_error_recovers_then_posts_the_run(
+            self, mock_score, mock_feeds, mock_embed, tmp_vote):
+        """A hold that latched error_notified delivers the recovery once
+        on the next non-hold ``all`` run, then that run's normal embed."""
+        mock_feeds.return_value = [_make_article("r1", "News")]
+        mock_score.return_value = {"direction": "neutral", "confidence": 0.2, "reason": "x"}
+        state = {"seen_guids": [], "error_notified": True}
+        state = rss_scorer.check_once(self._cfg(), state, tmp_vote, now=_WEEKDAY_EVE)
+        assert mock_embed.call_count == 2
+        first, second = mock_embed.call_args_list
+        assert first.kwargs["note"] == "✅ Gemini scoring recovered"
+        assert "recovered" not in (second.kwargs.get("note") or "")
+        assert second.args[3]                          # the normal scored embed
+        assert state["error_notified"] is False
+
+        mock_feeds.return_value = [_make_article("r2", "Later")]
+        state = rss_scorer.check_once(self._cfg(), state, tmp_vote,
+                                      now=_WEEKDAY_EVE + timedelta(minutes=30))
+        assert mock_embed.call_count == 3
+        assert "recovered" not in (mock_embed.call_args.kwargs.get("note") or "")
+
 
 # ── State persistence ────────────────────────────────────────────────────
 
