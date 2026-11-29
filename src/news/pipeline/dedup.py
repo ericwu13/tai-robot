@@ -200,8 +200,14 @@ class GeminiEmbedder(Embedder):
         output_dim: int = 256,
         batch_size: int = 64,
         timeout_s: int = 20,
+        task_type: str = "SEMANTIC_SIMILARITY",
         fallback: Embedder | None = None,
     ):
+        self.task_type = str(task_type).strip().upper()
+        # Vectors from different task types must never be compared; the name is
+        # stamped on clusters and _match_semantic skips mismatches. CLUSTERING
+        # keeps the pre-switch name so old sidecar clusters stay matchable.
+        self.name = "gemini" if self.task_type == "CLUSTERING" else f"gemini_{self.task_type.lower()}"
         self.api_key = str(api_key or "").strip()
         self.model = model
         self.output_dim = int(output_dim)
@@ -219,7 +225,7 @@ class GeminiEmbedder(Embedder):
                 {
                     "model": model_ref,
                     "content": {"parts": [{"text": t[:1500]}]},
-                    "taskType": "CLUSTERING",
+                    "taskType": self.task_type,
                     "outputDimensionality": self.output_dim,
                 }
                 for t in batch
@@ -292,6 +298,7 @@ def build_embedder(
             output_dim=dedup_cfg.embedding_output_dim,
             batch_size=dedup_cfg.embedding_batch_size,
             timeout_s=dedup_cfg.embedding_timeout_s,
+            task_type=dedup_cfg.embedding_task_type,
         )
     return LexicalFallbackEmbedder(dim=dedup_cfg.embedding_output_dim)
 
