@@ -8,9 +8,10 @@ EMA total exceeds SESSION_VOTE_THRESHOLD writes a ``regime_vote.json``
 for the regime state machine.  Discord posts only on state changes
 by default (``news.rss_discord``): scoring starts failing / recovers, or
 optionally a vote is written.  The per-run embed is ``rss_discord: all``.
-Scoring is skipped Sat 05:00 - Mon 05:00 TPE (any vote would target a
-night session that never happens).  From Mon 05:00 scoring resumes like
-any other weekday morning — the vote targets Monday night (opens 15:00).
+Stories are keyed to the next real TAIFEX night (``w3_session_target``).
+With no session tonight (weekend, holiday) scoring still runs, but no vote,
+withdraw or risk_off is written; the net carries, decayed, into that night.
+``rss_discord: all`` posts one notice for that hold window, not a per-run embed.
 
 Deduplicates via a persistent state file (GUID-based) so articles are
 scored exactly once across restarts.
@@ -258,7 +259,7 @@ def get_news_config(settings: dict, discord_webhook: str | None = None) -> dict:
 #   errors   — Gemini scoring starts failing, and once when it recovers
 #   changes  — errors + a vote written (first time per session/direction)
 #   all      — legacy: an embed for every run that scored articles, plus
-#              the weekend-pause notice
+#              one notice per hold window (scoring runs, votes held)
 DISCORD_MODES = ("off", "errors", "changes", "all")
 DEFAULT_DISCORD_MODE = "errors"
 
@@ -939,25 +940,29 @@ def night_session_key(now: datetime) -> str:
     return f"{(now - timedelta(days=1)).strftime('%Y-%m-%d')}|NIGHT"
 
 
-def in_weekend_pause(now: datetime) -> bool:
-    """True from Sat 05:00 to Mon 05:00 TPE.
+def w3_session_target(now: datetime) -> tuple[str, str]:
+    """``(session_key, hold)``: the night W3 scores for, and why outside
+    effects are held ("" = a normal run).
 
-    In that window ``night_session_key`` targets Sat|NIGHT or Sun|NIGHT —
-    sessions that never happen — so any vote written would expire unread.
-    From Mon 05:00 the key targets Monday night (opens 15:00), a real
-    session classified Tue ~04:58, making Monday morning identical to
-    every other weekday morning (which are never paused).  Scoring (and
-    its Gemini cost) is skipped during the pause; with
-    ``rss_discord: all`` a notice embed still posts once.
+    The key is ``upcoming_night_session`` — the night the ~04:58 classify
+    will read next (holiday-aware). It differs from the calendar
+    ``night_session_key`` only when that names a closed day (weekend,
+    TAIFEX holiday), whose vote would expire unread. Then the run scores
+    and logs, and the net carries into the real night, but no vote,
+    withdraw or risk_off is written.
     """
-    wd = now.weekday()  # Mon=0 .. Sun=6
-    if wd == 5:  # Saturday: Friday's night session ends 05:00
-        return now.hour >= 5
-    if wd == 6:  # Sunday
-        return True
-    if wd == 0:  # Monday 00:00-04:59 targets Sun|NIGHT (nonexistent)
-        return now.hour < 5
-    return False
+    calendar_key = night_session_key(now)
+    try:
+        _ensure_repo_on_path()
+        from src.regime.switch_logic import upcoming_night_session  # noqa: PLC0415
+        upcoming = upcoming_night_session(now)
+    except Exception as exc:  # noqa: BLE001 — fail closed: hold, never vote blind
+        return calendar_key, f"session calendar unavailable ({type(exc).__name__})"
+    if upcoming is None:
+        return calendar_key, "no TAIFEX night session in the next 14 days"
+    if upcoming.key != calendar_key:
+        return upcoming.key, f"no session for {calendar_key}; votes held for {upcoming.key}"
+    return calendar_key, ""
 
 
 # ── Discord ──────────────────────────────────────────────────────────────
@@ -1139,8 +1144,10 @@ def unusable_scores_error(scored: list[dict], scored_guids: list[str]) -> str | 
 
 def notify_transitions(state: dict, mode: str, post, *, api_error: str | None,
                        vote_key: str = "") -> None:
-    """Discord for the non-``all`` modes: state changes only.
+    """Discord for state changes: Gemini error, recovery, and a vote in
+    ``changes``.
 
+    ``all`` uses this during a hold, when its per-run embed is suppressed.
     *post(note)* sends this run's embed and returns True when Discord
     accepted it; a flag is only set on success, so a failed send is
     retried on the next scoring run instead of being lost.
@@ -1157,6 +1164,26 @@ def notify_transitions(state: dict, mode: str, post, *, api_error: str | None,
     if mode == "changes" and vote_key and state.get("vote_notified") != vote_key:
         if post("Vote written — first crossing this session"):
             state["vote_notified"] = vote_key
+
+
+def _post_run_discord(state: dict, mode: str, post, *, hold: str,
+                      api_error: str | None, vote_key: str) -> None:
+    """This run's Discord post.
+
+    ``all`` sends the per-run embed, except during a hold: that embed is
+    suppressed (``check_once`` already sent the one window notice). Gemini
+    error and recovery still notify in every posting mode, on this same
+    transition path. A hold that latched an error delivers the recovery on
+    the next non-hold ``all`` run, then that run's normal embed.
+    """
+    if mode == "off":
+        return
+    if mode == "all" and not hold:
+        if state.get("error_notified") and not api_error:
+            notify_transitions(state, "errors", post, api_error=None)
+        post()
+        return
+    notify_transitions(state, mode, post, api_error=api_error, vote_key=vote_key)
 
 
 def _apply_fetch_stats(state: dict, stats: dict, now: datetime) -> None:
@@ -1218,22 +1245,19 @@ def check_once(cfg: dict, state: dict, vote_out: str,
     print(f"[{now:%Y-%m-%d %H:%M:%S}] RSS scorer checking {len(cfg['feeds'])} feeds")
 
     mode = cfg.get("discord_mode", DEFAULT_DISCORD_MODE)
-    if in_weekend_pause(now):
-        print("  weekend pause (Sat 05:00 - Mon 05:00 TPE) — scoring skipped")
-        if mode == "all" and not state.get("weekend_pause_notified"):
-            post_discord_embed(cfg["discord_webhook_url"], None, 0.0, [],
-                               note="Weekend — scoring paused (no night session to vote on)")
-        state["weekend_pause_notified"] = True
-        state["last_check"] = now.isoformat(timespec="seconds")
-        # A pause does not fetch. Leaving Friday's all-feeds-failed state
-        # in place would keep the P2 up until Monday's first real pass.
-        if state.get("fetch_status") in ("failed", "degraded"):
-            state["fetch_status"] = "ok"
-            state["fetch_error_streak"] = 0
-            state["feeds_failed"] = 0
-            state["last_feed_errors"] = []
-        return state
-    state["weekend_pause_notified"] = False
+    session_key, hold = w3_session_target(now)
+    if hold:
+        print(f"  {hold} — scoring, outside effects held")
+        # One notice per hold window, ``all`` only. Set when it posts; the
+        # next non-hold run clears it. A rejected webhook is not retried.
+        if mode == "all" and not state.get("vote_hold_notified"):
+            post_discord_embed(
+                cfg["discord_webhook_url"], None, 0.0, [],
+                note=f"Scoring is running; votes are held — {hold}",
+            )
+            state["vote_hold_notified"] = True
+    elif state.get("vote_hold_notified"):
+        state["vote_hold_notified"] = False
 
     fetch_stats: dict = {}
     articles = fetch_all_feeds(cfg["feeds"], stats=fetch_stats)
@@ -1252,11 +1276,11 @@ def check_once(cfg: dict, state: dict, vote_out: str,
         _notify_fetch_recovery(cfg, state)
 
     guid_new = dedup_articles(articles, state, now=now)
-    session_key = night_session_key(now)
 
     v2_mode = cfg.get("pipeline_v2", DEFAULT_PIPELINE_V2_MODE)
     if v2_mode == "live":
-        return _run_v2_live(cfg, state, articles, guid_new, vote_out, session_key, now)
+        return _run_v2_live(cfg, state, articles, guid_new, vote_out, session_key, now,
+                            hold=hold)
     if v2_mode != "off" or "pipeline_v2_mode" in state:
         state["pipeline_v2_mode"] = v2_mode
 
@@ -1300,7 +1324,7 @@ def check_once(cfg: dict, state: dict, vote_out: str,
     recent.append(net)
     state["recent_runs"] = recent[-3:]
 
-    direction = net_score_to_vote(cum, SESSION_VOTE_THRESHOLD)
+    direction = None if hold else net_score_to_vote(cum, SESSION_VOTE_THRESHOLD)
 
     shadow_net = shadow_cum = None
     if cfg.get("shadow_score") and scored:
@@ -1343,21 +1367,20 @@ def check_once(cfg: dict, state: dict, vote_out: str,
             print(f"  VOTE WRITTEN: {direction} for {session_key} -> {vote_out}")
         except Exception as e:  # noqa: BLE001
             print(f"  vote write failed: {type(e).__name__}: {e}")
-    elif not direction and not api_error and withdraw_w3_vote(vote_out, session_key):
+    elif not direction and not api_error and not hold and withdraw_w3_vote(vote_out, session_key):
         print(f"  VOTE WITHDRAWN: session net {cum:+.2f} back under "
               f"±{SESSION_VOTE_THRESHOLD} -> removed W3 vote")
 
     def post(note=None):
         return post_discord_embed(cfg["discord_webhook_url"], direction, net, scored,
                                   session_net=cum, session_peak=peak,
-                                  recent_runs=state["recent_runs"], note=note,
+                                  recent_runs=state["recent_runs"], note=note or hold or None,
                                   api_error=api_error, total_fetched=len(new_articles))
 
-    if mode == "all":
-        post()
-    elif mode != "off":
-        notify_transitions(state, mode, post, api_error=api_error,
-                           vote_key=f"{session_key}:{direction}" if vote_written else "")
+    _post_run_discord(
+        state, mode, post, hold=hold, api_error=api_error,
+        vote_key=f"{session_key}:{direction}" if vote_written else "",
+    )
 
     state["last_check"] = now.isoformat(timespec="seconds")
     state["last_net_score"] = net
@@ -1555,8 +1578,12 @@ def _run_v2_live(
     vote_out: str,
     session_key: str,
     now: datetime,
+    hold: str = "",
 ) -> dict:
-    """Run 4-layer pipeline v2 as the primary W3 scorer (``rss_pipeline_v2: live``)."""
+    """Run 4-layer pipeline v2 as the primary W3 scorer (``rss_pipeline_v2: live``).
+
+    A non-empty *hold* (see ``w3_session_target``) scores and logs but
+    writes no vote, withdraw or risk_off, and keeps no active vote."""
     _ensure_repo_on_path()
     from src.news.pipeline import (  # noqa: PLC0415
         SignalRouter,
@@ -1583,7 +1610,10 @@ def _run_v2_live(
         state["session_net"] = 0.0
         state["session_peak"] = 0.0
         state["v2_active_vote"] = ""
-        withdraw_w3_vote(vote_out, session_key)  # quiet pass skips withdraw once both are empty
+        if not hold:
+            withdraw_w3_vote(vote_out, session_key)  # quiet pass skips withdraw once both are empty
+    if hold:
+        state["v2_active_vote"] = ""
     active_vote = str(state.get("v2_active_vote") or "")
 
     if not guid_new:
@@ -1599,8 +1629,8 @@ def _run_v2_live(
             )
             state["session_key"] = session_key
             state["session_net"] = routing.session_net
-            state["v2_active_vote"] = routing.vote_direction or ""
-            if not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
+            state["v2_active_vote"] = "" if hold else (routing.vote_direction or "")
+            if not hold and not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
                 print(
                     f"  VOTE WITHDRAWN: session net {routing.session_net:+.2f} "
                     f"decayed below withdraw threshold -> removed W3 vote"
@@ -1653,8 +1683,8 @@ def _run_v2_live(
     recent.append(net)
     state["recent_runs"] = recent[-3:]
 
-    direction = report.routing.vote_direction
-    if not api_error or direction:
+    direction = None if hold else report.routing.vote_direction
+    if not api_error or direction or hold:
         state["v2_active_vote"] = direction or ""
 
     scored_compat = [
@@ -1739,11 +1769,12 @@ def _run_v2_live(
             print(f"  VOTE WRITTEN: {direction} for {session_key} -> {vote_out}")
         except Exception as e:  # noqa: BLE001
             print(f"  vote write failed: {type(e).__name__}: {e}")
-    elif not direction and not api_error and withdraw_w3_vote(vote_out, session_key):
+    elif not direction and not api_error and not hold and withdraw_w3_vote(vote_out, session_key):
         print(f"  VOTE WITHDRAWN: session net {cum:+.2f} back under threshold -> removed W3 vote")
 
     if (
-        cfg.get("emit_risk_off") is True
+        not hold
+        and cfg.get("emit_risk_off") is True
         and cfg.get("signal_path")
         and report.routing.risk_off_event is not None
     ):
@@ -1761,7 +1792,7 @@ def _run_v2_live(
         alert_note = f"[{top.category} M{top.materiality} T{top.source_tier}] {top.summary_one_line}"
 
     def post(note=None):
-        final_note = note or alert_note
+        final_note = note or hold or alert_note
         return post_discord_embed(
             cfg["discord_webhook_url"], direction, net, scored_compat,
             session_net=cum, session_peak=peak,
@@ -1769,13 +1800,10 @@ def _run_v2_live(
             api_error=api_error, total_fetched=len(guid_new),
         )
 
-    if mode == "all":
-        post()
-    elif mode != "off":
-        notify_transitions(
-            state, mode, post, api_error=api_error,
-            vote_key=f"{session_key}:{direction}" if vote_written else "",
-        )
+    _post_run_discord(
+        state, mode, post, hold=hold, api_error=api_error,
+        vote_key=f"{session_key}:{direction}" if vote_written else "",
+    )
 
     state["last_check"] = now.isoformat(timespec="seconds")
     state["last_net_score"] = net
@@ -1885,12 +1913,11 @@ def main() -> int:
 
 
 def _loop_log_line(now: datetime, state: dict) -> str:
-    """One rss_scorer.log line. A pause must not reprint Friday's counts."""
-    if in_weekend_pause(now):
-        body = "weekend pause (Sat 05:00-Mon 05:00 TPE): scoring skipped"
-    else:
-        body = (f"scored {state.get('last_articles_scored', 0)} | "
-                f"net {state.get('last_net_score', 0):+.2f}")
+    """One rss_scorer.log line."""
+    hold = w3_session_target(now)[1]
+    body = (f"scored {state.get('last_articles_scored', 0)} | "
+            f"net {state.get('last_net_score', 0):+.2f}"
+            + (f" | held: {hold}" if hold else ""))
     return f"{now:%Y-%m-%d %H:%M:%S} TPE | {body}"
 
 
@@ -1909,13 +1936,12 @@ def _recorded_pass(cfg: dict, state: dict, vote_out: str, state_path: str,
         state = check_once(run_cfg, state, vote_out, now=now)
         save_state(state_path, state)
         run.exit_code = 0
-        if in_weekend_pause(now):
-            run.result = "weekend pause (Sat 05:00-Mon 05:00 TPE): scoring skipped"
-        else:
-            run.result = (f"fetched {state.get('last_fetched', '-')} | "
-                          f"new {state.get('last_new', '-')} | "
-                          f"scored {state.get('last_articles_scored', 0)} | "
-                          f"net {float(state.get('session_net') or 0):+.2f}")
+        hold = w3_session_target(now)[1]
+        run.result = (f"fetched {state.get('last_fetched', '-')} | "
+                      f"new {state.get('last_new', '-')} | "
+                      f"scored {state.get('last_articles_scored', 0)} | "
+                      f"net {float(state.get('session_net') or 0):+.2f}"
+                      + (f" | held: {hold}" if hold else ""))
         if state.get("fetch_status") == "failed":
             n_fail = int(state.get("feeds_failed") or 0)
             brief = _feed_error_brief(state.get("last_feed_errors"))
