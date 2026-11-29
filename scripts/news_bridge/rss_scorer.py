@@ -1617,6 +1617,9 @@ def _run_v2_live(
     active_vote = str(state.get("v2_active_vote") or "")
     if hold:
         state["v2_active_vote"] = ""
+        vote_owed = False
+    else:
+        vote_owed = bool(state.pop("v2_vote_owed", None))
 
     if not guid_new:
         state["last_dup_stories"] = 0
@@ -1632,6 +1635,19 @@ def _run_v2_live(
             state["session_key"] = session_key
             state["session_net"] = routing.session_net
             state["v2_active_vote"] = "" if hold else (routing.vote_direction or "")
+            if hold:
+                state["v2_vote_owed"] = bool(routing.vote_direction)
+            elif vote_owed and routing.vote_direction and not active_vote and vote_out:
+                # The hold scored this crossing and wrote no file. A quiet
+                # first real pass still has to, or classify never sees it.
+                try:
+                    write_regime_vote = _get_write_regime_vote()
+                    write_regime_vote(
+                        vote_out, routing.vote_direction, session_key, source="W3")
+                    print(f"  VOTE WRITTEN: {routing.vote_direction} for "
+                          f"{session_key} -> {vote_out}")
+                except Exception as e:  # noqa: BLE001
+                    print(f"  vote write failed: {type(e).__name__}: {e}")
             if not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
                 print(
                     f"  VOTE WITHDRAWN: session net {routing.session_net:+.2f} "
@@ -1688,6 +1704,8 @@ def _run_v2_live(
     direction = None if hold else report.routing.vote_direction
     if not api_error or direction or hold:
         state["v2_active_vote"] = direction or ""
+    if hold:
+        state["v2_vote_owed"] = bool(not api_error and report.routing.vote_direction)
 
     scored_compat = [
         {"article": dec.article, "score": _v2_legacy_score_dict(ev, rsig)}
@@ -1773,6 +1791,8 @@ def _run_v2_live(
             print(f"  vote write failed: {type(e).__name__}: {e}")
     elif not direction and not api_error and withdraw_w3_vote(vote_out, session_key):
         print(f"  VOTE WITHDRAWN: session net {cum:+.2f} back under threshold -> removed W3 vote")
+    if vote_owed and api_error and not vote_written:
+        state["v2_vote_owed"] = True
 
     if (
         not hold

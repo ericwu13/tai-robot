@@ -216,8 +216,32 @@ def test_monday_first_run_carries_faded_net_and_votes_on_its_own_threshold(
 
 def test_monday_quiet_pass_continues_the_net(tmp_path):
     decay = ema_decay_for(load_pipeline_config().router.ema_half_life_hours, 30)
-    state, _, _ = _run(tmp_path, _MON_05, _live_state(_MON_KEY, -0.6), articles=[])
+    state, _, vote_file = _run(tmp_path, _MON_05, _live_state(_MON_KEY, -0.6), articles=[])
     assert state["session_net"] == pytest.approx(-0.6 * decay, abs=1e-4)
+    assert read_regime_vote(vote_file, _MON_KEY) is None
+
+
+def test_monday_quiet_pass_writes_vote_owed_by_a_hold(tmp_path):
+    """A hold can leave the net past ±0.85 with no vote file. Monday's
+    first run may be quiet and must write that crossing. A quiet pass
+    that did not follow a hold still does not create a vote file."""
+    state, _, vote_file = _run(
+        tmp_path, _MON_05, _live_state(_MON_KEY, -1.0, ""), articles=[])
+    assert read_regime_vote(vote_file, _MON_KEY) is None
+    assert state["v2_active_vote"] == "trending-down"
+
+    state, _, vote_file = _run(
+        tmp_path, _SAT, _live_state(_MON_KEY, -1.0, ""), articles=[])
+    assert not vote_file.exists()
+    assert state["v2_active_vote"] == ""
+    assert state["v2_vote_owed"] is True
+    assert abs(state["session_net"]) >= 0.85
+
+    state, _, vote_file = _run(tmp_path, _MON_05, state, articles=[])
+    vote = read_regime_vote(vote_file, _MON_KEY)
+    assert vote is not None and vote.direction == "trending-down"
+    assert state["v2_active_vote"] == "trending-down"
+    assert "v2_vote_owed" not in state
 
 
 def test_weekend_sequence_holds_then_monday_continues(tmp_path):
