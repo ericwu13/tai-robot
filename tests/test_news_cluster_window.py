@@ -44,6 +44,14 @@ def _pair(title, when, n, source="Reuters", tier=1):
 def _cl(vecs):
     return IncrementalEventClusterer(load_pipeline_config(), embedder=_Vec(vecs))
 
+def _cl_semantic_093(vecs):
+    """SEMANTIC_SIMILARITY at 0.93, built in memory so the bundled yaml cannot move it."""
+    cfg = _build_config(
+        {"dedup": {"cosine_threshold": 0.93, "embedding_task_type": "SEMANTIC_SIMILARITY"}},
+        "semantic-0.93",
+    )
+    return IncrementalEventClusterer(cfg, embedder=_Vec(vecs))
+
 def _pipe(transport, vec=None):
     cfg = load_pipeline_config()
     return NewsSignalPipeline(
@@ -70,7 +78,7 @@ def test_semantic_chain_expires_from_first_seen():
 def test_anchor_rejects_drifted_topic_after_merges():
     origin, step, far = [1.0, 0.0], _at(0.95), _at(0.866)
     assert cosine_similarity(step, origin) == pytest.approx(0.95)
-    clusterer = _cl([origin, *([step] * 5), far])
+    clusterer = _cl_semantic_093([origin, *([step] * 5), far])
     decisions = [
         clusterer.process_batch([_pair(f"Catalyst {i} alpha{i} beta{i}", _NOW + timedelta(minutes=i), i)],
                                 now=_NOW + timedelta(minutes=i))[0]
@@ -266,16 +274,15 @@ def test_dry_run_embedder_override_matches_live_and_summary_names_it():
     assert "Embedder used" in text and "gemini" in text
 
 
-# ── Option A (11/29): SEMANTIC_SIMILARITY @ 0.93, task-type-safe vectors ──
+# ── Bundled yaml is CLUSTERING @ 0.82. The 0.93 cases pin that cutoff themselves. ──
 
-def test_bundled_config_is_semantic_0_93_and_payload_uses_it():
+def test_bundled_config_is_clustering_0_82_and_payload_uses_it():
     cfg = load_pipeline_config()
-    assert cfg.dedup.embedding_task_type == "SEMANTIC_SIMILARITY"
-    assert cfg.dedup.cosine_threshold == pytest.approx(0.93)
-    from src.news.pipeline.dedup import GeminiEmbedder, build_embedder
+    assert cfg.dedup.cosine_threshold == 0.82
+    assert cfg.dedup.embedding_task_type == "CLUSTERING"
+    from src.news.pipeline.dedup import build_embedder
     emb = build_embedder(cfg.dedup, api_key="k")
-    assert emb.task_type == "SEMANTIC_SIMILARITY" and emb.name == "gemini_semantic_similarity"
-    assert GeminiEmbedder("k", task_type="CLUSTERING").name == "gemini"
+    assert emb.task_type == "CLUSTERING" and emb.name == "gemini"
     seen = {}
 
     class _Resp(io.BytesIO):
@@ -295,7 +302,7 @@ def test_bundled_config_is_semantic_0_93_and_payload_uses_it():
         emb.embed_texts(["x"])
     finally:
         urllib.request.urlopen = orig
-    assert seen["requests"][0]["taskType"] == "SEMANTIC_SIMILARITY"
+    assert seen["requests"][0]["taskType"] == "CLUSTERING"
     with pytest.raises(ValueError):
         _build_config({"dedup": {"embedding_task_type": "RETRIEVAL_QUERY"}}, "t")
 
@@ -330,6 +337,15 @@ def test_cosine_threshold_without_task_type_warns_once_and_keeps_values(caplog):
 
 @pytest.mark.parametrize("cos,dup", [(0.92, False), (0.93, True), (0.931, True)])
 def test_semantic_cutoff_boundary_0_93(cos, dup):
+    clusterer = _cl_semantic_093([[1.0, 0.0], _at(cos)])
+    clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
+    dec = clusterer.process_batch([_pair("Other wording omega", _NOW, 2)], now=_NOW)[0]
+    assert dec.is_duplicate is dup and (dec.dup_method == "semantic") is dup
+
+
+@pytest.mark.parametrize("cos,dup", [(0.81, False), (0.82, True), (0.821, True)])
+def test_clustering_cutoff_boundary_0_82(cos, dup):
+    assert cosine_similarity(_at(0.82), [1.0, 0.0]) >= 0.82
     clusterer = _cl([[1.0, 0.0], _at(cos)])
     clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
     dec = clusterer.process_batch([_pair("Other wording omega", _NOW, 2)], now=_NOW)[0]
@@ -340,7 +356,7 @@ def test_near_miss_similarity_keeps_four_decimals():
     # 0.9296 is under the 0.93 cutoff but rounds to 0.930 at 3 decimals.
     raw = cosine_similarity(_at(0.9296), [1.0, 0.0])
     assert raw < 0.93 and round(raw, 3) != round(raw, 4)
-    clusterer = _cl([[1.0, 0.0], _at(0.9296)])
+    clusterer = _cl_semantic_093([[1.0, 0.0], _at(0.9296)])
     clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
     dec = clusterer.process_batch([_pair("Other wording omega", _NOW, 2)], now=_NOW)[0]
     assert not dec.is_duplicate
@@ -350,7 +366,7 @@ def test_near_miss_similarity_keeps_four_decimals():
 def test_regression_different_story_at_sem_0_92_reaches_l3():
     # 0335ae61: national-fund TSMC buying was merged into a semiconductor-ETF
     # seed under CLUSTERING 0.82. A distinct story at SEM 0.92 must stay new.
-    clusterer = _cl([[1.0, 0.0], _at(0.92)])
+    clusterer = _cl_semantic_093([[1.0, 0.0], _at(0.92)])
     a = clusterer.process_batch([_pair("台股半導體ETF受益人10月來增逾4成", _NOW, 1)], now=_NOW)[0]
     b = clusterer.process_batch([_pair("選前最後一天…國安基金砸300億買台積台股黑翻紅", _NOW, 2)], now=_NOW)[0]
     assert not b.is_duplicate and b.needs_llm and b.cluster_id != a.cluster_id
