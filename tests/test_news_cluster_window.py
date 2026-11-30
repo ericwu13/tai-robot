@@ -1,6 +1,7 @@
 """Cluster window, frozen anchor, and one JSON retry. Stub embedders only."""
 import io
 import json
+import logging
 import math
 from datetime import timedelta
 
@@ -299,12 +300,51 @@ def test_bundled_config_is_semantic_0_93_and_payload_uses_it():
         _build_config({"dedup": {"embedding_task_type": "RETRIEVAL_QUERY"}}, "t")
 
 
-@pytest.mark.parametrize("cos,dup", [(0.92, False), (0.93, True)])
+def test_gemini_embedder_rejects_unknown_task_type():
+    from src.news.pipeline.dedup import GeminiEmbedder
+    with pytest.raises(ValueError):
+        GeminiEmbedder("k", task_type="RETRIEVAL_QUERY")
+    emb = GeminiEmbedder("k", task_type=" clustering ")
+    assert emb.task_type == "CLUSTERING" and emb.name == "gemini"
+
+
+def test_cosine_threshold_without_task_type_warns_once_and_keeps_values(caplog):
+    msg = ("cosine_threshold set without embedding_task_type; "
+           "defaulting to SEMANTIC_SIMILARITY, which expects ~0.93")
+    with caplog.at_level(logging.WARNING, logger="src.news.pipeline.config"):
+        cfg = _build_config({"dedup": {"cosine_threshold": 0.82}}, "custom.yaml")
+    assert cfg.dedup.cosine_threshold == pytest.approx(0.82)
+    assert cfg.dedup.embedding_task_type == "SEMANTIC_SIMILARITY"
+    assert [r.getMessage() for r in caplog.records] == [msg]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="src.news.pipeline.config"):
+        both = _build_config(
+            {"dedup": {"cosine_threshold": 0.82, "embedding_task_type": "CLUSTERING"}},
+            "custom.yaml",
+        )
+        load_pipeline_config()
+    assert both.dedup.embedding_task_type == "CLUSTERING"
+    assert both.dedup.cosine_threshold == pytest.approx(0.82)
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("cos,dup", [(0.92, False), (0.931, True)])
 def test_semantic_cutoff_boundary_0_93(cos, dup):
     clusterer = _cl([[1.0, 0.0], _at(cos)])
     clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
     dec = clusterer.process_batch([_pair("Other wording omega", _NOW, 2)], now=_NOW)[0]
     assert dec.is_duplicate is dup and (dec.dup_method == "semantic") is dup
+
+
+def test_near_miss_similarity_keeps_four_decimals():
+    # 0.9296 is under the 0.93 cutoff but rounds to 0.930 at 3 decimals.
+    raw = cosine_similarity(_at(0.9296), [1.0, 0.0])
+    assert raw < 0.93 and round(raw, 3) != round(raw, 4)
+    clusterer = _cl([[1.0, 0.0], _at(0.9296)])
+    clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
+    dec = clusterer.process_batch([_pair("Other wording omega", _NOW, 2)], now=_NOW)[0]
+    assert not dec.is_duplicate
+    assert dec.similarity == round(raw, 4)
 
 
 def test_regression_different_story_at_sem_0_92_reaches_l3():

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .config import DedupConfig, PipelineConfig
+from .config import DedupConfig, PipelineConfig, _task_type
 from .prefilter import PreFilterResult
 
 _TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -203,7 +203,7 @@ class GeminiEmbedder(Embedder):
         task_type: str = "SEMANTIC_SIMILARITY",
         fallback: Embedder | None = None,
     ):
-        self.task_type = str(task_type).strip().upper()
+        self.task_type = _task_type(task_type)
         # Vectors from different task types must never be compared; the name is
         # stamped on clusters and _match_semantic skips mismatches. CLUSTERING
         # keeps the pre-switch name so old sidecar clusters stay matchable.
@@ -803,7 +803,7 @@ class IncrementalEventClusterer:
                 cluster_id=cluster.cluster_id,
                 is_duplicate=False,
                 dup_method="",
-                similarity=round(sim, 3),
+                similarity=round(sim, 4),
                 mention_count=1,
                 source_tier=cluster.source_tier,
                 tier_upgraded=False,
