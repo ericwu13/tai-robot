@@ -6,11 +6,14 @@ business logic never hardcodes rules or thresholds.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "news_filter.yaml"
 
@@ -136,10 +139,16 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+# Gemini embedding task types this pipeline will compare. Vectors from any
+# other task type are a different space and must not be mixed in.
+EMBEDDING_TASK_TYPES = ("SEMANTIC_SIMILARITY", "CLUSTERING")
+
+
 def _task_type(raw: Any) -> str:
     task = str(raw or "").strip().upper()
-    if task not in ("SEMANTIC_SIMILARITY", "CLUSTERING"):
-        raise ValueError(f"dedup.embedding_task_type must be SEMANTIC_SIMILARITY or CLUSTERING, got {raw!r}")
+    if task not in EMBEDDING_TASK_TYPES:
+        allowed = " or ".join(EMBEDDING_TASK_TYPES)
+        raise ValueError(f"dedup.embedding_task_type must be {allowed}, got {raw!r}")
     return task
 
 
@@ -152,6 +161,14 @@ def _build_config(raw: dict[str, Any], source_path: str) -> PipelineConfig:
 
     raw_weights = st.get("tier_weights") or {1: 1.0, 2: 0.85, 3: 0.35}
     tier_weights = {int(k): float(v) for k, v in raw_weights.items()}
+
+    # Warning only: a file that sets the cutoff and omits the task type still
+    # gets the SEMANTIC_SIMILARITY default. The numbers are not rewritten.
+    if "cosine_threshold" in dd and "embedding_task_type" not in dd:
+        logger.warning(
+            "cosine_threshold set without embedding_task_type; "
+            "defaulting to SEMANTIC_SIMILARITY, which expects ~0.93"
+        )
 
     return PipelineConfig(
         version=int(raw.get("version", 1)),

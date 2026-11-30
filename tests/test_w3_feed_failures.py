@@ -30,7 +30,7 @@ from src.news.vote_status import _w3_status  # noqa: E402
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "news"
 _TPE = timezone(timedelta(hours=8))
-# Wednesday evening — outside the Sat 05:00–Mon 05:00 scoring pause.
+# Wednesday evening — a normal session, not a weekend or holiday hold.
 _NOW = datetime(2026, 11, 11, 20, 0, tzinfo=_TPE)
 _REMOVED = (
     "https://finance.yahoo.com/news/rssindex",
