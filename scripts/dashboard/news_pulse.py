@@ -221,7 +221,7 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
     decay = float(getattr(scorer, "EMA_DECAY", _FALLBACK_DECAY))
     erosion = float(getattr(scorer, "EROSION_POINTS", _FALLBACK_EROSION))
     paths = news_paths or {}
-    session = scorer.night_session_key(now) if scorer else ""
+    session, hold = scorer.w3_session_target(now) if scorer else ("", "")
     items = news_feed.read_items(news_log_path) if news_log_path else []
     state = read_json(paths["rss_state_file"]) if paths.get("rss_state_file") else None
     tonight, votes = _votes(now, paths, read_json) if paths else ("", [])
@@ -237,7 +237,7 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
         "threshold": threshold,
         "article_clip": news_feed.article_clip(),
         "session": session,
-        "weekend_pause": bool(scorer and scorer.in_weekend_pause(now)),
+        "vote_hold": bool(hold),
         "w3": w3,
         "tonight": tonight,
         "votes": votes,

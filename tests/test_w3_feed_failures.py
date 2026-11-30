@@ -430,37 +430,31 @@ def test_parser_fixtures_taifex_yahoo_cnyes(monkeypatch):
 
 # ── 9. urllib timeout and the existing User-Agent ────────────────────────
 
-def test_weekend_pause_run_row_drops_stale_counts(tmp_path):
-    """The pause returns before last_* is refreshed. The run row must not
-    reuse Friday's fetched count or session net."""
+def test_weekend_run_row_refreshes_counts_and_says_held(tmp_path, monkeypatch):
+    """A weekend pass now fetches: the run row shows this pass's counts,
+    never Friday's, and says outside effects were held."""
     saturday = datetime(2026, 11, 14, 12, 0, tzinfo=_TPE)
     cfg, state_path = _cfg(tmp_path, ["https://a.example/rss"])
-    seeded = {
-        "seen_guids": ["keep-me"],
-        "session_net": 1.25,
-        "last_fetched": 40,
-        "last_new": 7,
-        "last_articles_scored": 3,
-        "session_key": "2026-11-13|NIGHT",
-    }
+    monkeypatch.setattr(rss_scorer, "fetch_feed", lambda _url: [])
+    seeded = {"seen_guids": ["keep-me"], "last_fetched": 40, "last_new": 7,
+              "last_articles_scored": 3, "session_key": "2026-11-13|NIGHT"}
     rss_scorer._recorded_pass(cfg, dict(seeded), "", state_path, now=saturday)
     row = _runs(state_path)[-1]
     assert row["ok"] is True and row["exit_code"] == 0
-    assert row["result"] == "weekend pause (Sat 05:00-Mon 05:00 TPE): scoring skipped"
-    assert "fetched" not in row["result"] and "net" not in row["result"]
-    assert "1.25" not in row["result"] and "40" not in row["result"]
+    assert row["result"].startswith("fetched 0 | new 0 | ")
+    assert row["result"].endswith("votes held for 2026-11-16|NIGHT")
 
 
-def test_weekend_pause_does_not_carry_a_failed_fetch(tmp_path):
-    """Saturday does not fetch. Friday's all-feeds-failed state must not
-    keep the P2 up until Monday."""
+def test_weekend_fetch_clears_a_failed_friday_fetch(tmp_path, monkeypatch):
+    """Saturday fetches like any day, so a good fetch clears Friday's
+    all-feeds-failed state through the normal path. Gemini's streak is
+    not a fetch counter and is left alone."""
     saturday = datetime(2026, 11, 14, 12, 0, tzinfo=_TPE)
     assert saturday.weekday() == 5
     cfg, state_path = _cfg(tmp_path, ["https://a.example/rss"])
+    monkeypatch.setattr(rss_scorer, "fetch_feed", lambda _url: [])
     seeded = {
         "seen_guids": ["keep-me"],
-        "session_net": 1.25,
-        "session_peak": 2.5,
         "fetch_status": "failed",
         "fetch_error_streak": 4,
         "feeds_failed": 13,
@@ -470,10 +464,9 @@ def test_weekend_pause_does_not_carry_a_failed_fetch(tmp_path):
         "error_streak": 2,
     }
     state = rss_scorer.check_once(cfg, dict(seeded), "", now=saturday)
-    assert state["session_net"] == 1.25
     assert state["seen_guids"] == ["keep-me"]
     assert state["error_streak"] == 2
-    assert state["fetch_status"] != "failed"
+    assert state["fetch_status"] == "ok"
     assert state.get("fetch_error_streak") == 0
     rss_scorer.save_state(state_path, state)
     from src.news.vote_status import _w3_status

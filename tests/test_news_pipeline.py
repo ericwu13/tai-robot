@@ -1061,8 +1061,9 @@ class TestRssScorerV2Integration:
         assert expected >= router_cfg.bullish_vote_threshold
         assert state["session_net"] == pytest.approx(expected)
         assert state["session_peak"] == pytest.approx(1.5)
-        assert state["v2_active_vote"] == "trending-up"
-        # A quiet pass updates the held direction; it does not write the vote file.
+        # A quiet pass keeps or clears an existing vote. It does not turn
+        # an empty active vote into a direction, and it does not write a file.
+        assert state["v2_active_vote"] == ""
         assert not (tmp_path / "regime_vote_w3.json").exists()
 
     @pytest.mark.parametrize("stored_policy", [None, "pre-p3"], ids=["absent", "older"])
