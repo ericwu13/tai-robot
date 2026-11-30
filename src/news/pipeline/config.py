@@ -62,7 +62,7 @@ class DedupConfig:
     simhash_bits: int = 64
     simhash_max_hamming: int = 6
     cluster_window_hours: float = 4.0
-    cosine_threshold: float = 0.82
+    cosine_threshold: float = 0.93
     lexical_cosine_threshold: float = 0.58
     followup_window_hours: float = 48.0
     followup_cosine_threshold: float = 0.72
@@ -72,6 +72,7 @@ class DedupConfig:
     embedding_provider: str = "gemini"
     embedding_model: str = "gemini-embedding-001"
     embedding_output_dim: int = 256
+    embedding_task_type: str = "SEMANTIC_SIMILARITY"  # or "CLUSTERING"
     embedding_batch_size: int = 64
     embedding_timeout_s: int = 20
 
@@ -135,6 +136,13 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+def _task_type(raw: Any) -> str:
+    task = str(raw or "").strip().upper()
+    if task not in ("SEMANTIC_SIMILARITY", "CLUSTERING"):
+        raise ValueError(f"dedup.embedding_task_type must be SEMANTIC_SIMILARITY or CLUSTERING, got {raw!r}")
+    return task
+
+
 def _build_config(raw: dict[str, Any], source_path: str) -> PipelineConfig:
     pf = raw.get("prefilter") or {}
     st = raw.get("source_tiers") or {}
@@ -173,7 +181,7 @@ def _build_config(raw: dict[str, Any], source_path: str) -> PipelineConfig:
             simhash_bits=int(dd.get("simhash_bits", 64)),
             simhash_max_hamming=int(dd.get("simhash_max_hamming", 6)),
             cluster_window_hours=float(dd.get("cluster_window_hours", 4.0)),
-            cosine_threshold=float(dd.get("cosine_threshold", 0.82)),
+            cosine_threshold=float(dd.get("cosine_threshold", 0.93)),
             lexical_cosine_threshold=float(dd.get("lexical_cosine_threshold", 0.58)),
             followup_window_hours=float(dd.get("followup_window_hours", 48.0)),
             followup_cosine_threshold=float(dd.get("followup_cosine_threshold", 0.72)),
@@ -183,6 +191,7 @@ def _build_config(raw: dict[str, Any], source_path: str) -> PipelineConfig:
             embedding_provider=str(dd.get("embedding_provider", "gemini")).strip().lower(),
             embedding_model=str(dd.get("embedding_model", "gemini-embedding-001")).strip(),
             embedding_output_dim=int(dd.get("embedding_output_dim", 256)),
+            embedding_task_type=_task_type(dd.get("embedding_task_type", "SEMANTIC_SIMILARITY")),
             embedding_batch_size=int(dd.get("embedding_batch_size", 64)),
             embedding_timeout_s=int(dd.get("embedding_timeout_s", 20)),
         ),
