@@ -1732,6 +1732,36 @@ def _resumed_broker_open(resume_session) -> bool:
     return size > 0
 
 
+def _session_end_close_due_minutes(runner, normal_minutes: int,
+                                   settlement_minutes: int) -> int | None:
+    """Minutes left when the session-end force close is due, else None.
+
+    Same test as ``_check_session_end_close``: ``minutes_until_session_close``
+    is not None and at or under the threshold. The threshold is
+    ``settlement_minutes`` for a front-month on settlement day, otherwise
+    ``normal_minutes`` (a holiday-lookup failure uses the normal buffer).
+    After the session ends the minute count is None, so this is None.
+    """
+    if runner is None:
+        return None
+    order_sym = resolve_order_symbol(runner.symbol)
+    mins = minutes_until_session_close(order_sym)
+    if mins is None:
+        return None
+    try:
+        from src.market_data.holidays import is_settlement_day, is_front_month_contract
+        is_settlement = (is_settlement_day(_taipei_now())
+                         and is_front_month_contract(order_sym, _taipei_now()))
+    except Exception as e:
+        _log(f"結算日判斷失敗 Settlement check failed (ignored): "
+             f"[{type(e).__name__}] {e}")
+        is_settlement = False
+    limit = settlement_minutes if is_settlement else normal_minutes
+    if mins > limit:
+        return None
+    return mins
+
+
 class BacktestApp:
     def __init__(self, root: tk.Tk):
         global _app
@@ -10618,8 +10648,26 @@ class BacktestApp:
             _log(f"[MARGIN] sync poll error: [{type(e).__name__}] {e}")
 
     def _check_regime_poll(self):
-        """Run regime orchestration poll for RegimeSwitchingRunner bots."""
+        """Run regime orchestration poll for RegimeSwitchingRunner bots.
+
+        A real bot (semi_auto / auto) returns without classifying only while
+        a real order is queued (``_session_end_exit_pending``) or awaiting
+        its fill (``fill_pending``) AND the session-end force close is due
+        (``_session_end_close_due_minutes``). Outside that window — after
+        05:00, and mid-session — the poll runs as before, even if a flag
+        is still set. Paper, and any poll with neither flag set, always
+        calls ``on_status_poll``.
+        """
         if not hasattr(self._live_runner, 'on_status_poll'):
+            return
+        if (self._trading_mode in ("semi_auto", "auto")
+                and (self._session_end_exit_pending
+                     or self._trading_guard.fill_pending)
+                and _session_end_close_due_minutes(
+                    self._live_runner,
+                    self._SESSION_END_CLOSE_MINUTES,
+                    self._SETTLEMENT_END_CLOSE_MINUTES) is not None):
+            _log("[REGIME] classify deferred while a real order is pending")
             return
         try:
             self._live_runner.on_status_poll()
@@ -10698,24 +10746,14 @@ class BacktestApp:
         """
         if not self._live_runner or self._live_runner.broker.position_size == 0:
             return
-        order_sym = resolve_order_symbol(self._live_runner.symbol)
-        mins = minutes_until_session_close(order_sym)
-        if mins is None:
-            return
         # Larger buffer on settlement day for the front-month contract.
         # Issue #58: if holidays detection fails, degrade to normal-day
         # close buffer rather than breaking the force-close entirely.
-        try:
-            from src.market_data.holidays import is_settlement_day, is_front_month_contract
-            is_settlement = (is_settlement_day(_taipei_now())
-                             and is_front_month_contract(order_sym, _taipei_now()))
-        except Exception as e:
-            _log(f"結算日判斷失敗 Settlement check failed (ignored): "
-                 f"[{type(e).__name__}] {e}")
-            is_settlement = False
-        threshold = (self._SETTLEMENT_END_CLOSE_MINUTES if is_settlement
-                     else self._SESSION_END_CLOSE_MINUTES)
-        if mins > threshold:
+        mins = _session_end_close_due_minutes(
+            self._live_runner,
+            self._SESSION_END_CLOSE_MINUTES,
+            self._SETTLEMENT_END_CLOSE_MINUTES)
+        if mins is None:
             return
 
         # Force close the position
@@ -10777,19 +10815,11 @@ class BacktestApp:
         """
         if not self._live_runner or self._live_runner.state != LiveState.RUNNING:
             return
-        order_sym = resolve_order_symbol(self._live_runner.symbol)
-        mins = minutes_until_session_close(order_sym)
+        mins = _session_end_close_due_minutes(
+            self._live_runner,
+            self._SESSION_END_CLOSE_MINUTES,
+            self._SETTLEMENT_END_CLOSE_MINUTES)
         if mins is None:
-            return
-        try:
-            from src.market_data.holidays import is_settlement_day, is_front_month_contract
-            is_settlement = (is_settlement_day(_taipei_now())
-                             and is_front_month_contract(order_sym, _taipei_now()))
-        except Exception:
-            is_settlement = False
-        threshold = (self._SETTLEMENT_END_CLOSE_MINUTES if is_settlement
-                     else self._SESSION_END_CLOSE_MINUTES)
-        if mins > threshold:
             return
         # Issue #92: hold the report while the session-end force-close's
         # real exit fill is still in flight (flag set in
