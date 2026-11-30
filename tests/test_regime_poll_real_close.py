@@ -5,15 +5,16 @@ reloads every 1-min CSV on the Tk thread, and the real exit is only sent
 from the decision callback queued with ``root.after(0)``. On a real bot
 that callback must run before any bar load.
 
-``_session_end_exit_pending`` is set synchronously by the close, before
-``_check_regime_poll``. ``fill_pending`` is set when the auto order is
-accepted. Either flag skips the poll; the night is classified on the
-first poll after both clear, including the post-05:00 catch-up.
+The skip applies only inside the session-end force-close window (the same
+``_session_end_close_due_minutes`` test the force close uses). After 05:00,
+and mid-session, a stuck flag does not skip the poll.
 """
 
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,7 +31,11 @@ _TZ = timezone(timedelta(hours=8))
 # Night that opened 2026-07-09 15:00, still open at 04:58, closed at 05:00.
 AT_0458 = datetime(2026, 7, 10, 4, 58, 6, tzinfo=_TZ)
 AT_0510 = datetime(2026, 7, 10, 5, 10, 0, tzinfo=_TZ)
+# Friday day session, well before the 13:45 close. The 07-09 night has
+# already closed, so master catch-up classifies and records it here.
+AT_1000 = datetime(2026, 7, 10, 10, 0, tzinfo=_TZ)
 NIGHT_KEY = "2026-07-09|NIGHT"
+NIGHT_PNL = 123.0
 
 
 class FlatStrategy(BacktestStrategy):
@@ -192,6 +197,27 @@ def _poll(app, when, monkeypatch):
     rb.BacktestApp._check_regime_poll(app)
 
 
+def _add_night_trade(runner, pnl=NIGHT_PNL):
+    """An exit inside the 2026-07-09 night, so the catch-up record has a P&L."""
+    runner.broker.trades.append(
+        SimpleNamespace(exit_dt="2026-07-10 03:20", pnl=pnl))
+
+
+def _history_pnl(runner, date="2026-07-09", session="NIGHT"):
+    path = runner._manager._hist_path
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return None
+    header = rows[0]
+    pnl_i = header.index("pnl")
+    sess_i = header.index("session")
+    for row in reversed(rows[1:]):
+        if len(row) > pnl_i and row[0] == date and row[sess_i] == session:
+            return row[pnl_i]
+    return None
+
+
 def test_real_0458_send_precedes_bar_load(tmp_path, monkeypatch):
     """04:58 poll, real bot, open position: the real send is queued and
     runs before any classifier bar load."""
@@ -245,8 +271,8 @@ def test_real_0458_send_precedes_bar_load(tmp_path, monkeypatch):
 @pytest.mark.parametrize("mode", ["auto", "semi_auto"])
 @pytest.mark.parametrize("flag", ["fill_pending", "session_end"])
 def test_pending_flag_defers_until_catch_up(tmp_path, monkeypatch, mode, flag):
-    """While either flag is set, nothing classifies. After it clears, the
-    post-05:00 poll classifies that night (catch-up)."""
+    """Inside the close window, either flag skips classify. Once it clears,
+    that same window's poll classifies the night."""
     calls = []
 
     def _provider():
@@ -261,13 +287,88 @@ def test_pending_flag_defers_until_catch_up(tmp_path, monkeypatch, mode, flag):
         app._session_end_exit_pending = True
 
     _poll(app, AT_0458, monkeypatch)
-    _poll(app, AT_0510, monkeypatch)
     assert calls == []
     assert runner._manager._state.last_assessed != NIGHT_KEY
 
     app._trading_guard.fill_pending = False
     app._session_end_exit_pending = False
+    _poll(app, AT_0458, monkeypatch)
+
+    assert calls
+    assert runner._manager._state.last_assessed == NIGHT_KEY
+
+
+def test_stuck_session_end_flag_classifies_after_close(tmp_path, monkeypatch):
+    """Flag stays set and no poll lands in 04:59. The first poll after
+    05:00 classifies that night and records its P&L."""
+    calls = []
+
+    def _provider():
+        calls.append("bars")
+        return _make_bars()
+
+    runner = _runner(tmp_path, bars_provider=_provider)
+    _add_night_trade(runner)
+    app = _app(runner, "auto")
+    app._session_end_exit_pending = True
+
+    _poll(app, AT_0458, monkeypatch)
+    assert calls == []
+    assert runner._manager._state.last_assessed != NIGHT_KEY
+
     _poll(app, AT_0510, monkeypatch)
+
+    assert app._session_end_exit_pending is True
+    assert calls
+    assert runner._manager._state.last_assessed == NIGHT_KEY
+    assert _history_pnl(runner) == str(NIGHT_PNL)
+
+
+def test_fill_pending_mid_session_matches_an_unflagged_poll(tmp_path, monkeypatch):
+    """A fill_pending left up mid-session does not change the poll.
+    The day-session catch-up classifies and records the night, as it
+    does when the flag is clear."""
+    def _one(path, *, pending):
+        calls = []
+
+        def _provider():
+            calls.append("bars")
+            return _make_bars()
+
+        runner = _runner(path, bars_provider=_provider)
+        _add_night_trade(runner)
+        app = _app(runner, "auto")
+        app._trading_guard.fill_pending = pending
+        _poll(app, AT_1000, monkeypatch)
+        return runner, app, calls
+
+    stuck, stuck_app, stuck_calls = _one(tmp_path / "stuck", pending=True)
+    clear, _clear_app, clear_calls = _one(tmp_path / "clear", pending=False)
+
+    assert stuck_app._trading_guard.fill_pending is True
+    assert stuck_calls and clear_calls
+    assert stuck._manager._state.last_assessed == NIGHT_KEY
+    assert stuck._manager._state.last_assessed == clear._manager._state.last_assessed
+    assert _history_pnl(stuck) == str(NIGHT_PNL)
+    assert _history_pnl(stuck) == _history_pnl(clear)
+
+
+def test_deferral_uses_the_close_window_helper(tmp_path, monkeypatch):
+    """The poll asks ``_session_end_close_due_minutes``. A copied minute
+    literal would ignore this stub and still skip the 04:58 poll."""
+    calls = []
+
+    def _provider():
+        calls.append("bars")
+        return _make_bars()
+
+    runner = _runner(tmp_path, bars_provider=_provider)
+    app = _app(runner, "auto")
+    app._session_end_exit_pending = True
+    app._trading_guard.fill_pending = True
+    monkeypatch.setattr(rb, "_session_end_close_due_minutes", lambda *_a, **_k: None)
+
+    _poll(app, AT_0458, monkeypatch)
 
     assert calls
     assert runner._manager._state.last_assessed == NIGHT_KEY
