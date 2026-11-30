@@ -1,8 +1,9 @@
 """W3 on a night with no TAIFEX session (weekend, holiday): score, hold effects.
 
 ``w3_session_target`` keys every run to ``upcoming_night_session``. When the
-calendar ``night_session_key`` names a closed day, the run scores and logs
-but writes no vote, withdraw or risk_off; the net carries into the real night.
+calendar ``night_session_key`` names a closed day, the run scores and logs.
+A hold blocks only the vote write and risk_off, forces ``v2_active_vote``
+to "", and still withdraws. The net carries into the real night.
 """
 from __future__ import annotations
 
@@ -422,3 +423,83 @@ def test_calendar_error_withdraws_stale_weekday_vote(tmp_path):
     assert state["v2_active_vote"] == ""
     assert not vote_file.exists()
     assert risk_off.call_count == 0
+
+
+def test_utc_aware_now_maps_to_the_taipei_session_key(tmp_path):
+    """21:30 UTC Friday is 05:30 Saturday in Taipei. The session key and
+    the hold follow Taipei. A naive clock and a +08:00 clock stay as they
+    are today."""
+    utc = datetime(2026, 11, 27, 21, 30, tzinfo=timezone.utc)
+    tpe = datetime(2026, 11, 28, 5, 30, tzinfo=_TPE)
+    naive = datetime(2026, 11, 28, 5, 30)
+    assert rss_scorer.night_session_key(utc) == rss_scorer.night_session_key(tpe)
+    assert rss_scorer.w3_session_target(utc) == rss_scorer.w3_session_target(tpe)
+    assert rss_scorer.night_session_key(naive) == rss_scorer.night_session_key(tpe)
+    assert rss_scorer.w3_session_target(naive) == rss_scorer.w3_session_target(tpe)
+    key, hold = rss_scorer.w3_session_target(tpe)
+    assert key == "2026-11-30|NIGHT" and "2026-11-28|NIGHT" in hold
+    state, risk_off, vote_file = _run(tmp_path, utc, {"seen_guids": []})
+    assert state["session_key"] == key
+    assert not vote_file.exists() and risk_off.call_count == 0
+
+
+def test_quiet_hold_run_row_labels_previous_session_net_carried(tmp_path):
+    """A quiet hold that never adopts the new key still has the previous
+    session's net in state. The run row says so. The stored net, key and
+    active vote — what the next vote pass reads — stay as the pass left them."""
+    state_path = str(tmp_path / "state.json")
+    friday = "2026-11-27|NIGHT"
+    seeded = _live_state(friday, 0.62, "trending-up")
+    with mock.patch.object(rss_scorer, "fetch_all_feeds", return_value=[]):
+        state = rss_scorer._recorded_pass(
+            _cfg(tmp_path), seeded, str(tmp_path / "regime_vote.json"),
+            state_path, now=_SAT)
+    assert state["session_net"] == pytest.approx(0.62)
+    assert state["session_key"] == friday
+    assert state["v2_active_vote"] == ""
+    row = json.loads((tmp_path / "runs" / "W3.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert "net +0.62 (carried)" in row["result"]
+    assert not (tmp_path / "regime_vote_w3.json").exists()
+
+
+def test_weekday_rollover_run_row_does_not_label_net_carried(tmp_path):
+    state_path = str(tmp_path / "state.json")
+    seeded = _live_state("2026-11-29|NIGHT", 0.62, "")
+    with mock.patch.object(rss_scorer, "fetch_all_feeds", return_value=[]):
+        state = rss_scorer._recorded_pass(
+            _cfg(tmp_path), seeded, str(tmp_path / "regime_vote.json"),
+            state_path, now=_MON_05)
+    row = json.loads((tmp_path / "runs" / "W3.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert "net +0.62" in row["result"] and "(carried)" not in row["result"]
+    assert state["session_net"] == pytest.approx(0.62)
+    assert state["session_key"] == "2026-11-29|NIGHT"
+
+
+def test_hold_clears_active_vote_so_next_weekday_needs_full_entry(tmp_path):
+    """A weekday vote is active, then a hold runs. After the hold
+    v2_active_vote is "". The next weekday article pass is still between
+    the 0.45 withdraw line and the 0.85 entry line, so it must not vote."""
+    state, _, _ = _run(tmp_path, _SAT, _live_state(_MON_KEY, -0.70, "trending-down"),
+                       articles=[])
+    assert state["v2_active_vote"] == ""
+    assert 0.45 < abs(state["session_net"]) < 0.85
+    state, _, vote_file = _run(
+        tmp_path, _MON_05, state, pipe=_pipe(json.dumps(_NEUTRAL)))
+    assert 0.45 < abs(state["session_net"]) < 0.85
+    assert state["v2_active_vote"] == ""
+    assert read_regime_vote(vote_file, _MON_KEY) is None
+
+
+def test_quiet_hold_snapshots_active_vote_before_clearing_it(tmp_path):
+    """Net is between 0.45 and 0.85 and a vote is already on disk. The
+    quiet hold routes with that standing vote, so hysteresis keeps a
+    direction and the file stays. v2_active_vote is still forced to "".
+    Snapshotting the vote after the clear would withdraw the file."""
+    write_regime_vote(str(tmp_path / "regime_vote.json"), "trending-down",
+                      _MON_KEY, source="W3")
+    state, _, vote_file = _run(
+        tmp_path, _SAT, _live_state(_MON_KEY, -0.60, "trending-down"), articles=[])
+    assert state["v2_active_vote"] == ""
+    assert 0.45 < abs(state["session_net"]) < 0.85
+    vote = read_regime_vote(vote_file, _MON_KEY)
+    assert vote is not None and vote.direction == "trending-down"

@@ -9,8 +9,10 @@ for the regime state machine.  Discord posts only on state changes
 by default (``news.rss_discord``): scoring starts failing / recovers, or
 optionally a vote is written.  The per-run embed is ``rss_discord: all``.
 Stories are keyed to the next real TAIFEX night (``w3_session_target``).
-With no session tonight (weekend, holiday) scoring still runs, but no vote,
-withdraw or risk_off is written; the net carries, decayed, into that night.
+With no session tonight (weekend, holiday) scoring still runs. A hold blocks
+only the vote write and risk_off, and forces ``v2_active_vote`` to "".
+It still withdraws, the same as a no-direction pass. The net carries,
+decayed, into that night.
 ``rss_discord: all`` posts one notice for that hold window, not a per-run embed.
 
 Deduplicates via a persistent state file (GUID-based) so articles are
@@ -929,12 +931,24 @@ def net_score_to_vote(net_score: float, threshold: float = VOTE_THRESHOLD) -> st
 
 # ── Session key (mirrors crossmarket_monitor.py) ────────────────────────
 
+def _session_clock(now: datetime) -> datetime:
+    """Taipei wall time for session keys and the hold decision.
+
+    Naive datetimes and values already at UTC+8 are returned unchanged.
+    Any other aware zone is converted to Asia/Taipei (UTC+8).
+    """
+    if now.tzinfo is None or now.utcoffset() == timedelta(hours=8):
+        return now
+    return now.astimezone(_TZ_TAIPEI)
+
+
 def night_session_key(now: datetime) -> str:
     """Target the NIGHT session this vote applies to.
 
     Boundary is 05:00, not 15:00 — votes during 05:00-14:59 target
     tonight (today|NIGHT), not last night (already classified at ~04:58).
     """
+    now = _session_clock(now)
     if now.hour >= 5:
         return f"{now.strftime('%Y-%m-%d')}|NIGHT"
     return f"{(now - timedelta(days=1)).strftime('%Y-%m-%d')}|NIGHT"
@@ -948,9 +962,11 @@ def w3_session_target(now: datetime) -> tuple[str, str]:
     will read next (holiday-aware). It differs from the calendar
     ``night_session_key`` only when that names a closed day (weekend,
     TAIFEX holiday), whose vote would expire unread. Then the run scores
-    and logs, and the net carries into the real night, but no vote,
-    withdraw or risk_off is written.
+    and logs, and the net carries into the real night. A hold blocks only
+    the vote write and risk_off, and forces ``v2_active_vote`` to "".
+    It still withdraws, the same as a no-direction pass.
     """
+    now = _session_clock(now)
     calendar_key = night_session_key(now)
     try:
         _ensure_repo_on_path()
@@ -1582,8 +1598,9 @@ def _run_v2_live(
 ) -> dict:
     """Run 4-layer pipeline v2 as the primary W3 scorer (``rss_pipeline_v2: live``).
 
-    A non-empty *hold* (see ``w3_session_target``) scores and logs but
-    writes no vote, withdraw or risk_off, and keeps no active vote."""
+    A non-empty *hold* (see ``w3_session_target``) scores and logs, writes
+    no vote and no risk_off, still withdraws, and forces ``v2_active_vote``
+    to ""."""
     _ensure_repo_on_path()
     from src.news.pipeline import (  # noqa: PLC0415
         SignalRouter,
@@ -1631,8 +1648,11 @@ def _run_v2_live(
             )
             state["session_key"] = session_key
             state["session_net"] = routing.session_net
-            state["v2_active_vote"] = (
-                "" if (hold or not active_vote) else (routing.vote_direction or ""))
+            # A hold already forced v2_active_vote to "". Do not write the
+            # router's direction back over that clear.
+            if not hold:
+                state["v2_active_vote"] = (
+                    "" if not active_vote else (routing.vote_direction or ""))
             if not routing.vote_direction and withdraw_w3_vote(vote_out, session_key):
                 print(
                     f"  VOTE WITHDRAWN: session net {routing.session_net:+.2f} "
@@ -1930,8 +1950,8 @@ def _recorded_pass(cfg: dict, state: dict, vote_out: str, state_path: str,
     whose Gemini scoring failed (error_streak went up) is a failed run
     even though the process itself carries on.
 
-    ``now`` is computed once and passed to ``check_once`` (tests pin the
-    clock; the weekend pause would otherwise skip the pass on Sat/Sun)."""
+    ``now`` is computed once and passed to ``check_once`` so a test can pin
+    the clock the session key and the hold decision use."""
     now = now or datetime.now(_TZ_TAIPEI)
     with _run_recorder(Path(state_path).parent, "W3") as run:
         before = int(state.get("error_streak") or 0)
@@ -1939,11 +1959,19 @@ def _recorded_pass(cfg: dict, state: dict, vote_out: str, state_path: str,
         state = check_once(run_cfg, state, vote_out, now=now)
         save_state(state_path, state)
         run.exit_code = 0
-        hold = w3_session_target(now)[1]
+        session_key, hold = w3_session_target(now)
+        net = float(state.get("session_net") or 0)
+        net_text = f"{net:+.2f}"
+        # A quiet rollover during a hold never adopts the new key, so the
+        # figure still in session_net belongs to the previous session.
+        # Label only; the stored value the vote path reads stays put.
+        stored_key = state.get("session_key")
+        if hold and stored_key and stored_key != session_key and "session_net" in state:
+            net_text += " (carried)"
         run.result = (f"fetched {state.get('last_fetched', '-')} | "
                       f"new {state.get('last_new', '-')} | "
                       f"scored {state.get('last_articles_scored', 0)} | "
-                      f"net {float(state.get('session_net') or 0):+.2f}"
+                      f"net {net_text}"
                       + (f" | held: {hold}" if hold else ""))
         if state.get("fetch_status") == "failed":
             n_fail = int(state.get("feeds_failed") or 0)
