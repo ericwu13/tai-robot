@@ -280,9 +280,10 @@ def test_bundled_config_is_clustering_0_82_and_payload_uses_it():
     cfg = load_pipeline_config()
     assert cfg.dedup.cosine_threshold == 0.82
     assert cfg.dedup.embedding_task_type == "CLUSTERING"
-    from src.news.pipeline.dedup import build_embedder
+    from src.news.pipeline.dedup import GeminiEmbedder, build_embedder
     emb = build_embedder(cfg.dedup, api_key="k")
     assert emb.task_type == "CLUSTERING" and emb.name == "gemini"
+    assert GeminiEmbedder("k", task_type="SEMANTIC_SIMILARITY").name == "gemini_semantic_similarity"
     seen = {}
 
     class _Resp(io.BytesIO):
