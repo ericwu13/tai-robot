@@ -146,7 +146,7 @@ dedup:
   simhash_bits: 64
   simhash_max_hamming: 6
   cluster_window_hours: 4.0
-  cosine_threshold: 0.93               # SEMANTIC_SIMILARITY cutoff (week-2 replay, 11/29)
+  cosine_threshold: 0.82               # CLUSTERING cutoff (pre-#386; restored 11/30)
   lexical_cosine_threshold: 0.58
   followup_window_hours: 48.0
   followup_cosine_threshold: 0.72
@@ -156,7 +156,7 @@ dedup:
   embedding_provider: 'gemini'        # gemini | lexical | none
   embedding_model: 'gemini-embedding-001'
   embedding_output_dim: 256
-  embedding_task_type: 'SEMANTIC_SIMILARITY'   # or 'CLUSTERING' (pre-11/29; pair with 0.82)
+  embedding_task_type: 'CLUSTERING'            # or 'SEMANTIC_SIMILARITY' (pair with 0.93)
   embedding_batch_size: 64
   embedding_timeout_s: 20
 
