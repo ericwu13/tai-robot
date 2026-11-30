@@ -212,7 +212,7 @@ def test_pulse_payload(tmp_path):
     _, log = _items(tmp_path, [_row("a", -0.9, RUN1)])
     out = news_pulse.pulse(NOW, log, _paths(bridge, log), _reader)
     assert out["available"] and out["threshold"] == rss_scorer.SESSION_VOTE_THRESHOLD
-    assert out["session"] == SESSION and out["weekend_pause"] is False
+    assert out["session"] == SESSION and out["vote_hold"] is False
     assert out["w3"]["session_net"] == -1.7 and out["w3"]["direction"] == "trending-down"
     w3 = next(v for v in out["votes"] if v["source"] == "W3")
     assert w3["vote"] == "trending-down"
@@ -229,9 +229,13 @@ def test_pulse_without_settings_or_log():
     assert out["events"] == {"configured": False, "items": [], "error": ""}
 
 
-def test_pulse_weekend_flag():
-    sat = datetime(2026, 8, 8, 10, 0, tzinfo=TPE)
-    assert news_pulse.pulse(sat, None, None, _reader)["weekend_pause"] is True
+@pytest.mark.parametrize("now, session", [
+    (datetime(2026, 8, 8, 10, 0, tzinfo=TPE), "2026-08-10|NIGHT"),    # Saturday
+    (datetime(2026, 1, 1, 10, 0, tzinfo=TPE), "2026-01-02|NIGHT"),    # TAIFEX holiday
+])
+def test_pulse_vote_hold_flag(now, session):
+    out = news_pulse.pulse(now, None, None, _reader)
+    assert out["vote_hold"] is True and out["session"] == session
 
 
 @pytest.fixture

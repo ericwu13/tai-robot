@@ -342,7 +342,7 @@ def backfill_batches(
                     )
             continue
 
-        cur_session = rss_scorer.night_session_key(batch_dt)
+        cur_session, hold = rss_scorer.w3_session_target(batch_dt)
         if cur_session != session_key:
             session_key = cur_session
             session_net = 0.0
@@ -387,8 +387,8 @@ def backfill_batches(
             session_peak = session_net
         recent_runs = (recent_runs + [run_net])[-3:]
 
-        direction = report.routing.vote_direction
-        if not report.api_error or direction:
+        direction = None if hold else report.routing.vote_direction
+        if not report.api_error or direction or hold:
             active_vote = direction or ""
         if direction == "trending-up":
             res.votes_up += 1

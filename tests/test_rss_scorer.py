@@ -145,7 +145,7 @@ class TestDedup:
 
 _TPE = timezone(timedelta(hours=8))
 # Fixed weekday evening (Tue 2026-08-04 20:00 TPE) — inside the night
-# session, outside the weekend pause, so tests never depend on wall time.
+# session, on a day with a session, so tests never depend on wall time.
 _WEEKDAY_EVE = datetime(2026, 8, 4, 20, 0, tzinfo=_TPE)
 
 
@@ -280,32 +280,35 @@ class TestCheckOnce:
 
     @patch("rss_scorer.fetch_all_feeds")
     @patch("rss_scorer.score_article")
-    def test_weekend_pause_skips_scoring(self, mock_score, mock_feeds, tmp_vote):
-        """Sat 05:00 - Mon 05:00 TPE: no fetch, no Gemini, no vote."""
+    def test_weekend_run_scores_but_holds_vote(self, mock_score, mock_feeds, tmp_vote):
+        """Sat 05:00 - Mon 05:00 TPE: fetch and score for Monday night, no vote."""
         saturday = datetime(2026, 8, 8, 10, 0, tzinfo=_TPE)
-        state = {"seen_guids": []}
-        state = rss_scorer.check_once(self._mock_cfg(), state, tmp_vote, now=saturday)
-
-        assert mock_feeds.call_count == 0
-        assert mock_score.call_count == 0
+        mock_feeds.return_value = [_make_article(f"w{i}", f"Rally {i}") for i in range(4)]
+        mock_score.return_value = {"direction": "bullish", "confidence": 1.0, "reason": "x"}
+        state = rss_scorer.check_once(self._mock_cfg(), {"seen_guids": []}, tmp_vote,
+                                      now=saturday)
+        assert mock_feeds.call_count == 1 and mock_score.call_count == 4
+        assert state["session_key"] == "2026-08-10|NIGHT"
+        assert state["session_net"] >= rss_scorer.SESSION_VOTE_THRESHOLD
         assert not os.path.exists(_w3_path(tmp_vote))
-        assert "last_check" in state
 
-    def test_weekend_pause_boundaries(self):
-        """Pause runs Sat 05:00 → Mon 05:00.  Monday morning scores like
-        any other weekday morning: its vote targets Monday|NIGHT, a real
-        session (regression: the old Mon-15:00 boundary skipped Monday
-        morning scoring while the day session was open)."""
-        pause = rss_scorer.in_weekend_pause
+    def test_hold_window_boundaries(self):
+        """Held Sat 05:00 → Mon 05:00, keyed to Monday night. Monday morning
+        scores like any other weekday morning (regression: the old Mon-15:00
+        boundary skipped Monday morning scoring while the day session was open)."""
+        def held(dt):
+            return bool(rss_scorer.w3_session_target(dt)[1])
         # 2026-08-14 is a Friday, 08-15 Sat, 08-16 Sun, 08-17 Mon.
-        assert not pause(datetime(2026, 8, 14, 23, 0, tzinfo=_TPE))  # Fri night
-        assert not pause(datetime(2026, 8, 15, 4, 59, tzinfo=_TPE))  # Sat, Fri night still open
-        assert pause(datetime(2026, 8, 15, 5, 0, tzinfo=_TPE))       # Sat 05:00 → pause
-        assert pause(datetime(2026, 8, 16, 12, 0, tzinfo=_TPE))      # Sunday
-        assert pause(datetime(2026, 8, 17, 4, 59, tzinfo=_TPE))      # Mon pre-05:00 → Sun|NIGHT
-        assert not pause(datetime(2026, 8, 17, 5, 0, tzinfo=_TPE))   # Mon 05:00 → resume
-        assert not pause(datetime(2026, 8, 17, 10, 33, tzinfo=_TPE))  # Mon morning, day session
-        assert not pause(datetime(2026, 8, 17, 14, 0, tzinfo=_TPE))  # Mon before night open
+        assert not held(datetime(2026, 8, 14, 23, 0, tzinfo=_TPE))  # Fri night
+        assert not held(datetime(2026, 8, 15, 4, 59, tzinfo=_TPE))  # Sat, Fri night still open
+        assert held(datetime(2026, 8, 15, 5, 0, tzinfo=_TPE))       # Sat 05:00 → hold
+        assert held(datetime(2026, 8, 16, 12, 0, tzinfo=_TPE))      # Sunday
+        assert held(datetime(2026, 8, 17, 4, 59, tzinfo=_TPE))      # Mon pre-05:00
+        assert not held(datetime(2026, 8, 17, 5, 0, tzinfo=_TPE))   # Mon 05:00 → votes
+        assert not held(datetime(2026, 8, 17, 10, 33, tzinfo=_TPE))  # Mon morning, day session
+        assert not held(datetime(2026, 8, 17, 14, 0, tzinfo=_TPE))  # Mon before night open
+        assert rss_scorer.w3_session_target(
+            datetime(2026, 8, 16, 12, 0, tzinfo=_TPE))[0] == "2026-08-17|NIGHT"
 
     @patch("rss_scorer.fetch_all_feeds")
     @patch("rss_scorer.score_article")
@@ -383,27 +386,115 @@ class TestEmbedGating:
 
     @patch("rss_scorer.post_discord_embed")
     @patch("rss_scorer.fetch_all_feeds")
-    def test_weekend_pause_posts_once(self, mock_feeds, mock_embed, tmp_vote):
+    @patch("rss_scorer.score_article")
+    def test_hold_all_mode_posts_one_notice_and_rearms(self, mock_score, mock_feeds,
+                                                       mock_embed, tmp_vote):
+        """``all`` posts one hold notice per window, not a per-run embed.
+        A non-hold run clears the flag so the next window announces again."""
         saturday = datetime(2026, 8, 8, 10, 0, tzinfo=_TPE)
+        mock_score.return_value = {"direction": "bullish", "confidence": 1.0, "reason": "x"}
         state = {"seen_guids": []}
-        state = rss_scorer.check_once(self._cfg(), state, tmp_vote, now=saturday)
+        for i, now in enumerate((
+            saturday,
+            saturday + timedelta(minutes=30),
+            saturday + timedelta(minutes=60),
+        )):
+            mock_feeds.return_value = [_make_article(f"h{i}{n}", f"Rally {i}{n}") for n in range(4)]
+            state = rss_scorer.check_once(self._cfg(), state, tmp_vote, now=now)
         assert mock_embed.call_count == 1
-        state = rss_scorer.check_once(self._cfg(), state, tmp_vote,
-                                      now=saturday + timedelta(minutes=30))
-        assert mock_embed.call_count == 1  # no second post
-        assert mock_feeds.call_count == 0
+        args, kwargs = mock_embed.call_args
+        assert args[1] is None and args[3] == []          # notice, not a scored-article embed
+        assert "Scoring is running" in kwargs["note"]
+        assert "votes are held" in kwargs["note"]
+        assert "votes held for 2026-08-10|NIGHT" in kwargs["note"]
+        assert state["vote_hold_notified"] is True
+        assert not os.path.exists(_w3_path(tmp_vote))
 
-    @patch("rss_scorer.post_discord_embed")
+        monday = datetime(2026, 8, 10, 10, 0, tzinfo=_TPE)
+        mock_feeds.return_value = [_make_article(f"m{n}", f"Rally m{n}") for n in range(4)]
+        state = rss_scorer.check_once(self._cfg(), state, tmp_vote, now=monday)
+        assert state["vote_hold_notified"] is False
+        assert mock_embed.call_count == 2                 # weekday per-run embed is back
+        assert mock_embed.call_args.args[1] == "trending-up"
+        assert mock_embed.call_args.args[3]
+
+        next_saturday = datetime(2026, 8, 15, 10, 0, tzinfo=_TPE)
+        mock_feeds.return_value = [_make_article(f"s{n}", f"Rally s{n}") for n in range(4)]
+        state = rss_scorer.check_once(self._cfg(), state, tmp_vote, now=next_saturday)
+        assert mock_embed.call_count == 3
+        assert state["vote_hold_notified"] is True
+        assert mock_embed.call_args.args[3] == []
+        assert "Scoring is running" in mock_embed.call_args.kwargs["note"]
+        assert "2026-08-17|NIGHT" in mock_embed.call_args.kwargs["note"]
+
+    @patch("rss_scorer.post_discord_embed", return_value=True)
     @patch("rss_scorer.fetch_all_feeds")
     @patch("rss_scorer.score_article")
-    def test_pause_notify_rearms_after_weekday_run(self, mock_score, mock_feeds,
-                                                   mock_embed, tmp_vote):
-        """Weekday run resets the pause flag so NEXT weekend announces again."""
+    def test_hold_all_mode_still_posts_gemini_error_and_recovery(
+            self, mock_score, mock_feeds, mock_embed, tmp_vote):
+        """The one hold notice does not swallow Gemini error or recovery."""
+        saturday = datetime(2026, 8, 8, 10, 0, tzinfo=_TPE)
+        cfg = self._cfg()
+        mock_feeds.return_value = [_make_article("e1", "News")]
+        mock_score.side_effect = rss_scorer.GeminiAPIError(429, "rate limited")
+        state = rss_scorer.check_once(cfg, {"seen_guids": []}, tmp_vote, now=saturday)
+        notes = [c.kwargs.get("note") or "" for c in mock_embed.call_args_list]
+        assert any("Scoring is running" in n and "votes are held" in n
+                   and "2026-08-10|NIGHT" in n for n in notes)
+        assert any("Gemini scoring failing" in n for n in notes)
+        assert mock_embed.call_count == 2
+        assert state["vote_hold_notified"] is True
+        assert state["error_notified"] is True
+
         mock_feeds.return_value = [_make_article("e2", "News")]
+        state = rss_scorer.check_once(cfg, state, tmp_vote,
+                                      now=saturday + timedelta(minutes=30))
+        assert mock_embed.call_count == 2                 # still failing: no repeat
+
+        mock_score.side_effect = None
         mock_score.return_value = {"direction": "neutral", "confidence": 0.2, "reason": "x"}
-        state = {"seen_guids": [], "weekend_pause_notified": True}
+        mock_feeds.return_value = [_make_article("e3", "News")]
+        state = rss_scorer.check_once(cfg, state, tmp_vote,
+                                      now=saturday + timedelta(minutes=60))
+        assert mock_embed.call_count == 3
+        assert "recovered" in mock_embed.call_args.kwargs["note"]
+        assert state["error_notified"] is False
+
+        mock_feeds.return_value = [_make_article("e4", "News")]
+        state = rss_scorer.check_once(cfg, state, tmp_vote,
+                                      now=saturday + timedelta(minutes=90))
+        assert mock_embed.call_count == 3                 # no per-run embed on the next hold pass
+
+        monday = datetime(2026, 8, 10, 10, 0, tzinfo=_TPE)
+        mock_feeds.return_value = [_make_article("e5", "News")]
+        state = rss_scorer.check_once(cfg, state, tmp_vote, now=monday)
+        assert mock_embed.call_count == 4                 # weekday embed, not a second recovery
+        assert "recovered" not in (mock_embed.call_args.kwargs.get("note") or "")
+        assert state["vote_hold_notified"] is False
+
+    @patch("rss_scorer.post_discord_embed", return_value=True)
+    @patch("rss_scorer.fetch_all_feeds")
+    @patch("rss_scorer.score_article")
+    def test_m17_latched_error_recovers_then_posts_the_run(
+            self, mock_score, mock_feeds, mock_embed, tmp_vote):
+        """A hold that latched error_notified delivers the recovery once
+        on the next non-hold ``all`` run, then that run's normal embed."""
+        mock_feeds.return_value = [_make_article("r1", "News")]
+        mock_score.return_value = {"direction": "neutral", "confidence": 0.2, "reason": "x"}
+        state = {"seen_guids": [], "error_notified": True}
         state = rss_scorer.check_once(self._cfg(), state, tmp_vote, now=_WEEKDAY_EVE)
-        assert state["weekend_pause_notified"] is False
+        assert mock_embed.call_count == 2
+        first, second = mock_embed.call_args_list
+        assert first.kwargs["note"] == "✅ Gemini scoring recovered"
+        assert "recovered" not in (second.kwargs.get("note") or "")
+        assert second.args[3]                          # the normal scored embed
+        assert state["error_notified"] is False
+
+        mock_feeds.return_value = [_make_article("r2", "Later")]
+        state = rss_scorer.check_once(self._cfg(), state, tmp_vote,
+                                      now=_WEEKDAY_EVE + timedelta(minutes=30))
+        assert mock_embed.call_count == 3
+        assert "recovered" not in (mock_embed.call_args.kwargs.get("note") or "")
 
 
 # ── State persistence ────────────────────────────────────────────────────
@@ -847,12 +938,45 @@ class TestDiscordModes:
         assert mock_embed.call_count == 0
 
     @patch("rss_scorer.post_discord_embed", return_value=True)
-    @patch("rss_scorer.fetch_all_feeds")
-    def test_weekend_notice_only_in_all_mode(self, mock_feeds, mock_embed, tmp_vote):
+    @patch("rss_scorer.fetch_all_feeds", return_value=[])
+    def test_weekend_posts_nothing_outside_all_mode(self, mock_feeds, mock_embed, tmp_vote):
         saturday = datetime(2026, 8, 8, 10, 0, tzinfo=_TPE)
         for mode in ("off", "errors", "changes"):
             rss_scorer.check_once(self._cfg(mode), {"seen_guids": []}, tmp_vote, now=saturday)
         assert mock_embed.call_count == 0
+
+    @patch("rss_scorer.post_discord_embed", return_value=True)
+    @patch("rss_scorer.fetch_all_feeds")
+    @patch("rss_scorer.score_article")
+    def test_hold_errors_and_changes_still_post_gemini_error(
+            self, mock_score, mock_feeds, mock_embed, tmp_vote):
+        """A hold does not add the window notice outside ``all``, and it
+        does not suppress the Gemini error / recovery posts."""
+        saturday = datetime(2026, 8, 8, 10, 0, tzinfo=_TPE)
+        for mode in ("errors", "changes"):
+            mock_embed.reset_mock()
+            mock_score.side_effect = rss_scorer.GeminiAPIError(429, "rate limited")
+            mock_feeds.return_value = [_make_article(f"{mode}-a", "News")]
+            state = rss_scorer.check_once(self._cfg(mode), {"seen_guids": []}, tmp_vote,
+                                          now=saturday)
+            assert mock_embed.call_count == 1
+            assert "Gemini scoring failing" in mock_embed.call_args.kwargs["note"]
+            assert "Scoring is running" not in mock_embed.call_args.kwargs["note"]
+            assert not state.get("vote_hold_notified")
+
+            mock_feeds.return_value = [_make_article(f"{mode}-b", "News")]
+            state = rss_scorer.check_once(self._cfg(mode), state, tmp_vote,
+                                          now=saturday + timedelta(minutes=30))
+            assert mock_embed.call_count == 1
+
+            mock_score.side_effect = None
+            mock_score.return_value = _NEUTRAL
+            mock_feeds.return_value = [_make_article(f"{mode}-c", "News")]
+            state = rss_scorer.check_once(self._cfg(mode), state, tmp_vote,
+                                          now=saturday + timedelta(minutes=60))
+            assert mock_embed.call_count == 2
+            assert "recovered" in mock_embed.call_args.kwargs["note"]
+            assert state["error_notified"] is False
 
     @patch("rss_scorer.fetch_all_feeds")
     @patch("rss_scorer.score_article")
@@ -1102,13 +1226,14 @@ def test_l4_log_weekend_row_and_matched_title(tmp_path, capsys):
     saturday = datetime(2026, 11, 14, 12, 0, tzinfo=_TPE)
     state_path = tmp_path / "bridge" / "rss_scorer_state.json"
     state_path.parent.mkdir(parents=True)
-    rss_scorer._recorded_pass(
-        {**cfg, "state_file": str(state_path), "pipeline_v2": "off"},
-        {"session_net": 1.25, "last_fetched": 40}, "", str(state_path), now=saturday,
-    )
+    held = "held: no session for 2026-11-14|NIGHT; votes held for 2026-11-16|NIGHT"
+    with patch("rss_scorer.fetch_all_feeds", return_value=[]):
+        rss_scorer._recorded_pass(
+            {**cfg, "state_file": str(state_path), "pipeline_v2": "off"},
+            {"session_net": 1.25, "last_fetched": 40}, "", str(state_path), now=saturday,
+        )
     row = json.loads((state_path.parent / "runs" / "W3.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert row["result"] == "weekend pause (Sat 05:00-Mon 05:00 TPE): scoring skipped"
-    assert "1.25" not in row["result"] and "fetched" not in row["result"]
+    assert row["result"].startswith("fetched 0 | ") and row["result"].endswith(held)
     log_line = rss_scorer._loop_log_line(saturday, {"last_articles_scored": 7, "last_net_score": 1.25})
-    assert log_line.endswith("weekend pause (Sat 05:00-Mon 05:00 TPE): scoring skipped")
-    assert "1.25" not in log_line and "scored" not in log_line
+    assert log_line.endswith("scored 7 | net +1.25 | " + held)
+    assert "held" not in rss_scorer._loop_log_line(_WEEKDAY_EVE, {})

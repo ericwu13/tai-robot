@@ -1359,7 +1359,7 @@ const App = {
     if (peak) { const k = el("div", { class: "peak", title: "本盤峰值 " + signedText(peak) }); k.style.left = pos(peak); bar.append(k); }
     let state;
     if (!w.known) state = el("span", { class: "chip s-off" }, "W3 狀態檔不存在");
-    else if (p.weekend_pause) state = el("span", { class: "chip s-off" }, "週末暫停評分");
+    else if (p.vote_hold) state = el("span", { class: "chip s-off" }, "休市・評分中、投票暫緩");
     else if (w.direction) state = el("span", { class: "rg " + (w.direction === "trending-up" ? "up" : "down") },
       w.direction === "trending-up" ? "已達門檻・偏多投票" : "已達門檻・偏空投票");
     else state = el("span", { class: "muted" }, `中性・距門檻 ${Math.max(0, w.to_threshold).toFixed(2)}`);
