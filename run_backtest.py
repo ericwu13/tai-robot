@@ -10618,8 +10618,22 @@ class BacktestApp:
             _log(f"[MARGIN] sync poll error: [{type(e).__name__}] {e}")
 
     def _check_regime_poll(self):
-        """Run regime orchestration poll for RegimeSwitchingRunner bots."""
+        """Run regime orchestration poll for RegimeSwitchingRunner bots.
+
+        A real bot (semi_auto / auto) returns without classifying while a
+        real order is queued (``_session_end_exit_pending``, set
+        synchronously by the session-end close earlier on this poll) or
+        awaiting its fill (``fill_pending``). The night is classified on
+        the first poll after both clear — ``classification_due`` catch-up
+        covers a poll after 05:00. Paper, and any poll with neither flag
+        set, calls ``on_status_poll`` as before.
+        """
         if not hasattr(self._live_runner, 'on_status_poll'):
+            return
+        if (self._trading_mode in ("semi_auto", "auto")
+                and (self._session_end_exit_pending
+                     or self._trading_guard.fill_pending)):
+            _log("[REGIME] classify deferred while a real order is pending")
             return
         try:
             self._live_runner.on_status_poll()
