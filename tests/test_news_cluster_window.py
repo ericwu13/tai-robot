@@ -67,8 +67,8 @@ def test_semantic_chain_expires_from_first_seen():
 
 
 def test_anchor_rejects_drifted_topic_after_merges():
-    origin, step, far = [1.0, 0.0], _at(0.82), _at(0.50)
-    assert cosine_similarity(step, origin) == pytest.approx(0.82)
+    origin, step, far = [1.0, 0.0], _at(0.95), _at(0.866)
+    assert cosine_similarity(step, origin) == pytest.approx(0.95)
     clusterer = _cl([origin, *([step] * 5), far])
     decisions = [
         clusterer.process_batch([_pair(f"Catalyst {i} alpha{i} beta{i}", _NOW + timedelta(minutes=i), i)],
@@ -77,8 +77,8 @@ def test_anchor_rejects_drifted_topic_after_merges():
     ]
     assert all(d.is_duplicate for d in decisions[1:6])
     original = next(c for c in clusterer.active if c.mention_count == 6)
-    assert cosine_similarity(far, original.anchor) == pytest.approx(0.50)
-    assert cosine_similarity(far, original.centroid) >= 0.82
+    assert cosine_similarity(far, original.anchor) == pytest.approx(0.866)
+    assert cosine_similarity(far, original.centroid) >= 0.93
     assert decisions[-1].needs_llm and not decisions[-1].is_duplicate
     assert decisions[-1].cluster_id != original.cluster_id
 
@@ -263,3 +263,87 @@ def test_dry_run_embedder_override_matches_live_and_summary_names_it():
     assert resolve("", "") == "" and resolve("lexical", "gemini") == "lexical" and resolve("", "gemini") == "gemini"
     text = backfill_news_v2.format_summary(backfill_news_v2.BackfillResult(embedder_used="gemini"), dry_run=True)
     assert "Embedder used" in text and "gemini" in text
+
+
+# ── Option A (11/29): SEMANTIC_SIMILARITY @ 0.93, task-type-safe vectors ──
+
+def test_bundled_config_is_semantic_0_93_and_payload_uses_it():
+    cfg = load_pipeline_config()
+    assert cfg.dedup.embedding_task_type == "SEMANTIC_SIMILARITY"
+    assert cfg.dedup.cosine_threshold == pytest.approx(0.93)
+    from src.news.pipeline.dedup import GeminiEmbedder, build_embedder
+    emb = build_embedder(cfg.dedup, api_key="k")
+    assert emb.task_type == "SEMANTIC_SIMILARITY" and emb.name == "gemini_semantic_similarity"
+    assert GeminiEmbedder("k", task_type="CLUSTERING").name == "gemini"
+    seen = {}
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fake_urlopen(req, timeout=0):
+        seen.update(json.loads(req.data))
+        return _Resp(json.dumps({"embeddings": [{"values": [1.0, 0.0]}]}).encode())
+
+    import urllib.request
+    orig, urllib.request.urlopen = urllib.request.urlopen, _fake_urlopen
+    try:
+        emb.embed_texts(["x"])
+    finally:
+        urllib.request.urlopen = orig
+    assert seen["requests"][0]["taskType"] == "SEMANTIC_SIMILARITY"
+    with pytest.raises(ValueError):
+        _build_config({"dedup": {"embedding_task_type": "RETRIEVAL_QUERY"}}, "t")
+
+
+@pytest.mark.parametrize("cos,dup", [(0.92, False), (0.93, True)])
+def test_semantic_cutoff_boundary_0_93(cos, dup):
+    clusterer = _cl([[1.0, 0.0], _at(cos)])
+    clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
+    dec = clusterer.process_batch([_pair("Other wording omega", _NOW, 2)], now=_NOW)[0]
+    assert dec.is_duplicate is dup and (dec.dup_method == "semantic") is dup
+
+
+def test_regression_different_story_at_sem_0_92_reaches_l3():
+    # 0335ae61: national-fund TSMC buying was merged into a semiconductor-ETF
+    # seed under CLUSTERING 0.82. A distinct story at SEM 0.92 must stay new.
+    clusterer = _cl([[1.0, 0.0], _at(0.92)])
+    a = clusterer.process_batch([_pair("台股半導體ETF受益人10月來增逾4成", _NOW, 1)], now=_NOW)[0]
+    b = clusterer.process_batch([_pair("選前最後一天…國安基金砸300億買台積台股黑翻紅", _NOW, 2)], now=_NOW)[0]
+    assert not b.is_duplicate and b.needs_llm and b.cluster_id != a.cluster_id
+
+
+def test_exact_title_repeat_drops_without_embedding_even_below_cutoff():
+    vecs = _Vec([[1.0, 0.0], [0.0, 1.0]])
+    clusterer = IncrementalEventClusterer(load_pipeline_config(), embedder=vecs)
+    first = clusterer.process_batch([_pair("國安基金狂敲台積 台股尾盤翻紅", _NOW, 1)], now=_NOW)[0]
+    rep = clusterer.process_batch(
+        [_pair("國安基金狂敲台積！台股尾盤翻紅", _NOW + timedelta(hours=1), 2, source="UDN", tier=2)],
+        now=_NOW + timedelta(hours=1),
+    )[0]
+    assert rep.is_duplicate and rep.dup_method == "title_key" and rep.similarity == 1.0
+    assert rep.cluster_id == first.cluster_id and vecs.i == 1  # repeat never embedded
+
+
+def test_mode_switch_never_compares_clustering_vectors():
+    from src.news.pipeline.dedup import GeminiEmbedder
+    old = _cl([[1.0, 0.0]])
+    old.embedder.name = GeminiEmbedder("", task_type="CLUSTERING").name
+    old.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
+    saved = old.to_dict()
+    assert saved["active"][0]["embedder_name"] == "gemini"
+    new = _cl([[1.0, 0.0]])
+    new.embedder.name = GeminiEmbedder("", task_type="SEMANTIC_SIMILARITY").name
+    new.load_dict(saved)
+    dec = new.process_batch([_pair("Other wording omega", _NOW + timedelta(minutes=5), 2)],
+                            now=_NOW + timedelta(minutes=5))[0]
+    assert not dec.is_duplicate and dec.cluster_id != saved["active"][0]["cluster_id"]
+    old_cluster = next(c for c in new.active if c.cluster_id == saved["active"][0]["cluster_id"])
+    assert old_cluster.centroid == saved["active"][0]["centroid"]  # never blended across types
+    later = _NOW + timedelta(hours=6)
+    dec2 = new.process_batch([_pair("Third wording sigma", later, 3)], now=later)[0]
+    assert dec2.prior_event is not None  # follow-up context comes from the same-type cluster
+    assert dec2.prior_event.prior_cluster_id == dec.cluster_id != saved["active"][0]["cluster_id"]
