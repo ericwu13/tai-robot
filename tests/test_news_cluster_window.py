@@ -328,7 +328,7 @@ def test_cosine_threshold_without_task_type_warns_once_and_keeps_values(caplog):
     assert caplog.records == []
 
 
-@pytest.mark.parametrize("cos,dup", [(0.92, False), (0.931, True)])
+@pytest.mark.parametrize("cos,dup", [(0.92, False), (0.93, True), (0.931, True)])
 def test_semantic_cutoff_boundary_0_93(cos, dup):
     clusterer = _cl([[1.0, 0.0], _at(cos)])
     clusterer.process_batch([_pair("Seed story alpha", _NOW, 1)], now=_NOW)
