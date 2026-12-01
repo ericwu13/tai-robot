@@ -120,6 +120,13 @@ class NewsConfig:
     # OFF by default until ship — admit ≠ deploy.
     w2_hot_lane_admit_max_age_h: float = 4.0
     w2_hot_lane_enabled: bool = False
+    # Streaming signal push bus (Branch 3: LocalPushClient + Best-5 microstructure
+    # + plain LiveRunner sub-second circuit breaker / calendar sit-out)
+    stream_enabled: bool = False
+    stream_host: str = "127.0.0.1"
+    stream_port: int = 18765
+    live_runner_breaker_enabled: bool = False
+    microstructure_enabled: bool = False
 
 
 @dataclass

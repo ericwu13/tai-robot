@@ -220,6 +220,12 @@ python test_kline.py       # COM-based KLine history GUI
 - **Tick TP limit metadata**: `LiveRunner.check_tick_exit()` emits `exit_type="limit", exit_limit=limit` on TP fills so live execution can send a ROD limit order instead of IOC market.
 - **Per-bot regime vote ledger**: `RegimeSwitchingRunner` passes a bot-local `ledger_path` to `read_all_regime_votes()` / `consume_all_regime_votes()` so concurrent regime bots do not delete shared `regime_vote_*.json` files before sibling bots read them.
 
+## Streaming Signal Architecture (Branch 3)
+- `scripts/news_bridge/stream_daemon.py` runs one persistent process providing `LocalPushServer` (`127.0.0.1:18765`, NDJSON TCP + replay ring buffer), `CrossMarketStreamEngine` (SKOSQuoteLib / Finnhub RFC-6455 WS / 15s parallel extended-hours HTTP + TAIFEX 15s VIX + halfway-retreat re-arming), `FastNewsPoller` (MOPS 重大訊息 + Anue JSON + ETag/304 RSS + Tier-1 M5 fast-track + parallel L3), and `FastChipsRunner` (TAIFEX 15:30 direct download + MTX retail ratio + TXO PCR), while dual-writing existing bridge JSON files.
+- **COM Best-5 thread safety**: `SKQuoteLibEvent.OnNotifyBest5LONG` only puts raw tuples into `_best5_queue` on the COM thread; `_drain_tick_queue()` parses on the main thread via `parse_com_best5_args()` -> `MicrostructureMonitor`.
+- **Plain LiveRunner protection**: `LiveRunner.attach_streaming_client()` + `on_streaming_poll()` deliver sub-second `risk_off` flatten + macro calendar sit-out to non-regime bots without defining `on_status_poll` (preserving `hasattr(runner, 'on_status_poll')` duck-typing).
+- **Optional DAY-close regime classify**: `regime.classify_day_session: true` (default `false`) enables intraday regime reassessment at DAY close (`13:45` TPE) in addition to `04:58` NIGHT.
+
 ## AI Code Generation
 - Indicators return named tuples: `BollingerResult(upper, middle, lower)`, `MacdResult(macd_line, signal_line, histogram)`, `StochasticResult(k, d)` — both `bb.middle` and `upper, mid, lower = bb` work
 - **No `bb_std`/std attribute exists anywhere** (pure-Python indicators; no pandas_ta/talib in this repo). BB std-dev is not returned — recover it as `(bb.upper - bb.middle) / num_std` (population std, ddof=0, matches TradingView `ta.stdev`). `self.bb_std` in strategies is a self-defined constructor param (the σ multiplier): `self.bb_std = float(kwargs.get("bb_std", 2.0))`. Referencing it without that line → runtime AttributeError (the BbandMonthShortV5 crash).

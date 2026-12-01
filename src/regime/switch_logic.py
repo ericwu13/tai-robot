@@ -244,33 +244,53 @@ def last_completed_night(now: datetime | None = None) -> SessionInfo | None:
     return latest_night_session(sess.open_dt - timedelta(minutes=1))
 
 
+def latest_day_session(now: datetime | None = None) -> SessionInfo | None:
+    """The most recently OPENED day session (08:45-13:45 TPE) at ``now``."""
+    now = _norm_tpe(now)
+    for back in range(15):
+        d = now.date() - timedelta(days=back)
+        if _is_closed_day(d):
+            continue
+        open_dt = datetime(d.year, d.month, d.day, 8, 45, tzinfo=_TZ_TAIPEI)
+        if open_dt <= now:
+            return SessionInfo(d.isoformat(), "DAY", open_dt,
+                               datetime(d.year, d.month, d.day, 13, 45, tzinfo=_TZ_TAIPEI))
+    return None
+
+
 def classification_due(
     now: datetime,
     last_assessed_key: str,
     window_minutes: float = 2.0,
+    *,
+    include_day_session: bool = False,
 ) -> SessionInfo | None:
-    """The night session whose classification should fire now, or None.
+    """The session whose classification should fire now, or None.
 
-    Fires in the session's last ``window_minutes`` (the normal 04:58
-    trigger) — or any time AFTER it closed while still unassessed
-    (catch-up: an app hang/sleep across the close window no longer
-    silently skips the day; a catch-up run classifies "as of now", so
-    its features may include bars from the following DAY session).
-
-    Weekend/holiday polls are naturally inert: the latest night session
-    doesn't advance on closed days, so once its key is assessed the
-    check stays None until a new night actually opens.
+    Default (``include_day_session=False``) assesses NIGHT sessions only
+    (04:58 trigger + post-close catch-up). When ``include_day_session=True``,
+    also assesses DAY sessions at 13:43-13:45 (or post-close catch-up during
+    the 13:45-14:59 gap) so regime bots can react before the 15:00 NIGHT open.
     """
-    sess = latest_night_session(now)
-    if sess is None:
-        return None
-    if sess.key == last_assessed_key:
-        return None
     now = _norm_tpe(now)
-    if now >= sess.close_dt:
-        return sess  # catch-up
-    if (sess.close_dt - now) <= timedelta(minutes=window_minutes):
-        return sess
+    candidates: list[SessionInfo] = []
+    night = latest_night_session(now)
+    if night is not None:
+        candidates.append(night)
+    if include_day_session:
+        day = latest_day_session(now)
+        if day is not None:
+            candidates.append(day)
+    if not candidates:
+        return None
+
+    # Evaluate the most recent due session first (by close_dt descending)
+    candidates.sort(key=lambda s: s.close_dt, reverse=True)
+    for sess in candidates:
+        if sess.key == last_assessed_key:
+            return None
+        if now >= sess.close_dt or (sess.close_dt - now) <= timedelta(minutes=window_minutes):
+            return sess
     return None
 
 
