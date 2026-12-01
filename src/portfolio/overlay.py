@@ -1,21 +1,27 @@
-"""Pure deterministic Mode B Portfolio Overlay & Netting Engine.
+"""Pure deterministic Mode B Portfolio Overlay, Risk Parity & Netting Engine.
 
 Given each sleeve's signed virtual position (+1, -1, 0), applies:
   1. Execution-mode filter (real sleeves drive broker target; paper sleeves
      are still recorded in telemetry).
-  2. Same-strategy deduplication (prevents a Regime sleeve + identical static
+  2. Sleeve-level session gate (``DAY`` 08:45-13:45 vs ``NIGHT`` 15:00-05:00).
+  3. Same-strategy deduplication (prevents a Regime sleeve + identical static
      sleeve from silently double-counting into 2 lots).
-  3. Mode B Regime Overlay (fractional family multipliers by regime).
-  4. Optional N4 trailing-60d family momentum multipliers.
-  5. Gross-lot scaling (if aggregate gross exceeds ``max_gross_lots``).
-  6. Internal long/short netting (cancels opposing sleeves at zero cost!).
-  7. Directional Streaming ``risk_off`` & Macro Calendar sit-out clamps.
-  8. Rounding + hard ``max_net_lots`` clamp.
+  4. Causal Inverse-Volatility Risk Parity (20-30d rolling daily P&L stdev).
+  5. Mode B Asymmetric Regime Overlay (fractional family multipliers by regime,
+     keeping Long & Short simultaneously alive with zero manual switching).
+  6. Optional N4 trailing-60d family momentum multipliers.
+  7. Gross-lot scaling (if aggregate gross exceeds ``max_gross_lots``).
+  8. Internal long/short netting (cancels opposing sleeves at zero cost!).
+  9. Portfolio-level staircase Drawdown Throttle (auto-deleveraging + hysteresis).
+ 10. Directional Streaming ``risk_off`` & Macro Calendar sit-out clamps.
+ 11. Rounding + hard ``max_net_lots`` clamp.
 """
 
 from __future__ import annotations
 
 import math
+import statistics
+from datetime import datetime, timedelta, timezone
 
 from ..evolution.family_roster import classify_strategy_family
 from .models import (
@@ -25,6 +31,118 @@ from .models import (
     SleeveContribution,
     SleeveSpec,
 )
+
+_TZ_TPE = timezone(timedelta(hours=8))
+
+
+def session_from_dt(dt: datetime | None) -> str:
+    """Return ``'DAY'`` (08:45-13:45 TPE) or ``'NIGHT'`` (15:00-05:00 TPE), or ``''``."""
+    if dt is None:
+        return ""
+    local = dt.astimezone(_TZ_TPE) if dt.tzinfo is not None else dt
+    hhmm = local.hour * 100 + local.minute
+    if 845 <= hhmm <= 1345:
+        return "DAY"
+    return "NIGHT"
+
+
+def compute_causal_inv_vol_multipliers(
+    daily_pnl_by_sleeve: dict[str, dict[str, float]],
+    sleeve_ids: list[str],
+    *,
+    as_of_date: str,
+    lookback_days: int = 20,
+    min_daily_sd_twd: float = 500.0,
+    min_mult: float = 0.4,
+    max_mult: float = 2.0,
+) -> dict[str, float]:
+    """Compute strictly causal (``date < as_of_date``) inverse-volatility multipliers.
+
+    Normalized so the mean multiplier across ``sleeve_ids`` equals ``1.0``, preserving
+    the fleet's aggregate gross lot budget while equalizing per-sleeve risk.
+    """
+    ids = list(sleeve_ids)
+    if not ids:
+        return {}
+    if len(ids) == 1:
+        return {ids[0]: 1.0}
+
+    # Strictly causal union of active trading dates before as_of_date
+    all_dates = sorted(
+        {
+            d
+            for sid in ids
+            for d in (daily_pnl_by_sleeve.get(sid) or {}).keys()
+            if d < as_of_date
+        }
+    )
+    if len(all_dates) < 5:
+        return {sid: 1.0 for sid in ids}
+
+    window = all_dates[-max(5, int(lookback_days)) :]
+    floor_sd = max(1.0, float(min_daily_sd_twd))
+    raw_inv: dict[str, float] = {}
+    for sid in ids:
+        dmap = daily_pnl_by_sleeve.get(sid) or {}
+        series = [float(dmap.get(d, 0.0)) for d in window]
+        sd = statistics.stdev(series) if len(series) >= 2 else floor_sd
+        eff_sd = max(sd, floor_sd)
+        raw_inv[sid] = 1.0 / eff_sd
+
+    mean_inv = sum(raw_inv.values()) / len(ids)
+    if mean_inv <= 0.0:
+        return {sid: 1.0 for sid in ids}
+
+    lo = max(0.05, float(min_mult))
+    hi = max(lo, float(max_mult))
+    clamped = {sid: max(lo, min(hi, raw_inv[sid] / mean_inv)) for sid in ids}
+    mean_clamped = sum(clamped.values()) / len(ids)
+    if mean_clamped <= 0.0:
+        return {sid: 1.0 for sid in ids}
+    return {sid: round(val / mean_clamped, 4) for sid, val in clamped.items()}
+
+
+def update_drawdown_throttle(
+    overlay: PortfolioOverlayState,
+    cfg: PortfolioRiskConfig,
+) -> float:
+    """Update peak/drawdown and apply staircase deleveraging with recovery hysteresis."""
+    if overlay.cumulative_realized_pnl_twd > overlay.equity_peak_twd:
+        overlay.equity_peak_twd = overlay.cumulative_realized_pnl_twd
+    dd = max(0.0, overlay.equity_peak_twd - overlay.cumulative_realized_pnl_twd)
+    overlay.current_drawdown_twd = dd
+
+    if not cfg.dd_throttle_enabled:
+        overlay.dd_throttle_mult = 1.0
+        return 1.0
+
+    l1 = max(0.0, float(cfg.dd_throttle_l1_twd))
+    l2 = max(l1, float(cfg.dd_throttle_l2_twd))
+    m1 = max(0.0, min(1.0, float(cfg.dd_throttle_l1_mult)))
+    m2 = max(0.0, min(m1, float(cfg.dd_throttle_l2_mult)))
+    rec = max(0.0, min(0.95, float(cfg.dd_throttle_recovery_ratio)))
+
+    cur = float(overlay.dd_throttle_mult)
+    # Escalate immediately on deeper drawdown
+    if l2 > 0.0 and dd >= l2:
+        new_m = m2
+    elif l1 > 0.0 and dd >= l1:
+        # If already at L2, stay at L2 until DD heals below recovery threshold
+        if cur <= m2 + 1e-9 and l2 > 0.0 and dd > l2 * rec:
+            new_m = m2
+        else:
+            new_m = m1
+    else:
+        # Below L1: recover stepwise with hysteresis
+        if cur <= m2 + 1e-9 and l2 > 0.0 and dd > l2 * rec:
+            new_m = m2
+        elif cur <= m1 + 1e-9 and l1 > 0.0 and dd > l1 * rec:
+            new_m = m1
+        else:
+            new_m = 1.0
+
+    overlay.dd_throttle_mult = new_m
+    return new_m
 
 
 def _round_lots(val: float, mode: str) -> int:
@@ -61,6 +179,16 @@ def _n4_multiplier(
     return max(0.0, float(overlay.n4_family_multipliers.get(family, 1.0)))
 
 
+def _inv_vol_multiplier(
+    cfg: PortfolioRiskConfig,
+    overlay: PortfolioOverlayState,
+    sleeve_id: str,
+) -> float:
+    if not cfg.enable_inv_vol_weights or not overlay.inv_vol_multipliers:
+        return 1.0
+    return max(0.0, float(overlay.inv_vol_multipliers.get(sleeve_id, 1.0)))
+
+
 def compute_net_target(
     sleeve_positions: dict[str, int],
     specs: list[SleeveSpec],
@@ -68,9 +196,11 @@ def compute_net_target(
     overlay: PortfolioOverlayState,
     *,
     active_strategy_by_sleeve: dict[str, str] | None = None,
+    current_session: str = "",
 ) -> NetAllocationPlan:
     """Compute the single net broker target position across all sleeves."""
     active_map = active_strategy_by_sleeve or {}
+    sess_now = (current_session or "").strip().upper()
 
     # Track allocated real weight per (strategy_name, sign) for deduplication
     used_by_strat_dir: dict[tuple[str, int], float] = {}
@@ -80,6 +210,7 @@ def compute_net_target(
     real_long_sum = 0.0
     real_short_sum = 0.0  # positive magnitude of shorts
     deduped_saved = 0.0
+    session_gated_ids: list[str] = []
 
     for spec in specs:
         if not spec.enabled:
@@ -94,9 +225,16 @@ def compute_net_target(
         base_w = max(0.0, float(spec.base_weight))
         reg_m = _regime_multiplier(risk_cfg, overlay, family, spec.respect_regime_overlay)
         n4_m = _n4_multiplier(risk_cfg, overlay, family)
+        iv_m = _inv_vol_multiplier(risk_cfg, overlay, spec.sleeve_id)
 
-        # Paper sleeves never contribute to real broker target
-        if spec.execution_mode != "real" or raw_pos == 0:
+        # Session gate check (DAY vs NIGHT)
+        allowed = tuple(s.strip().upper() for s in (spec.allowed_sessions or ()) if s.strip())
+        gated_out = bool(sess_now and allowed and sess_now not in allowed)
+
+        # Paper sleeves, flat sleeves, or session-gated sleeves contribute 0.0 to real target
+        if spec.execution_mode != "real" or raw_pos == 0 or gated_out:
+            if gated_out and spec.execution_mode == "real" and raw_pos != 0:
+                session_gated_ids.append(spec.sleeve_id)
             contributions.append(
                 SleeveContribution(
                     sleeve_id=spec.sleeve_id,
@@ -107,6 +245,8 @@ def compute_net_target(
                     base_weight=base_w,
                     regime_mult=reg_m,
                     n4_mult=n4_m,
+                    inv_vol_mult=iv_m,
+                    session_gated=gated_out,
                     effective_weight=0.0,
                 )
             )
@@ -117,8 +257,7 @@ def compute_net_target(
         raw_real_sum += raw_signed
 
         # Same-strategy deduplication cap on PRE-overlay lots (e.g. Regime sleeve +
-        # identical static sleeve capped at max_same_strategy_lots BEFORE regime
-        # multipliers like 1.5x are applied, so intentional overlay boosts work!).
+        # identical static sleeve capped at max_same_strategy_lots BEFORE multipliers).
         raw_mag = abs(raw_signed)
         dedup_trim = 0.0
         max_same = float(risk_cfg.max_same_strategy_lots)
@@ -132,7 +271,7 @@ def compute_net_target(
                 deduped_saved += dedup_trim
             used_by_strat_dir[key] = already + raw_mag
 
-        desired_mag = raw_mag * reg_m * n4_m
+        desired_mag = raw_mag * iv_m * reg_m * n4_m
         eff = sign * desired_mag
         if eff > 0:
             real_long_sum += eff
@@ -149,6 +288,8 @@ def compute_net_target(
                 base_weight=base_w,
                 regime_mult=reg_m,
                 n4_mult=n4_m,
+                inv_vol_mult=iv_m,
+                session_gated=False,
                 effective_weight=eff,
                 dedup_trimmed=dedup_trim,
             )
@@ -166,14 +307,23 @@ def compute_net_target(
     netted_saved = min(real_long_sum, real_short_sum)
     post_overlay = real_long_sum - real_short_sum
 
-    # Directional Streaming Risk Gate & Macro Calendar Sit-Out
-    clamped_risk = False
+    # Portfolio-level staircase Drawdown Throttle
     reasons: list[str] = [f"regime={overlay.regime}"]
+    if sess_now:
+        reasons.append(f"session={sess_now}")
+    if session_gated_ids:
+        reasons.append(f"session_gated={','.join(session_gated_ids)}")
     if netted_saved > 0:
         reasons.append(f"netted={netted_saved:.2f}")
     if deduped_saved > 0:
         reasons.append(f"deduped={deduped_saved:.2f}")
 
+    if risk_cfg.dd_throttle_enabled and 0.0 <= overlay.dd_throttle_mult < 0.9999:
+        post_overlay *= max(0.0, float(overlay.dd_throttle_mult))
+        reasons.append(f"dd_throttle={overlay.dd_throttle_mult:.2f}x")
+
+    # Directional Streaming Risk Gate & Macro Calendar Sit-Out
+    clamped_risk = False
     gated_val = post_overlay
     if risk_cfg.enable_streaming_risk_gate:
         if overlay.calendar_sit_out:

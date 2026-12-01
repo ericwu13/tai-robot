@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..backtest.broker import OrderSide
+from ..evolution.family_roster import daily_pnl_series
 from ..live.live_runner import LiveRunner, LiveState
 from ..live.trading_guard import TradingGuard, trading_day_key
 from ..market_data.models import Bar
@@ -50,7 +51,12 @@ from .models import (
     SleeveSpec,
     SleeveStateSnapshot,
 )
-from .overlay import compute_net_target
+from .overlay import (
+    compute_causal_inv_vol_multipliers,
+    compute_net_target,
+    session_from_dt,
+    update_drawdown_throttle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +131,7 @@ class PortfolioCoordinator:
 
         self.guard = TradingGuard(daily_loss_limit=int(risk_config.daily_loss_limit_ntd))
         self.overlay = PortfolioOverlayState()
+        self._restore_drawdown_state()
         self.microstructure = MicrostructureMonitor(
             microstructure_config or MicrostructureConfig(),
             symbol=risk_config.symbol,
@@ -232,11 +239,61 @@ class PortfolioCoordinator:
             str(k): max(0.0, float(v)) for k, v in (multipliers or {}).items()
         }
 
-    def start_all(self) -> None:
-        """Mark all sleeves RUNNING (after warmup or in replay/live start)."""
+    def _restore_drawdown_state(self) -> None:
+        """Restore persisted portfolio drawdown throttle state across restarts."""
+        st_path = self.state_dir / STATE_FILENAME
+        if not st_path.is_file():
+            return
+        try:
+            raw = json.loads(st_path.read_text(encoding="utf-8"))
+            ov = raw.get("overlay") if isinstance(raw, dict) else None
+            if not isinstance(ov, dict):
+                return
+            self.overlay.equity_peak_twd = float(ov.get("equity_peak_twd", 0.0) or 0.0)
+            self.overlay.cumulative_realized_pnl_twd = float(
+                ov.get("cumulative_realized_pnl_twd", 0.0) or 0.0
+            )
+            self.overlay.current_drawdown_twd = float(
+                ov.get("current_drawdown_twd", 0.0) or 0.0
+            )
+            self.overlay.dd_throttle_mult = float(ov.get("dd_throttle_mult", 1.0) or 1.0)
+            update_drawdown_throttle(self.overlay, self.risk_cfg)
+        except Exception:
+            logger.debug("Could not restore drawdown state from %s", st_path, exc_info=True)
+
+    def refresh_inv_vol_weights(self, *, now: datetime | None = None) -> dict[str, float]:
+        """Recompute strictly causal inverse-volatility multipliers for real sleeves."""
+        if not self.risk_cfg.enable_inv_vol_weights:
+            self.overlay.inv_vol_multipliers = {}
+            return {}
+        moment = _now_tpe(now)
+        real_ids = [
+            s.sleeve_id
+            for s in self.specs
+            if s.enabled and s.execution_mode == "real" and s.sleeve_id in self.sleeves
+        ]
+        daily_by_sleeve = {
+            sid: daily_pnl_series(getattr(self.sleeves[sid].broker, "trades", ()))
+            for sid in real_ids
+        }
+        mults = compute_causal_inv_vol_multipliers(
+            daily_by_sleeve,
+            real_ids,
+            as_of_date=moment.strftime("%Y-%m-%d"),
+            lookback_days=self.risk_cfg.inv_vol_lookback_days,
+            min_daily_sd_twd=self.risk_cfg.inv_vol_min_daily_sd_twd,
+            min_mult=self.risk_cfg.inv_vol_min_mult,
+            max_mult=self.risk_cfg.inv_vol_max_mult,
+        )
+        self.overlay.inv_vol_multipliers = mults
+        return mults
+
+    def start_all(self, *, now: datetime | None = None) -> None:
+        """Mark all sleeves RUNNING and initialize causal Risk Parity weights."""
         for runner in self.sleeves.values():
             if runner.state != LiveState.RUNNING:
                 runner.state = LiveState.RUNNING
+        self.refresh_inv_vol_weights(now=now)
 
     def set_suppress_strategy(self, suppress: bool) -> None:
         """Suppress strategy entries/net orders during SKCOM history tick catchup."""
@@ -272,6 +329,7 @@ class PortfolioCoordinator:
         if self._last_trading_day and day_k != self._last_trading_day:
             self.guard.roll_day(day_k)
             self._realized_net_pnl_twd = 0.0
+            self.refresh_inv_vol_weights(now=bar_tpe)
             # Auto-expire previous session's risk_off at session roll
             if self.overlay.risk_off_direction:
                 self.overlay.risk_off_direction = ""
@@ -508,6 +566,15 @@ class PortfolioCoordinator:
                 int(round(self._realized_net_pnl_twd)),
                 day_key=trading_day_key(now),
             )
+            prev_thr = self.overlay.dd_throttle_mult
+            self.overlay.cumulative_realized_pnl_twd += pnl
+            new_thr = update_drawdown_throttle(self.overlay, self.risk_cfg)
+            if abs(new_thr - prev_thr) > 1e-6:
+                self._emit(
+                    "on_status",
+                    f"[PORTFOLIO DD THROTTLE] {prev_thr:.2f}x -> {new_thr:.2f}x "
+                    f"(dd={self.overlay.current_drawdown_twd:,.0f} NTD)",
+                )
 
         new_net = cur + delta_qty
         if new_net == 0:
@@ -537,6 +604,7 @@ class PortfolioCoordinator:
             self.risk_cfg,
             self.overlay,
             active_strategy_by_sleeve=strat_map,
+            current_session=session_from_dt(moment),
         )
         self._last_plan = plan
 
