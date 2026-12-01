@@ -246,7 +246,11 @@ class RegimeSwitchingRunner(LiveRunner):
             )
             return None
         last_assessed = self._manager._state.last_assessed
-        _rcfg = getattr(self._manager, "config", None) or getattr(self, "_regime_config", None)
+        _rcfg = (
+            getattr(self._manager, "cfg", None)
+            or getattr(self._manager, "config", None)
+            or getattr(self, "_regime_config", None)
+        )
         include_day = bool(getattr(_rcfg, "classify_day_session", False))
         sess = classification_due(now, last_assessed, include_day_session=include_day)
         if sess is None:
