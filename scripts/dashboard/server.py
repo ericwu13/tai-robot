@@ -14,6 +14,9 @@ Serves one page plus two JSON endpoints built from ``snapshot``:
     GET /pnl-history/<bot_id>    cumulative P&L per trading session (sim / real)
     GET /pnl-history/fleet[?retired=1]
                                  the same summed over the fleet
+    GET /api/pnl-market?since=YYYY-MM-DD[&symbol=]
+                                 index futures, one candle per trading day
+                                 (損益走勢 overlay, same session labels)
     GET /api/news/pulse          市場脈動: W3 gauge, votes, events, drivers,
                                  W2 ticker strip, W4 籌碼 panel
     GET /api/news/trend[?symbol=&after=]
@@ -153,6 +156,7 @@ def host_allowed(host_header: str | None, bound: set[str], machine: str) -> bool
 
 _TREND_SYMBOL_RE = re.compile(r"[A-Za-z0-9]{0,16}")
 _TREND_AFTER_RE = re.compile(r"[0-9]{0,12}")
+_PNL_SINCE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _json(payload) -> bytes:
@@ -317,6 +321,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
                 body = self.cache.get(f"pnl:{bot_id}", lambda: _json(
                     pnl_history.bot_history(now_tpe(), bot_dir)))
+                self._send(200, body, "application/json; charset=utf-8")
+            elif url.path == "/api/pnl-market":
+                symbol = (query.get("symbol") or [""])[0]
+                since = (query.get("since") or [""])[0]
+                if not _TREND_SYMBOL_RE.fullmatch(symbol) or not _PNL_SINCE_RE.fullmatch(since):
+                    self._send(400, _json({"error": "bad symbol or since"}),
+                               "application/json; charset=utf-8")
+                    return
+                body = self.cache.get(f"pnl-market:{symbol}:{since}", lambda: _json(
+                    pnl_history.market(now_tpe(), self.base_dir, symbol, since)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path.startswith("/position-log/"):
                 bot_id = unquote(url.path[len("/position-log/"):])
