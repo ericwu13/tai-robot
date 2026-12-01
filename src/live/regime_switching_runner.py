@@ -246,7 +246,9 @@ class RegimeSwitchingRunner(LiveRunner):
             )
             return None
         last_assessed = self._manager._state.last_assessed
-        sess = classification_due(now, last_assessed)
+        _rcfg = getattr(self._manager, "config", None) or getattr(self, "_regime_config", None)
+        include_day = bool(getattr(_rcfg, "classify_day_session", False))
+        sess = classification_due(now, last_assessed, include_day_session=include_day)
         if sess is None:
             logger.info(
                 "[REGIME] Classification not due (last_assessed=%s)",
@@ -257,7 +259,7 @@ class RegimeSwitchingRunner(LiveRunner):
         catch_up = now >= sess.close_dt
         votes = self._read_regime_vote(sess.key)
         rec = self._manager.classify_session(
-            sess.open_date, "NIGHT",
+            sess.open_date, sess.slot,
             vote_directions=[v.direction for v in votes],
             vote_sources=[f"{v.source or '?'}:{v.direction}" for v in votes],
         )

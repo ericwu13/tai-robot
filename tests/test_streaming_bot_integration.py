@@ -1,0 +1,314 @@
+"""Bot-side integration tests for Branch 3 Streaming Signal Architecture.
+
+Covers:
+1. Sub-second LocalPushServer -> LocalPushClient -> plain LiveRunner.on_streaming_poll():
+   - immediate mid-bar risk_off flatten & news_idle suppression + clear recovery
+   - directional conflicting_leg scope (bearish risk_off keeps short leg alive)
+   - duck-typing invariant: plain LiveRunner does NOT define `on_status_poll`
+2. Plain LiveRunner file fallback: signal.json + events.json macro calendar sit-out.
+3. COM-thread-safe SKQuoteLibEvent.OnNotifyBest5LONG -> _best5_queue -> main-thread
+   parse_com_best5_args -> MicrostructureMonitor -> LiveRunner.on_microstructure_event.
+4. Optional DAY-close intraday regime reclassification (classify_day_session=True vs False).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import run_backtest as rb
+from src.backtest.broker import BrokerContext, OrderSide
+from src.backtest.strategy import BacktestStrategy
+from src.live.live_runner import LiveRunner, LiveState
+from src.market_data.models import Bar
+from src.news.signal_file import write_signal
+from src.news.streaming.bus import LocalPushServer, SignalEvent
+from src.news.streaming.microstructure import (
+    MicrostructureConfig,
+    MicrostructureMonitor,
+    parse_com_best5_args,
+)
+from src.regime.config_loader import build_regime_config
+from src.regime.switch_logic import classification_due
+
+TZ_TPE = timezone(timedelta(hours=8))
+
+
+class _MinimalStrategy(BacktestStrategy):
+    display_name = "MinimalStreamTest"
+    kline_type = 0
+    kline_minute = 60
+
+    def required_bars(self) -> int:
+        return 2
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        pass
+
+
+class TestPlainLiveRunnerStreamingProtection:
+    def test_push_bus_subsecond_risk_off_flattens_and_clears(self, tmp_path):
+        srv = LocalPushServer(host="127.0.0.1", port=0)
+        srv.start()
+        try:
+            runner = LiveRunner(
+                strategy=_MinimalStrategy(),
+                symbol="TMF00",
+                point_value=10,
+                bot_name="plain_real_bot",
+                log_dir=str(tmp_path),
+            )
+            # Critical duck-typing invariant: plain LiveRunner must NOT expose on_status_poll
+            assert not hasattr(runner, "on_status_poll")
+
+            runner.state = LiveState.RUNNING
+            # Open a LONG position on the runner's broker
+            runner._aggregated_bars.append(
+                Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41050, 40980, 41020, 100, 3600)
+            )
+            BrokerContext(runner.broker).entry("Long", OrderSide.LONG, qty=1)
+            runner.broker.on_bar_close(1, 41020, "2026-12-01 21:00")
+            assert runner.broker.position_size == 1
+
+            runner.attach_streaming_client(
+                host="127.0.0.1",
+                port=srv.port,
+                breaker_enabled=True,
+                suppress_scope="both",
+            )
+            try:
+                # Publish a sub-second risk_off event on the local bus
+                srv.publish(
+                    SignalEvent(
+                        event_type="risk_off",
+                        source="W2",
+                        direction="bearish",
+                        severity="high",
+                        reason="TSM -4.2%, NQ -2.6%",
+                        ts="2026-12-01T21:15:00+08:00",
+                        event_id="stream-ro-1",
+                    )
+                )
+                deadline = time.monotonic() + 3.0
+                lines: list[str] = []
+                while time.monotonic() < deadline and not lines:
+                    lines = runner.on_streaming_poll()
+                    time.sleep(0.02)
+
+                assert any("risk_off" in ln and "FLATTENED" in ln for ln in lines)
+                assert runner.broker.position_size == 0
+                assert runner.news_idle is True
+
+                # Publish clear event -> entries re-enabled
+                srv.publish(
+                    SignalEvent(
+                        event_type="clear",
+                        source="MANUAL",
+                        reason="all clear",
+                        ts="2026-12-01T21:45:00+08:00",
+                        event_id="stream-clr-1",
+                    )
+                )
+                deadline = time.monotonic() + 3.0
+                lines2: list[str] = []
+                while time.monotonic() < deadline and not lines2:
+                    lines2 = runner.on_streaming_poll()
+                    time.sleep(0.02)
+                assert any("clear" in ln for ln in lines2)
+                assert runner.news_idle is False
+            finally:
+                runner.stop(keep_position=True)
+        finally:
+            srv.stop()
+
+    def test_conflicting_leg_keeps_short_position_on_bearish_risk_off(self, tmp_path):
+        srv = LocalPushServer(host="127.0.0.1", port=0)
+        srv.start()
+        try:
+            runner = LiveRunner(
+                strategy=_MinimalStrategy(),
+                symbol="TMF00",
+                point_value=10,
+                bot_name="plain_short_bot",
+                log_dir=str(tmp_path),
+            )
+            runner.state = LiveState.RUNNING
+            runner._aggregated_bars.append(
+                Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41050, 40980, 41000, 100, 3600)
+            )
+            BrokerContext(runner.broker).entry("Short", OrderSide.SHORT, qty=1)
+            runner.broker.on_bar_close(1, 41000, "2026-12-01 21:00")
+            assert runner.broker.position_size == 1
+
+            runner.attach_streaming_client(
+                host="127.0.0.1",
+                port=srv.port,
+                breaker_enabled=True,
+                suppress_scope="conflicting_leg",
+            )
+            try:
+                srv.publish(
+                    SignalEvent(
+                        event_type="risk_off",
+                        source="W2",
+                        direction="bearish",
+                        severity="high",
+                        reason="Bearish crash",
+                        ts="2026-12-01T21:15:00+08:00",
+                        event_id="stream-ro-short-1",
+                    )
+                )
+                deadline = time.monotonic() + 3.0
+                lines: list[str] = []
+                while time.monotonic() < deadline and not lines:
+                    lines = runner.on_streaming_poll()
+                    time.sleep(0.02)
+                assert any("SUPPRESSED" in ln for ln in lines)
+                # Bearish crash agrees with short leg -> do NOT force-close the profitable short!
+                assert runner.broker.position_size == 1
+            finally:
+                runner.stop(keep_position=True)
+        finally:
+            srv.stop()
+
+    def test_plain_live_runner_signal_file_and_calendar_sitout(self, tmp_path):
+        sig_path = tmp_path / "signal.json"
+        ev_path = tmp_path / "events.json"
+        now = datetime(2026, 12, 1, 21, 30, tzinfo=TZ_TPE)  # Tuesday NIGHT session
+
+        ev_path.write_text(
+            json.dumps({
+                "version": 1,
+                "updated_at": now.isoformat(timespec="seconds"),
+                "events": [
+                    {
+                        "name": "FOMC Rate Decision",
+                        "date": "2026-12-01",
+                        "sessions": ["NIGHT"],
+                        "severity": "high",
+                    }
+                ],
+            }),
+            encoding="utf-8",
+        )
+        runner = LiveRunner(
+            strategy=_MinimalStrategy(),
+            symbol="TMF00",
+            point_value=10,
+            bot_name="plain_cal_bot",
+            log_dir=str(tmp_path),
+        )
+        runner.state = LiveState.RUNNING
+        runner.attach_streaming_client(
+            host="",
+            port=0,
+            breaker_enabled=True,
+            signal_path=str(sig_path),
+            events_path=str(ev_path),
+            calendar_min_severity="high",
+        )
+        # Calendar event activates sit-out
+        lines = runner.on_streaming_poll(now=now)
+        assert any("Calendar sit-out" in ln for ln in lines)
+        assert runner.news_idle is True
+
+        # After event session ends (next morning DAY session), calendar idle clears
+        next_day = datetime(2026, 12, 2, 9, 30, tzinfo=TZ_TPE)
+        lines2 = runner.on_streaming_poll(now=next_day)
+        assert any("Calendar window ended" in ln for ln in lines2)
+        assert runner.news_idle is False
+
+        # signal.json risk_off flattens open position
+        runner._aggregated_bars.append(
+            Bar("TMF00", datetime(2026, 12, 2, 9, 30), 41000, 41050, 40980, 41000, 100, 3600)
+        )
+        BrokerContext(runner.broker).entry("Long", OrderSide.LONG, qty=1)
+        runner.broker.on_bar_close(1, 41000, "2026-12-02 09:30")
+        write_signal(sig_path, action="risk_off", source="W2", reason="Crash", direction="bearish", now=next_day)
+        lines3 = runner.on_streaming_poll(now=next_day + timedelta(seconds=10))
+        assert any("FLATTENED" in ln for ln in lines3)
+        assert runner.broker.position_size == 0
+
+
+class TestComBest5QueueAndDayCloseRegimeClassify:
+    def test_com_best5_enqueue_and_main_thread_microstructure(self, tmp_path):
+        # Clear module queue before test
+        while not rb._best5_queue.empty():
+            rb._best5_queue.get_nowait()
+
+        ev_handler = rb.SKQuoteLibEvents()
+        t0 = datetime(2026, 12, 1, 9, 10, tzinfo=TZ_TPE)
+        # Exact 27-arg COM OnNotifyBest5LONG callback
+        raw = (
+            2, 10,
+            4100000, 2, 4099000, 2, 4098000, 2, 4097000, 2, 4096000, 2,
+            0, 0,
+            4100500, 50, 4101000, 50, 4102000, 50, 4103000, 50, 4104000, 50,
+            0, 0,
+            0,
+        )
+        ev_handler.OnNotifyBest5LONG(*raw)
+        assert not rb._best5_queue.empty()
+        queued = rb._best5_queue.get_nowait()
+        snap = parse_com_best5_args(queued, symbol="TMF00", price_scale=100.0, now=t0)
+        assert snap is not None
+
+        mon = MicrostructureMonitor(
+            MicrostructureConfig(obi_threshold=0.72, obi_min_consecutive=1, obi_min_total_qty=40),
+            symbol="TMF00",
+        )
+        micro_ev = mon.on_best5(snap)
+        assert micro_ev is not None
+        assert micro_ev.direction == "bearish"
+
+        runner = LiveRunner(
+            strategy=_MinimalStrategy(),
+            symbol="TMF00",
+            point_value=10,
+            bot_name="micro_bot",
+            log_dir=str(tmp_path),
+        )
+        runner.on_microstructure_event(micro_ev)
+        assert runner.latest_microstructure_event is micro_ev
+
+    def test_optional_day_close_regime_classification(self):
+        cfg_default = build_regime_config({})
+        assert cfg_default.classify_day_session is False
+        cfg_optin = build_regime_config({"regime_classify_day_session": True})
+        assert cfg_optin.classify_day_session is True
+
+        # Tuesday 13:44 TPE (1 min before DAY close) after Monday NIGHT was already assessed
+        day_close_window = datetime(2026, 12, 1, 13, 44, tzinfo=TZ_TPE)
+        prev_night = "2026-11-30|NIGHT"
+
+        # Default (NIGHT-only): NOT due at DAY close
+        assert classification_due(day_close_window, prev_night, include_day_session=False) is None
+
+        # Opt-in (DAY + NIGHT): fires for 2026-12-01|DAY!
+        due = classification_due(day_close_window, prev_night, include_day_session=True)
+        assert due is not None
+        assert due.key == "2026-12-01|DAY"
+
+        # Once 2026-12-01|DAY is assessed, stays idle through 14:30 gap and 16:00 NIGHT open
+        assert classification_due(
+            datetime(2026, 12, 1, 14, 30, tzinfo=TZ_TPE),
+            "2026-12-01|DAY",
+            include_day_session=True,
+        ) is None
+        assert classification_due(
+            datetime(2026, 12, 1, 16, 0, tzinfo=TZ_TPE),
+            "2026-12-01|DAY",
+            include_day_session=True,
+        ) is None
+
+        # Fires again at 04:58 NIGHT close!
+        due_night = classification_due(
+            datetime(2026, 12, 2, 4, 58, tzinfo=TZ_TPE),
+            "2026-12-01|DAY",
+            include_day_session=True,
+        )
+        assert due_night is not None
+        assert due_night.key == "2026-12-01|NIGHT"

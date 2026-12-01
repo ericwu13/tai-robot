@@ -740,6 +740,16 @@ def _load_settings():
                     news.get("w2_hot_lane_admit_max_age_h", 4.0) or 4.0)
             except (TypeError, ValueError):
                 cfg["news_w2_hot_lane_admit_max_age_h"] = 4.0
+            # Branch 3 streaming push bus & plain-LiveRunner protection (opt-in)
+            cfg["news_stream_enabled"] = bool(news.get("stream_enabled", False))
+            cfg["news_stream_host"] = str(news.get("stream_host", "127.0.0.1") or "127.0.0.1")
+            cfg["news_stream_port"] = int(news.get("stream_port", 18765) or 18765)
+            cfg["news_live_runner_breaker_enabled"] = bool(
+                news.get("live_runner_breaker_enabled", False)
+            )
+            cfg["news_microstructure_enabled"] = bool(
+                news.get("microstructure_enabled", False)
+            )
             regime = data.get("regime", {}) or {}
             cfg["regime_long_strategy"] = regime.get("long_strategy", "")
             cfg["regime_short_strategy"] = regime.get("short_strategy", "")
@@ -771,6 +781,8 @@ def _load_settings():
                 regime.get("exits_count_as_flips", False))
             cfg["regime_transitional_resets_streak"] = bool(
                 regime.get("transitional_resets_streak", False))
+            cfg["regime_classify_day_session"] = bool(
+                regime.get("classify_day_session", False))
             _rba = str(regime.get("range_bias_action", "sit_out") or "sit_out")
             cfg["regime_range_bias_action"] = (
                 _rba if _rba in ("sit_out", "short_half", "long_half", "both_half")
@@ -1131,6 +1143,8 @@ def _close_debug_log() -> None:
 # from those threads crashes the GIL in Python 3.13. We put raw tick tuples into
 # this queue and drain them on the main thread via root.after().
 _tick_queue: queue.Queue = queue.Queue()
+# Thread-safe bounded queue for COM OnNotifyBest5LONG callbacks → main thread.
+_best5_queue: queue.Queue = queue.Queue(maxsize=2048)
 # Thread-safe queue for COM connection/UI events → main thread.
 # OnConnection fires on a true COM background thread (unlike KLine callbacks
 # which fire synchronously on the main thread). Neither Tkinter calls NOR
@@ -1582,6 +1596,17 @@ class SKQuoteLibEvents:
             _log_event_failure("OnNotifyTicksLONG", exc)
 
     def OnNotifyBest5LONG(self, *args):
+        # COM thread: ONLY enqueue raw tuple; never touch _app or Tk here.
+        try:
+            _best5_queue.put_nowait(args)
+        except queue.Full:
+            try:
+                _best5_queue.get_nowait()
+                _best5_queue.put_nowait(args)
+            except Exception:
+                pass
+        except Exception:
+            pass
         return None
 
     def OnNotifyServerTime(self, sHour, sMinute, sSecond, nTotal, *_extra):
@@ -10168,6 +10193,31 @@ class BacktestApp:
         self._live_runner.acquire_lock()
         # Last bot this process deployed. _stop_live does not clear it.
         self._exit_marker_dir = self._live_runner.bot_dir
+        # Branch 3: opt-in streaming push bus + plain-LiveRunner breaker + Best-5 monitor
+        _stream_on = bool(self._settings.get("news_stream_enabled", False))
+        _lr_breaker = bool(self._settings.get("news_live_runner_breaker_enabled", False))
+        if (_stream_on or _lr_breaker) and hasattr(self._live_runner, "attach_streaming_client"):
+            try:
+                self._live_runner.attach_streaming_client(
+                    host=(self._settings.get("news_stream_host", "127.0.0.1") if _stream_on else ""),
+                    port=(int(self._settings.get("news_stream_port", 18765)) if _stream_on else 0),
+                    breaker_enabled=(_lr_breaker or bool(self._settings.get("news_enabled", False))),
+                    signal_path=_resolve_news_path(self._settings.get("news_signal_path", "")),
+                    events_path=_resolve_news_path(self._settings.get("news_events_path", "")),
+                    calendar_min_severity=self._settings.get("news_calendar_min_severity", "high"),
+                    max_signal_age_sec=int(self._settings.get("news_max_signal_age_sec", 900)),
+                    suppress_scope=self._settings.get("news_suppress_scope", "both"),
+                )
+            except Exception as _st_exc:
+                _log(f"[STREAM] attach_streaming_client failed: {_st_exc}")
+        if self._settings.get("news_microstructure_enabled", False):
+            try:
+                from src.news.streaming.microstructure import MicrostructureMonitor
+                self._microstructure_monitor = MicrostructureMonitor(symbol=symbol)
+            except Exception:
+                self._microstructure_monitor = None
+        else:
+            self._microstructure_monitor = None
         self._position_ledger = PositionLedger(
             self._live_runner.bot_dir,
             bot_id=os.path.basename(os.path.normpath(self._live_runner.bot_dir)),
@@ -11192,6 +11242,33 @@ class BacktestApp:
                 break
             self._on_com_tick(*tick_data)
             count += 1
+        # Branch 3: drain COM Best-5 snapshots on main thread -> MicrostructureMonitor
+        _b5_mon = getattr(self, "_microstructure_monitor", None)
+        _runner = getattr(self, "_live_runner", None)
+        b5_count = 0
+        while b5_count < 100:
+            try:
+                raw_b5 = _best5_queue.get_nowait()
+            except queue.Empty:
+                break
+            b5_count += 1
+            if _b5_mon is not None:
+                try:
+                    from src.news.streaming.microstructure import parse_com_best5_args
+                    _sym = getattr(_runner, "symbol", "TX00") if _runner is not None else "TX00"
+                    snap = parse_com_best5_args(raw_b5, symbol=_sym, price_scale=100.0)
+                    if snap is not None:
+                        ev = _b5_mon.on_best5(snap)
+                        if ev is not None and _runner is not None and hasattr(_runner, "on_microstructure_event"):
+                            _runner.on_microstructure_event(ev)
+                except Exception:
+                    pass
+        # Branch 3: sub-second LocalPushClient & plain-LiveRunner breaker poll
+        if _runner is not None and hasattr(_runner, "on_streaming_poll"):
+            try:
+                _runner.on_streaming_poll()
+            except Exception:
+                pass
         # Reschedule: 10ms if ticks still pending, 50ms otherwise
         delay = 10 if not _tick_queue.empty() else 50
         self.root.after(delay, self._drain_tick_queue)

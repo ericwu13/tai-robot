@@ -657,6 +657,20 @@ class LiveRunner:
         self.news_idle: bool = False
         self.news_idle_reason: str = ""
 
+        # Branch 3 streaming push bus & plain-LiveRunner circuit breaker
+        self._push_client = None
+        self._stream_breaker_enabled: bool = False
+        self._stream_signal_path: str = ""
+        self._stream_events_path: str = ""
+        self._stream_signal_ledger = None
+        self._stream_calendar_min_severity: str = "high"
+        self._stream_max_signal_age_sec: int = 900
+        self._stream_suppress_scope: str = "both"
+        self._stream_last_file_poll_mono: float = 0.0
+        self._stream_manual_suppressed: bool = False
+        self._stream_manual_reason: str = ""
+        self.latest_microstructure_event = None
+
         # Daily-report dedupe key: "{date}_{session}" (e.g.
         # "2026-07-21_DAY") of the last emitted report. Persisted in
         # session.json so a restart can't re-send the same session's report.
@@ -2013,6 +2027,12 @@ class LiveRunner:
         # last_report_key and the later exit would never be reported.
         if not keep_position:
             self._generate_daily_report()
+        if self._push_client is not None:
+            try:
+                self._push_client.stop()
+            except Exception:
+                pass
+            self._push_client = None
         self.csv_logger.close()
         self.release_lock()
         self.state = LiveState.STOPPED
@@ -2037,6 +2057,176 @@ class LiveRunner:
             "bars_agg": len(self._aggregated_bars),
             "equity_curve": list(self.broker.equity_curve),
         }
+
+    # ── Streaming signal push bus & plain-LiveRunner circuit breaker ──
+
+    def attach_streaming_client(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 18765,
+        push_client=None,
+        breaker_enabled: bool = False,
+        signal_path: str = "",
+        events_path: str = "",
+        ledger_path: str = "",
+        calendar_min_severity: str = "high",
+        max_signal_age_sec: int = 900,
+        suppress_scope: str = "both",
+    ) -> None:
+        """Attach a sub-second ``LocalPushClient`` and/or plain-LiveRunner breaker."""
+        self._stream_breaker_enabled = bool(breaker_enabled)
+        self._stream_signal_path = str(signal_path or "")
+        self._stream_events_path = str(events_path or "")
+        self._stream_calendar_min_severity = str(calendar_min_severity or "high")
+        self._stream_max_signal_age_sec = int(max_signal_age_sec or 900)
+        self._stream_suppress_scope = str(suppress_scope or "both")
+
+        if ledger_path or (self._stream_breaker_enabled and self._stream_signal_path):
+            from ..news.signal_file import SignalLedger
+            lp = ledger_path or os.path.join(self.bot_dir, "stream_signal_ledger.json")
+            self._stream_signal_ledger = SignalLedger(lp)
+
+        if push_client is not None:
+            self._push_client = push_client
+        elif host and port:
+            from ..news.streaming.bus import LocalPushClient
+            cli = LocalPushClient(host=host, port=int(port))
+            cli.start()
+            self._push_client = cli
+
+    def on_microstructure_event(self, ev) -> None:
+        """Record a real-time SKCOM Best-5 / tick-delta / basis anomaly."""
+        if ev is None:
+            return
+        self.latest_microstructure_event = ev
+        self._emit(
+            "on_status",
+            f"[MICRO] {getattr(ev, 'severity', 'info').upper()} "
+            f"{getattr(ev, 'direction', '')}: {getattr(ev, 'reason', '')}",
+        )
+
+    def _direction_conflicts_with_open_position(self, direction: str) -> bool:
+        """True when a directional risk_off should flatten the open position."""
+        if self.broker.position_size == 0:
+            return False
+        d = (direction or "").strip().lower()
+        if self._stream_suppress_scope != "conflicting_leg" or not d:
+            return True
+        if d == "bearish" and self.broker.position_side == OrderSide.LONG:
+            return True
+        if d == "bullish" and self.broker.position_side == OrderSide.SHORT:
+            return True
+        return False
+
+    def _apply_stream_risk_off(self, source: str, direction: str, reason: str) -> str:
+        """Apply immediate mid-bar risk_off flatten + entry suppression."""
+        self._stream_manual_suppressed = True
+        self._stream_manual_reason = f"[{source} risk_off] {reason}"
+        self.news_idle = True
+        self.news_idle_reason = self._stream_manual_reason
+        flattened = False
+        if self._direction_conflicts_with_open_position(direction):
+            self.force_close_position("news_risk_off", self._stream_manual_reason)
+            flattened = True
+        note = f"[STREAM] risk_off ({source}): {reason}" + (" [FLATTENED]" if flattened else " [SUPPRESSED]")
+        self._emit("on_status", note)
+        return note
+
+    def on_streaming_poll(self, now: datetime | None = None) -> list[str]:
+        """Non-blocking sub-second drain of push bus + optional file fallback.
+
+        Safe to invoke from the 50ms Tk tick drain loop or 30s status poll.
+        Does NOT define ``on_status_poll`` so ``hasattr(runner, 'on_status_poll')``
+        duck-typing for ``RegimeSwitchingRunner`` remains unchanged.
+        """
+        lines: list[str] = []
+        moment = now or _taipei_now()
+
+        # 1. Drain sub-second LocalPushClient events (O(1), non-blocking)
+        if self._push_client is not None:
+            try:
+                events = self._push_client.drain_events()
+            except Exception:
+                events = []
+            for ev in events:
+                etype = getattr(ev, "event_type", "")
+                if etype == "microstructure":
+                    self.on_microstructure_event(ev)
+                    lines.append(f"[MICRO] {ev.reason}")
+                elif etype == "risk_off" and self._stream_breaker_enabled:
+                    lines.append(
+                        self._apply_stream_risk_off(
+                            ev.source or "STREAM", ev.direction, ev.reason
+                        )
+                    )
+                elif etype == "clear" and self._stream_breaker_enabled:
+                    self._stream_manual_suppressed = False
+                    self._stream_manual_reason = ""
+                    self.news_idle = False
+                    self.news_idle_reason = ""
+                    msg = f"[STREAM] clear ({ev.source}): {ev.reason}"
+                    self._emit("on_status", msg)
+                    lines.append(msg)
+
+        # 2. Plain-LiveRunner file fallback (signal.json + events.json calendar)
+        # RegimeSwitchingRunner already owns its own T4 file-check step in on_status_poll.
+        if (
+            self._stream_breaker_enabled
+            and not hasattr(self, "on_status_poll")
+            and (self._stream_signal_path or self._stream_events_path)
+        ):
+            mono = time.monotonic()
+            # Rate-limit disk reads to at most once every 5s (unless explicit `now` passed in tests)
+            if now is not None or (mono - self._stream_last_file_poll_mono) >= 5.0:
+                self._stream_last_file_poll_mono = mono
+                if self._stream_signal_path:
+                    from ..news.signal_file import read_signal
+                    sig, _rej = read_signal(
+                        self._stream_signal_path,
+                        now=moment,
+                        max_age_sec=self._stream_max_signal_age_sec,
+                    )
+                    if sig is not None:
+                        already = (
+                            self._stream_signal_ledger is not None
+                            and self._stream_signal_ledger.is_consumed(sig.signal_id)
+                        )
+                        if not already:
+                            if self._stream_signal_ledger is not None:
+                                self._stream_signal_ledger.mark_consumed(sig.signal_id)
+                            if sig.action == "risk_off":
+                                lines.append(
+                                    self._apply_stream_risk_off(
+                                        sig.source or "signal_file", sig.direction, sig.reason
+                                    )
+                                )
+                            elif sig.action == "clear":
+                                self._stream_manual_suppressed = False
+                                self._stream_manual_reason = ""
+                                self.news_idle = False
+                                self.news_idle_reason = ""
+                                lines.append(f"[NEWS] clear: {sig.reason}")
+
+                if self._stream_events_path and not self._stream_manual_suppressed:
+                    from ..news.event_calendar import active_event, load_events
+                    ev_list, _err = load_events(self._stream_events_path)
+                    active_ev = active_event(
+                        ev_list, now=moment, min_severity=self._stream_calendar_min_severity
+                    )
+                    if active_ev is not None:
+                        if not self.news_idle:
+                            self.news_idle = True
+                            self.news_idle_reason = f"[CALENDAR] {active_ev.name}"
+                            if self.broker.position_size > 0:
+                                self.force_close_position("news_calendar", self.news_idle_reason)
+                            lines.append(f"[NEWS] Calendar sit-out: {active_ev.name}")
+                    elif self.news_idle and self.news_idle_reason.startswith("[CALENDAR]"):
+                        self.news_idle = False
+                        self.news_idle_reason = ""
+                        lines.append("[NEWS] Calendar window ended; entries resumed")
+
+        return lines
 
     # ── Session persistence ──
 
