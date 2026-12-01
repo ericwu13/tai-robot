@@ -226,6 +226,12 @@ python test_kline.py       # COM-based KLine history GUI
 - **Plain LiveRunner protection**: `LiveRunner.attach_streaming_client()` + `on_streaming_poll()` deliver sub-second `risk_off` flatten + macro calendar sit-out to non-regime bots without defining `on_status_poll` (preserving `hasattr(runner, 'on_status_poll')` duck-typing).
 - **Optional DAY-close regime classify**: `regime.classify_day_session: true` (default `false`) enables intraday regime reassessment at DAY close (`13:45` TPE) in addition to `04:58` NIGHT.
 
+## Single-SKCOM PortfolioCoordinator (Branch 4)
+- `src/portfolio/` (`models.py`, `overlay.py`, `coordinator.py`, `config_loader.py`) + `scripts/run_portfolio.py` + `portfolio.example.yaml` consolidate N separate bot processes (and N SKCOM connections) into ONE process with ONE SKCOM feed fanning out `on_1m_bar` / `on_tick` / `on_best5` to N independent `LiveRunner` / `RegimeSwitchingRunner` sleeves.
+- Each sleeve retains its own `data/live/<symbol>_<sleeve_id>/` directory (`session.json`, `decisions.csv`, `bars_1m_*.csv`) so the existing dashboard, daily monitor, and Saturday evolution remain 100% compatible.
+- **Mode B Portfolio Control Plane**: `compute_net_target()` applies same-strategy deduplication (`max_same_strategy_lots`), Mode B regime family multipliers (real fractional sizing like `0.5` / `1.5`), optional N4 trailing-60d family multipliers, zero-cost internal long/short netting, directional `<1s` streaming `risk_off` / macro calendar clamps, and account-wide `max_net_lots` + unified `TradingGuard` (`daily_loss_limit_ntd`, with risk-reducing flattens always allowed).
+- Sole-owner account reconciliation (`reconcile_account_net`) compares `current_real_net_qty` directly against `AccountMonitor.get_signed_position()` and halts automatic entries on mismatch.
+
 ## AI Code Generation
 - Indicators return named tuples: `BollingerResult(upper, middle, lower)`, `MacdResult(macd_line, signal_line, histogram)`, `StochasticResult(k, d)` — both `bb.middle` and `upper, mid, lower = bb` work
 - **No `bb_std`/std attribute exists anywhere** (pure-Python indicators; no pandas_ta/talib in this repo). BB std-dev is not returned — recover it as `(bb.upper - bb.middle) / num_std` (population std, ddof=0, matches TradingView `ta.stdev`). `self.bb_std` in strategies is a self-defined constructor param (the σ multiplier): `self.bb_std = float(kwargs.get("bb_std", 2.0))`. Referencing it without that line → runtime AttributeError (the BbandMonthShortV5 crash).
