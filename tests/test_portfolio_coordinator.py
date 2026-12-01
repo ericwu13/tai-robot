@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.run_portfolio import run_replay
+from scripts.run_portfolio import build_coordinator_from_config, run_replay
 from src.backtest.broker import BrokerContext, OrderSide
 from src.backtest.strategy import BacktestStrategy
 from src.live.live_runner import LiveRunner
@@ -40,12 +40,18 @@ from src.portfolio.coordinator import (
     PortfolioCoordinator,
 )
 from src.portfolio.models import (
+    HARD_ZERO_REGIME_MULTIPLIERS,
     NetOrderIntent,
     PortfolioOverlayState,
     PortfolioRiskConfig,
     SleeveSpec,
 )
-from src.portfolio.overlay import compute_net_target
+from src.portfolio.overlay import (
+    compute_causal_inv_vol_multipliers,
+    compute_net_target,
+    session_from_dt,
+    update_drawdown_throttle,
+)
 
 TZ_TPE = timezone(timedelta(hours=8))
 
@@ -155,15 +161,36 @@ class TestPureOverlayAndNettingMath:
             SleeveSpec("pb_long", "DynamicExitPullbackStrategyV2", family="pullback_long", execution_mode="real"),
             SleeveSpec("bb_short", "BollingerBreakoutATRShortOnly", family="breakout_short", execution_mode="real"),
         ]
-        # trending-up: long=1.0x, short=0.0x -> +1
+        # Default S6 Asymmetric Soft-Tilt: BOTH Long and Short stay alive simultaneously!
+        # trending-up: long=1.0x, short=0.5x -> +1.0 - 0.5 = +0.5 -> rounds to +1 (netted 0.5!)
         p_up = compute_net_target(
             {"pb_long": 1, "bb_short": -1}, specs, cfg, PortfolioOverlayState(regime="trending-up")
         )
+        assert p_up.post_overlay_sum == pytest.approx(0.5)
+        assert p_up.netted_lots_saved == pytest.approx(0.5)
         assert p_up.target_net_qty == 1
 
-        # trending-down: long=0.0x, short=1.5x -> rounds to -2!
-        p_dn = compute_net_target(
+        # Even in trending-up, when long is flat, short hedge still fires (-0.5 -> -1) with zero manual switch!
+        p_up_short_only = compute_net_target(
+            {"pb_long": 0, "bb_short": -1}, specs, cfg, PortfolioOverlayState(regime="trending-up")
+        )
+        assert p_up_short_only.target_net_qty == -1
+
+        # trending-down: soft-tilt long=0.25x, short=1.5x -> +0.25 - 1.5 = -1.25 -> -1; short-only -> -1.5 -> -2
+        p_dn_soft = compute_net_target(
             {"pb_long": 1, "bb_short": -1}, specs, cfg, PortfolioOverlayState(regime="trending-down")
+        )
+        assert p_dn_soft.post_overlay_sum == pytest.approx(-1.25)
+        assert p_dn_soft.target_net_qty == -1
+
+        # Optional S5 Hard-Zero multipliers mute counter-trend completely -> -1.5 -> -2
+        cfg_hard = PortfolioRiskConfig(
+            max_net_lots=3,
+            enable_regime_overlay=True,
+            regime_multipliers=HARD_ZERO_REGIME_MULTIPLIERS,
+        )
+        p_dn = compute_net_target(
+            {"pb_long": 1, "bb_short": -1}, specs, cfg_hard, PortfolioOverlayState(regime="trending-down")
         )
         assert p_dn.post_overlay_sum == pytest.approx(-1.5)
         assert p_dn.target_net_qty == -2
@@ -197,6 +224,140 @@ class TestPureOverlayAndNettingMath:
         )
         assert p_cal.target_net_qty == 0
         assert p_cal.clamped_by_risk_gate is True
+
+    def test_sleeve_session_gate_day_vs_night(self):
+        cfg = PortfolioRiskConfig(max_net_lots=3, enable_regime_overlay=False)
+        specs = [
+            SleeveSpec(
+                "night_long", "DEPV3Evo1", family="pullback_long", execution_mode="real",
+                allowed_sessions=("NIGHT",),
+            ),
+            SleeveSpec(
+                "all_short", "BbandSmaShortV3", family="short_other", execution_mode="real",
+                allowed_sessions=("DAY", "NIGHT"),
+            ),
+        ]
+        assert session_from_dt(datetime(2026, 12, 1, 10, 0)) == "DAY"
+        assert session_from_dt(datetime(2026, 12, 1, 21, 0)) == "NIGHT"
+
+        # During DAY: night_long is gated out -> only all_short (-1) executes!
+        p_day = compute_net_target(
+            {"night_long": 1, "all_short": -1}, specs, cfg, PortfolioOverlayState(), current_session="DAY"
+        )
+        assert p_day.target_net_qty == -1
+        c_night = [c for c in p_day.contributions if c.sleeve_id == "night_long"][0]
+        assert c_night.session_gated is True
+        assert c_night.effective_weight == 0.0
+
+        # During NIGHT: both are active -> +1 and -1 net internally to 0!
+        p_ngt = compute_net_target(
+            {"night_long": 1, "all_short": -1}, specs, cfg, PortfolioOverlayState(), current_session="NIGHT"
+        )
+        assert p_ngt.target_net_qty == 0
+        assert p_ngt.netted_lots_saved == pytest.approx(1.0)
+
+    def test_causal_inverse_vol_risk_parity(self):
+        # Strictly causal: low-vol sleeve gets higher weight, high-vol gets lower weight; future date ignored!
+        daily = {
+            "low_vol": {
+                "2026-11-01": 500, "2026-11-02": -500, "2026-11-03": 600,
+                "2026-11-04": -400, "2026-11-05": 500, "2026-11-06": -500,
+                "2026-11-10": 999_999,  # future date relative to as_of_date -> MUST BE IGNORED
+            },
+            "high_vol": {
+                "2026-11-01": 4000, "2026-11-02": -4000, "2026-11-03": 4200,
+                "2026-11-04": -3800, "2026-11-05": 4000, "2026-11-06": -4000,
+            },
+        }
+        mults = compute_causal_inv_vol_multipliers(
+            daily, ["low_vol", "high_vol"], as_of_date="2026-11-07", lookback_days=20
+        )
+        assert mults["low_vol"] > mults["high_vol"]
+        assert (mults["low_vol"] + mults["high_vol"]) / 2.0 == pytest.approx(1.0, abs=0.01)
+
+        # Verify compute_net_target applies inv_vol_multipliers
+        cfg = PortfolioRiskConfig(max_net_lots=5, enable_regime_overlay=False, enable_inv_vol_weights=True)
+        specs = [
+            SleeveSpec("low_vol", "ShortV3", execution_mode="real", base_weight=1.0),
+            SleeveSpec("high_vol", "BBATR", execution_mode="real", base_weight=1.0),
+        ]
+        ov = PortfolioOverlayState(inv_vol_multipliers=mults)
+        plan = compute_net_target({"low_vol": 1, "high_vol": -1}, specs, cfg, ov)
+        # low_vol (+1 * ~1.67) + high_vol (-1 * ~0.33) -> net positive!
+        assert plan.post_overlay_sum > 0.5
+        assert plan.target_net_qty >= 1
+
+    def test_staircase_drawdown_throttle_hysteresis_and_persistence(self, tmp_path):
+        cfg = PortfolioRiskConfig(
+            max_net_lots=4,
+            enable_regime_overlay=False,
+            dd_throttle_enabled=True,
+            dd_throttle_l1_twd=15_000.0,
+            dd_throttle_l1_mult=0.5,
+            dd_throttle_l2_twd=30_000.0,
+            dd_throttle_l2_mult=0.25,
+            dd_throttle_recovery_ratio=0.5,
+        )
+        ov = PortfolioOverlayState(equity_peak_twd=50_000.0, cumulative_realized_pnl_twd=50_000.0)
+        assert update_drawdown_throttle(ov, cfg) == pytest.approx(1.0)
+
+        # Drawdown hits 16k (>= L1 15k) -> throttles to 0.5x
+        ov.cumulative_realized_pnl_twd = 34_000.0
+        assert update_drawdown_throttle(ov, cfg) == pytest.approx(0.5)
+
+        # Partial bounce to DD=10k (> 0.5*15k=7.5k) -> hysteresis keeps 0.5x!
+        ov.cumulative_realized_pnl_twd = 40_000.0
+        assert update_drawdown_throttle(ov, cfg) == pytest.approx(0.5)
+
+        # Deeper drop to DD=32k (>= L2 30k) -> throttles to 0.25x
+        ov.cumulative_realized_pnl_twd = 18_000.0
+        assert update_drawdown_throttle(ov, cfg) == pytest.approx(0.25)
+
+        # Apply to compute_net_target: 4 distinct sleeves (4.0 lots) * 0.25x = 1.0 net lot!
+        specs = [
+            SleeveSpec("s1", "StratA", execution_mode="real", base_weight=1.0),
+            SleeveSpec("s2", "StratB", execution_mode="real", base_weight=1.0),
+            SleeveSpec("s3", "StratC", execution_mode="real", base_weight=1.0),
+            SleeveSpec("s4", "StratD", execution_mode="real", base_weight=1.0),
+        ]
+        p_thr = compute_net_target({"s1": 1, "s2": 1, "s3": 1, "s4": 1}, specs, cfg, ov)
+        assert p_thr.post_overlay_sum == pytest.approx(1.0)
+        assert p_thr.target_net_qty == 1
+
+        # Recovery to DD=5k (<= 0.5*15k) -> restores 1.0x!
+        ov.cumulative_realized_pnl_twd = 45_000.0
+        assert update_drawdown_throttle(ov, cfg) == pytest.approx(1.0)
+
+        # Verify coordinator persists & restores drawdown state across restarts!
+        state_dir = tmp_path / "port_dd"
+        r1 = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="s_dd",
+        )
+        c1 = PortfolioCoordinator(
+            risk_config=cfg,
+            specs=[SleeveSpec("s_dd", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"s_dd": r1},
+            state_dir=state_dir,
+            execution_mode="paper",
+        )
+        c1.overlay.equity_peak_twd = 40_000.0
+        c1.overlay.cumulative_realized_pnl_twd = 20_000.0
+        update_drawdown_throttle(c1.overlay, cfg)
+        assert c1.overlay.dd_throttle_mult == pytest.approx(0.5)
+        c1.persist_state()
+
+        # New instance loading same state_dir MUST remember the 0.5x throttle!
+        c2 = PortfolioCoordinator(
+            risk_config=cfg,
+            specs=[SleeveSpec("s_dd", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"s_dd": r1},
+            state_dir=state_dir,
+            execution_mode="paper",
+        )
+        assert c2.overlay.equity_peak_twd == pytest.approx(40_000.0)
+        assert c2.overlay.current_drawdown_twd == pytest.approx(20_000.0)
+        assert c2.overlay.dd_throttle_mult == pytest.approx(0.5)
 
 
 class TestCoordinatorEndToEndLiveSimulation:
@@ -387,13 +548,27 @@ class TestCoordinatorEndToEndLiveSimulation:
 
 class TestPortfolioYamlAndReplayCLI:
     def test_load_example_yaml_and_run_replay_cli(self, tmp_path):
-        # Verify portfolio.example.yaml parses cleanly
+        # Verify portfolio.example.yaml parses cleanly & resolves every built-in strategy
         risk_cfg, specs, reg_cfg, opts = load_portfolio_config("portfolio.example.yaml")
         assert risk_cfg.symbol == "TMF00"
         assert risk_cfg.max_net_lots == 3
+        assert risk_cfg.enable_inv_vol_weights is True
+        assert risk_cfg.dd_throttle_enabled is True
         assert reg_cfg.classify_day_session is True
         assert len(specs) >= 4
         assert opts["stream_port"] == 18765
+        # Ensure built-in strategy catalog resolves every sleeve in portfolio.example.yaml!
+        ex_tmp = tmp_path / "example_copy.yaml"
+        ex_tmp.write_text(
+            Path("portfolio.example.yaml").read_text(encoding="utf-8").replace(
+                "data/live", (tmp_path / "ex_live").as_posix()
+            ),
+            encoding="utf-8",
+        )
+        ex_coord = build_coordinator_from_config(ex_tmp, mode_override="paper")
+        assert set(ex_coord.sleeves.keys()) == {s.sleeve_id for s in specs}
+        dep_spec = [s for s in specs if s.sleeve_id == "dep_v2_night_long"][0]
+        assert dep_spec.allowed_sessions == ("NIGHT",)
 
         # Write a small portfolio.yaml + 1m CSV and run scripts/run_portfolio.py replay
         cfg_path = tmp_path / "portfolio.yaml"

@@ -53,6 +53,17 @@ def load_portfolio_config(
         enable_regime_overlay=bool(overlay_raw.get("enabled", True)),
         regime_multipliers=mults,
         enable_n4_weights=bool(risk_raw.get("enable_n4_weights", False)),
+        enable_inv_vol_weights=bool(risk_raw.get("enable_inv_vol_weights", True)),
+        inv_vol_lookback_days=max(5, int(risk_raw.get("inv_vol_lookback_days", 20))),
+        inv_vol_min_daily_sd_twd=float(risk_raw.get("inv_vol_min_daily_sd_twd", 500.0)),
+        inv_vol_min_mult=float(risk_raw.get("inv_vol_min_mult", 0.4)),
+        inv_vol_max_mult=float(risk_raw.get("inv_vol_max_mult", 2.0)),
+        dd_throttle_enabled=bool(risk_raw.get("dd_throttle_enabled", True)),
+        dd_throttle_l1_twd=float(risk_raw.get("dd_throttle_l1_twd", 15_000.0)),
+        dd_throttle_l1_mult=float(risk_raw.get("dd_throttle_l1_mult", 0.5)),
+        dd_throttle_l2_twd=float(risk_raw.get("dd_throttle_l2_twd", 30_000.0)),
+        dd_throttle_l2_mult=float(risk_raw.get("dd_throttle_l2_mult", 0.25)),
+        dd_throttle_recovery_ratio=float(risk_raw.get("dd_throttle_recovery_ratio", 0.5)),
         enable_streaming_risk_gate=bool(stream_raw.get("risk_gate_enabled", True)),
         rounding_mode=str(risk_raw.get("rounding_mode", "half_away_from_zero")),
         cost_per_rt_twd=float(risk_raw.get("cost_per_rt_twd", 70.0)),
@@ -84,6 +95,17 @@ def load_portfolio_config(
         mode = str(item.get("mode") or item.get("execution_mode") or "paper").strip().lower()
         if mode not in ("paper", "real"):
             raise ValueError(f"Invalid sleeve execution_mode {mode!r} for {sid}")
+        raw_sessions = item.get("allowed_sessions")
+        if isinstance(raw_sessions, str):
+            allowed_sessions = tuple(
+                s.strip().upper() for s in raw_sessions.split(",") if s.strip()
+            )
+        elif isinstance(raw_sessions, (list, tuple)):
+            allowed_sessions = tuple(
+                str(s).strip().upper() for s in raw_sessions if str(s).strip()
+            )
+        else:
+            allowed_sessions = ("DAY", "NIGHT")
         specs.append(
             SleeveSpec(
                 sleeve_id=sid,
@@ -96,6 +118,7 @@ def load_portfolio_config(
                 base_weight=float(item.get("weight", item.get("base_weight", 1.0))),
                 max_lots=max(1, int(item.get("max_lots", 1))),
                 respect_regime_overlay=bool(item.get("respect_regime_overlay", True)),
+                allowed_sessions=allowed_sessions or ("DAY", "NIGHT"),
                 bot_dir=str(item.get("bot_dir") or ""),
                 strategy_kwargs=dict(item.get("params") or item.get("strategy_kwargs") or {}),
                 long_strategy=str(item.get("long_strategy") or ""),

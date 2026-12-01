@@ -6,12 +6,54 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # Mode B default regime multipliers by strategy family (from src.evolution.family_roster).
-# Fractional weights (0.5, 1.5) aggregate cleanly across sleeves before rounding to
-# integer net lots — making half-sizing real instead of rounding every isolated bot to 1.
+# S6 Asymmetric Soft-Tilt (always-on multi-direction): Long and Short sleeves BOTH
+# stay live simultaneously with zero manual switching. Proven low-volatility short
+# sleeves retain a non-zero hedge floor during trending-up instead of being hard-zeroed,
+# while counter-trend exposure scales down smoothly and range-bound tilts to mean-reversion.
 DEFAULT_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "trending-up": {
         "pullback_long": 1.0,
+        "breakout_long": 1.25,
+        "mtf_trend": 1.0,
+        "breakout_short": 0.5,
+        "short_other": 0.75,
+        "mean_reversion": 0.75,
+        "other": 1.0,
+    },
+    "trending-down": {
+        "pullback_long": 0.25,
+        "breakout_long": 0.25,
+        "mtf_trend": 0.25,
+        "breakout_short": 1.5,
+        "short_other": 1.25,
+        "mean_reversion": 0.5,
+        "other": 0.5,
+    },
+    "range-bound": {
+        "pullback_long": 0.5,
+        "breakout_long": 0.5,
+        "mtf_trend": 0.5,
+        "breakout_short": 0.5,
+        "short_other": 0.75,
+        "mean_reversion": 1.25,
+        "other": 0.75,
+    },
+    "transitional": {
+        "pullback_long": 1.0,
         "breakout_long": 1.0,
+        "mtf_trend": 1.0,
+        "breakout_short": 1.0,
+        "short_other": 1.0,
+        "mean_reversion": 1.0,
+        "other": 1.0,
+    },
+}
+
+# Optional S5 Hard-Zero regime multipliers for aggressive single-side directional tilting.
+HARD_ZERO_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
+    "trending-up": {
+        "pullback_long": 1.0,
+        "breakout_long": 1.25,
         "mtf_trend": 1.0,
         "breakout_short": 0.0,
         "short_other": 0.0,
@@ -23,7 +65,7 @@ DEFAULT_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
         "breakout_long": 0.0,
         "mtf_trend": 0.0,
         "breakout_short": 1.5,
-        "short_other": 1.0,
+        "short_other": 1.25,
         "mean_reversion": 0.5,
         "other": 0.5,
     },
@@ -62,6 +104,7 @@ class SleeveSpec:
     base_weight: float = 1.0         # fractional lot weight (e.g. 0.5, 1.0, 1.5)
     max_lots: int = 1                # per-sleeve lot cap
     respect_regime_overlay: bool = True
+    allowed_sessions: tuple[str, ...] = ("DAY", "NIGHT")  # ("DAY",), ("NIGHT",), or both
     bot_dir: str = ""                # defaults to <log_dir>/<symbol>_<sleeve_id>
     strategy_kwargs: dict[str, Any] = field(default_factory=dict)
     # Optional regime-sleeve legs (only used when role == "regime_sleeve")
@@ -86,6 +129,19 @@ class PortfolioRiskConfig:
         }
     )
     enable_n4_weights: bool = False
+    # Causal Inverse-Volatility Risk Parity across real sleeves
+    enable_inv_vol_weights: bool = True
+    inv_vol_lookback_days: int = 20
+    inv_vol_min_daily_sd_twd: float = 500.0
+    inv_vol_min_mult: float = 0.4
+    inv_vol_max_mult: float = 2.0
+    # Staircase Portfolio Drawdown Throttle (auto-deleveraging + hysteresis recovery)
+    dd_throttle_enabled: bool = True
+    dd_throttle_l1_twd: float = 15_000.0
+    dd_throttle_l1_mult: float = 0.5
+    dd_throttle_l2_twd: float = 30_000.0
+    dd_throttle_l2_mult: float = 0.25
+    dd_throttle_recovery_ratio: float = 0.5
     enable_streaming_risk_gate: bool = True
     rounding_mode: str = "half_away_from_zero"  # half_away_from_zero | truncate
     cost_per_rt_twd: float = 70.0
@@ -93,7 +149,7 @@ class PortfolioRiskConfig:
 
 @dataclass
 class PortfolioOverlayState:
-    """Current live portfolio-level Regime + Streaming + Calendar + N4 overlay."""
+    """Current live portfolio-level Regime + Inv-Vol + DD Throttle + Streaming + Calendar overlay."""
 
     regime: str = "transitional"      # trending-up | trending-down | range-bound | transitional
     regime_source: str = "init"
@@ -104,6 +160,11 @@ class PortfolioOverlayState:
     calendar_sit_out: bool = False
     calendar_event_name: str = ""
     n4_family_multipliers: dict[str, float] = field(default_factory=dict)
+    inv_vol_multipliers: dict[str, float] = field(default_factory=dict)
+    dd_throttle_mult: float = 1.0
+    equity_peak_twd: float = 0.0
+    cumulative_realized_pnl_twd: float = 0.0
+    current_drawdown_twd: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,6 +177,13 @@ class PortfolioOverlayState:
             "calendar_sit_out": self.calendar_sit_out,
             "calendar_event_name": self.calendar_event_name,
             "n4_family_multipliers": dict(self.n4_family_multipliers),
+            "inv_vol_multipliers": {
+                k: round(v, 4) for k, v in self.inv_vol_multipliers.items()
+            },
+            "dd_throttle_mult": round(self.dd_throttle_mult, 4),
+            "equity_peak_twd": round(self.equity_peak_twd, 2),
+            "cumulative_realized_pnl_twd": round(self.cumulative_realized_pnl_twd, 2),
+            "current_drawdown_twd": round(self.current_drawdown_twd, 2),
         }
 
 
@@ -133,6 +201,8 @@ class SleeveContribution:
     n4_mult: float
     effective_weight: float        # signed fractional lots after overlay & dedup
     dedup_trimmed: float = 0.0
+    inv_vol_mult: float = 1.0
+    session_gated: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +240,8 @@ class NetAllocationPlan:
                     "raw_position": c.raw_position,
                     "regime_mult": c.regime_mult,
                     "n4_mult": c.n4_mult,
+                    "inv_vol_mult": round(c.inv_vol_mult, 4),
+                    "session_gated": c.session_gated,
                     "effective_weight": round(c.effective_weight, 4),
                     "dedup_trimmed": round(c.dedup_trimmed, 4),
                 }
