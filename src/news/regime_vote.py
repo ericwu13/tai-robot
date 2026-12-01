@@ -272,25 +272,93 @@ def write_regime_vote(
     return admitted
 
 
+def _vote_ledger_key(vote: RegimeVote) -> str:
+    return (
+        f"{vote.source or 'unknown'}|{vote.expires_after_session}|"
+        f"{vote.fired_at}|{vote.direction}"
+    )
+
+
+def _load_vote_ledger(ledger_path: str | os.PathLike) -> list[str]:
+    try:
+        with open(ledger_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [str(x) for x in data]
+        if isinstance(data, dict) and isinstance(data.get("consumed"), list):
+            return [str(x) for x in data["consumed"]]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _save_vote_ledger(ledger_path: str | os.PathLike, keys: list[str]) -> None:
+    p = str(ledger_path)
+    parent = os.path.dirname(p)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    # Keep last 200 consumed keys to bound disk growth
+    bounded = keys[-200:]
+    tmp = f"{p}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "consumed": bounded}, f, indent=2)
+    os.replace(tmp, p)
+
+
 def read_all_regime_votes(
     base_path: str | os.PathLike | None,
     current_session_key: str,
+    *,
+    ledger_path: str | os.PathLike | None = None,
 ) -> list[RegimeVote]:
-    """Read all per-source vote files.  Returns valid, non-expired votes."""
+    """Read all per-source vote files.  Returns valid, non-expired votes.
+
+    When ``ledger_path`` is provided (multi-regime-bot safe mode), votes
+    already recorded in this bot's private ledger are skipped so multiple
+    concurrent regime bots can share the same vote files without deleting
+    them out from under each other.
+    """
     if not base_path:
         return []
+    seen = set(_load_vote_ledger(ledger_path)) if ledger_path else set()
     pattern = _vote_glob(str(base_path))
     votes = []
     for fpath in glob.glob(pattern):
         vote = read_regime_vote(fpath, current_session_key)
         if vote:
+            if seen and _vote_ledger_key(vote) in seen:
+                continue
             votes.append(vote)
     return votes
 
 
-def consume_all_regime_votes(base_path: str | os.PathLike | None) -> None:
-    """Delete all per-source vote files after classification."""
+def consume_all_regime_votes(
+    base_path: str | os.PathLike | None,
+    *,
+    ledger_path: str | os.PathLike | None = None,
+    consumed_votes: list[RegimeVote] | None = None,
+) -> None:
+    """Mark regime votes consumed.
+
+    If ``ledger_path`` is provided, records ``consumed_votes`` in this
+    bot's private JSON ledger and leaves the shared on-disk vote files
+    intact so sibling regime bots can still read them. Otherwise falls
+    back to deleting the vote files (legacy single-bot behavior).
+    """
     if not base_path:
+        return
+    if ledger_path:
+        keys = _load_vote_ledger(ledger_path)
+        seen = set(keys)
+        for v in (consumed_votes or ()):
+            k = _vote_ledger_key(v)
+            if k not in seen:
+                keys.append(k)
+                seen.add(k)
+        try:
+            _save_vote_ledger(ledger_path, keys)
+        except OSError as exc:
+            logger.warning("[REGIME-VOTE] could not save ledger %s: %s", ledger_path, exc)
         return
     pattern = _vote_glob(str(base_path))
     for fpath in glob.glob(pattern):

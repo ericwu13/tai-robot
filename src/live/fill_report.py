@@ -77,6 +77,23 @@ class NewDataRow:
     def is_fill(self) -> bool:
         return self.row_type == "D" and self.order_err != "Y" and self.price > 0
 
+    @property
+    def is_cancel_or_error(self) -> bool:
+        """True for a cancelled order (Type 'C') or error row (OrderErr 'Y')."""
+        return self.row_type == "C" or self.order_err == "Y"
+
+
+@dataclass
+class TrackedRejection:
+    """An OnNewData cancel ('C') or error ('Y') row matched to our order."""
+    seq_no: str
+    action_type: str
+    row_type: str
+    order_err: str
+    bar_index: int
+    sim_price: int
+    reject_dt: str = ""
+
 
 def parse_new_data(raw) -> NewDataRow | None:
     """Parse an OnNewData bstrData string. None if not a report row."""
@@ -138,12 +155,22 @@ class RealFillTracker:
 
     _MAX_ORDERS = 32  # bound memory; far above any realistic open-order count
 
-    def __init__(self) -> None:
+    def __init__(self, on_order_rejected=None) -> None:
         self._orders: OrderedDict[str, dict] = OrderedDict()
+        self._on_order_rejected = on_order_rejected
         # Report rows already written onto a trade. A later exit must not
         # be credited with the same GetFulfillReport row (issue #218).
         self._credited: set[tuple] = set()
         self._credited_order: list[tuple] = []
+
+    def set_on_order_rejected(self, callback) -> None:
+        """Register callback(TrackedRejection) for OnNewData cancel/error rows."""
+        self._on_order_rejected = callback
+
+    def rejection_for(self, seq_no) -> TrackedRejection | None:
+        """The recorded cancel/error rejection for a seq no, or None."""
+        order = self._orders.get(str(seq_no).strip())
+        return order.get("rejection") if order else None
 
     def reset(self) -> None:
         self._orders.clear()
@@ -214,6 +241,21 @@ class RealFillTracker:
         if (order is not None and row.row_type == "N"
                 and row.book_no and not order.get("book_no")):
             order["book_no"] = row.book_no
+        if order is not None and row.is_cancel_or_error and order["fill"] is None:
+            rej = TrackedRejection(
+                seq_no=row.seq_no,
+                action_type=order["action_type"],
+                row_type=row.row_type,
+                order_err=row.order_err,
+                bar_index=order["bar_index"],
+                sim_price=order["sim_price"],
+                reject_dt=f"{row.date} {row.time}".strip(),
+            )
+            order["rejection"] = rej
+            cb = getattr(self, "_on_order_rejected", None)
+            if callable(cb):
+                cb(rej)
+            return None
         if not row.is_fill:
             return None
         if order is None:

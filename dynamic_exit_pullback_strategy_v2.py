@@ -98,6 +98,13 @@ class DynamicExitPullbackStrategyV2(BacktestStrategy):
         if current_atr is None:
             return
 
+        # Reconstruct state if resumed from a legacy session.json without strategy_state
+        if self.side is None and broker.position_side is not None:
+            self.side = broker.position_side
+        if self.side == OrderSide.LONG and self.trailing_stop_price <= 0:
+            ep = broker.effective_entry_price() or bar.close
+            self.trailing_stop_price = ep - (current_atr * self.atr_stop_mult)
+
         if self.side == OrderSide.LONG:
             # 1. Check if the current bar hits the trailing stop
             if bar.low <= self.trailing_stop_price:

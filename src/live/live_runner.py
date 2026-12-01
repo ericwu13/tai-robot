@@ -1414,14 +1414,17 @@ class LiveRunner:
             stop = order.stop
             fill_price = None
 
+            is_limit_tp = False
             if side == OrderSide.LONG:
                 if limit is not None and price >= limit:
                     fill_price = limit  # TP: fill at intended limit price
+                    is_limit_tp = True
                 elif stop is not None and price <= stop:
                     fill_price = price  # SL: fill at actual tick (market price)
             elif side == OrderSide.SHORT:
                 if limit is not None and price <= limit:
                     fill_price = limit  # TP: fill at intended limit price
+                    is_limit_tp = True
                 elif stop is not None and price >= stop:
                     fill_price = price  # SL: fill at actual tick (market price)
 
@@ -1446,6 +1449,8 @@ class LiveRunner:
                     log_bar, "TRADE_CLOSE", last_trade.side.value,
                     last_trade.exit_tag, fill_price,
                     f"tick exit PnL={last_trade.pnl:+}",
+                    exit_type="limit" if is_limit_tp else "stop",
+                    exit_limit=limit if is_limit_tp else None,
                 )
                 self._auto_save_session()
                 self._emit("on_tick_exit", last_trade)
@@ -2399,6 +2404,16 @@ class LiveRunner:
                 and _position_is_open(self.broker)
             ),
         }
+        get_state = getattr(self.strategy, "get_state", None)
+        if callable(get_state):
+            try:
+                strat_state = get_state()
+                if isinstance(strat_state, dict) and strat_state:
+                    fields["strategy_state"] = strat_state
+            except Exception:
+                logger.exception(
+                    "Strategy state snapshot failed (bot=%s)",
+                    getattr(self, "bot_name", ""))
         provider = getattr(self, "_guard_state_provider", None)
         if provider is not None:
             try:
@@ -2516,6 +2531,16 @@ class LiveRunner:
         # feed_warmup_bars so the GUI has registered on_alert.
         self._load_saved_exit_levels(session_data.get("exit_levels"))
         self._restored_open_position = _position_is_open(self.broker)
+        saved_strat_state = session_data.get("strategy_state")
+        if self._restored_open_position and isinstance(saved_strat_state, dict):
+            restore_fn = getattr(self.strategy, "restore_state", None)
+            if callable(restore_fn):
+                try:
+                    restore_fn(saved_strat_state)
+                except Exception:
+                    logger.exception(
+                        "Strategy state restore failed (bot=%s)",
+                        getattr(self, "bot_name", ""))
         self.restored_without_stop = (
             bool(session_data.get("restored_without_stop"))
             and self._restored_open_position
