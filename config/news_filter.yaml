@@ -128,6 +128,7 @@ source_tiers:
     - 'Reuters|路透'
     - 'Bloomberg'
     - 'TAIFEX|臺灣期貨交易所|taifex\.com\.tw'
+    - 'MOPS|公開資訊觀測站|mops\.twse\.com\.tw'
     - '\bSEC\b|sec\.gov|Federal Reserve|federalreserve\.gov|BIS|commerce\.gov|金管會'
     - '中央社|CNA'
     - 'DIGITIMES'
@@ -208,3 +209,7 @@ router:
   emit_risk_off_requires_market_confirm: true
   bearish_confirm_max_pct: 0.5
   discord_alert_min_materiality: 4
+  # Streaming opt-in: fast-track single-outlet Tier-1 Materiality-5 breaking
+  # stories (Reuters/Bloomberg/MOPS/Fed/TAIFEX) to 0.90 immediately.
+  t1_m5_fast_track: false
+  t1_m5_first_sighting_weight: 0.90
