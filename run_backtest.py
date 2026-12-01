@@ -692,6 +692,16 @@ def _load_settings():
                          f"[{type(exc).__name__}] {exc}")
                 except Exception:
                     pass
+            # Phase 2-3 & TradingAgents research hooks (default safe / recommend-only)
+            cfg["evolution_backtest_design_fallback"] = bool(
+                evo.get("backtest_design_fallback", True)
+            )
+            cfg["evolution_forward_memory_enabled"] = bool(
+                evo.get("forward_memory_enabled", True)
+            )
+            cfg["evolution_research_team_enabled"] = bool(
+                evo.get("research_team_enabled", False)
+            )
             # News/event framework (src.news). Paths are written by an
             # external n8n workflow; empty paths keep the feature inert.
             # Defaults mirror src.config.settings.NewsConfig exactly.
@@ -7100,9 +7110,43 @@ class BacktestApp:
             # is unchanged, and the automatic return does not advance the
             # watermark.
             from src.evolution.fitness import MIN_TRADES
+            from src.evolution.paper_gate import design_trades_with_backtest_fallback
+
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
                 MIN_TRADES)
+            _d12_design_override = None
+            if (
+                min_design > 0
+                and cut_idx < min_design
+                and self._settings.get("evolution_backtest_design_fallback", True)
+                and _evo_cls is not None
+            ):
+                try:
+                    _live_r = getattr(self, "_live_runner", None)
+                    _d12_bars = list(_live_r.get_bars()) if (_live_r is not None and hasattr(_live_r, "get_bars")) else []
+                    _d12_pv = int(getattr(_live_r, "point_value", 10) or 10)
+                    _bt_trades, _bt_origin = design_trades_with_backtest_fallback(
+                        result.trades[:cut_idx],
+                        _evo_cls,
+                        _d12_bars,
+                        min_design_trades=min_design,
+                        holdout_days=holdout_days,
+                        point_value=_d12_pv,
+                    )
+                    if _bt_origin == "backtest_fallback" and len(_bt_trades) >= min_design:
+                        _d12_design_override = _bt_trades
+                        sent_lines = review_payload.trade_lines(_bt_trades)
+                        cut_idx = len(_bt_trades)
+                        omitted = 0
+                        self._append_chat(
+                            "system",
+                            f"🧬 EVO (D12): 實盤設計窗樣本不足，改用回測設計窗交易 "
+                            f"({len(_bt_trades)} trades, next_open, cost-adjusted).",
+                        )
+                except Exception as _d12_exc:
+                    _log(f"EVO D12 backtest design fallback skipped: {_d12_exc}")
+
             if min_design > 0 and cut_idx < min_design:
                 if not auto_run:
                     self._append_chat(
@@ -7131,7 +7175,11 @@ class BacktestApp:
 
             # Rebuild the metrics report from design-known trades only — the
             # full-history report would leak holdout aggregates into design.
-            design_known = result.trades[:cut_idx]
+            design_known = (
+                _d12_design_override
+                if _d12_design_override is not None
+                else result.trades[:cut_idx]
+            )
             d_eq, d_cum = [], 0
             for t in design_known:
                 d_cum += t.pnl
@@ -7148,6 +7196,39 @@ class BacktestApp:
                 result, watermark=watermark, omitted_count=omitted,
                 design_upto=cut_idx, holdout_count=holdout_count,
                 holdout_days=holdout_days)
+
+            # Phase 2: refresh & inject point-in-time evolution_memory.md (zero LLM)
+            if self._settings.get("evolution_forward_memory_enabled", True) and bot_dir:
+                try:
+                    from src.evolution.memory import (
+                        format_ledger_discord_summary,
+                        load_evolution_memory,
+                        update_bot_evolution_memory,
+                    )
+                    _live_r = getattr(self, "_live_runner", None)
+                    _mem_bars = (
+                        list(_live_r.get_bars())
+                        if (_live_r is not None and hasattr(_live_r, "get_bars"))
+                        else []
+                    )
+                    if _mem_bars and os.path.isfile(os.path.join(bot_dir, "evolution_history.jsonl")):
+                        _mem_pv = int(getattr(_live_r, "point_value", 10) or 10)
+                        _mem_md, _mem_summary, _ = update_bot_evolution_memory(
+                            bot_dir, _mem_bars, point_value=_mem_pv
+                        )
+                        _ledger_line = format_ledger_discord_summary(_mem_summary)
+                        if _ledger_line:
+                            self._append_chat("system", _ledger_line)
+                    else:
+                        _mem_md = load_evolution_memory(bot_dir)
+                    if _mem_md:
+                        evolution_context = (
+                            f"{evolution_context}\n"
+                            f"## Evolution Forward Memory (Do NOT repeat failed ideas)\n"
+                            f"{_mem_md}\n\n"
+                        )
+                except Exception as _mem_exc:
+                    _log(f"EVO forward memory refresh skipped: {_mem_exc}")
 
             preamble = (
                 f"🧬 Bot Evolution — 策略演化計畫\n"
@@ -7855,6 +7936,58 @@ class BacktestApp:
                     _structural_form = ""
                     _structural_codegen_attempts = 0
                     _structural_trial = None
+
+                    # Opt-in TradingAgents 4-stage research orchestrator
+                    # (Phase 2-3: brief -> deep_think patch -> probes/N1/N6/N7 ->
+                    # Bull/Bear critic -> N2 paper-shadow registration; recommend-only).
+                    if (
+                        self._settings.get("evolution_research_team_enabled", False)
+                        and baseline_cls is not None
+                        and strategy_source
+                        and bars
+                    ):
+                        from src.evolution.research_team import (
+                            SHADOW_LEDGER_FILENAME,
+                            ResearchConfig,
+                            ResearchTeamOrchestrator,
+                        )
+                        _rt_orch = ResearchTeamOrchestrator(
+                            self._chat_client,
+                            config=ResearchConfig(
+                                holdout_days=max(14, int(holdout_days or 56)),
+                                point_value=point_value,
+                                capital_base=capital_base,
+                            ),
+                            ultra_mode=bool(self._settings.get("ultra_mode", False)),
+                            shadow_ledger_path=(
+                                os.path.join(bot_dir, SHADOW_LEDGER_FILENAME)
+                                if bot_dir else None
+                            ),
+                            sources_store_dir=(
+                                os.path.join(bot_dir, "evolution_sources")
+                                if bot_dir else None
+                            ),
+                        )
+                        _rt_prop = _rt_orch.run_cycle(
+                            bot_id=display_name or baseline_cls.__name__,
+                            parent_cls=baseline_cls,
+                            parent_source=strategy_source,
+                            bars=bars,
+                            bot_dir=bot_dir,
+                            proposal_mode="patch",
+                        )
+                        _rt_summary = _rt_prop.format_summary()
+                        ui(self._append_chat, "system", _rt_summary)
+                        _notify_discord(_rt_summary)
+                        _remember(
+                            "pass" if _rt_prop.approved else "fail",
+                            reason_kind="research_team",
+                            reason=_rt_summary,
+                            candidate_source=_rt_prop.candidate_source,
+                            candidate_name=_rt_prop.candidate_class_name,
+                        )
+                        return
+
                     # The monthly structural Saturday replaces the grid.
                     # Other runs search the pre-registered knob grid.
                     if (not structural_lane) and grid_search_applies(

@@ -179,9 +179,9 @@ Promotion is decided on paired forward evidence, never on one backtest.
 |---|---|---|---|
 | **1** | (a) retire check on the grid no-pick exit; (b) candidate source + full verdict text in history; (c) persisted Saturday slot; (d) #164 verified already fixed; (e) read-only forward ledger + CLI | No (but see N8 on how (a) counts a no-pick week) | **This PR (draft)** |
 | 1.5 | Run the ledger once on Steven's bot dirs + `strategies/` + changelog, attach the report to the PR | No (read-only). It needs a Steven session; it was not run from here | Pending |
-| 2 | Ledger on the Saturday slot + Discord summary; failed-idea memory in the prompt; validation `fill_mode` parity (D8) with a replay; backtest trades as the design sample for low-frequency bots (D12); confirm Steven's EXE runs the current gates | Decided: D8 ships in its own PR with a before/after replay (owner ack 2026-11-09); N5 | Next |
-| 3 | Family roster re-score; brief-driven proposals; patch codegen + invariance check; mechanical probes + dead-condition gate | Decided: N3, N5 | After 2 |
-| 4 | Absolute floor on paper; long untouched holdout; cumulative DSR; paired paper-shadow promotion; family allocator shadow | Decided: N1, N2, N4, N6, N7 | After 3, and after the ledger shows the current gate lift |
+| 2 | Ledger on the Saturday slot + Discord summary; failed-idea memory in the prompt; validation `fill_mode` parity (D8) with a replay; backtest trades as the design sample for low-frequency bots (D12); confirm Steven's EXE runs the current gates | Decided: D8 ships in its own PR with a before/after replay (owner ack 2026-11-09); N5 | **Implemented (`src/evolution/memory.py`, `paper_gate.py`, `run_backtest.py`)** |
+| 3 | Family roster re-score; brief-driven proposals; patch codegen + invariance check; mechanical probes + dead-condition gate | Decided: N3, N5 | **Implemented (`src/evolution/family_roster.py`, `probes.py`, `research_team.py`, `scripts/evo_research.py`)** |
+| 4 | Absolute floor on paper; long untouched holdout; cumulative DSR; paired paper-shadow promotion; family allocator shadow | Decided: N1, N2, N4, N6, N7 | **Implemented (opt-in / recommend-only in `paper_gate.py`, `memory.py`, `family_roster.py`, `research_team.py`)** |
 
 Exit criterion for the whole plan: **the ledger's PASS-vs-incumbent forward
 hit rate beats the FAIL hit rate** over at least 8 scored PASSes, and
