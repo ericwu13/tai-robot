@@ -507,7 +507,12 @@ class RegimeSwitchingRunner(LiveRunner):
             return []
         from ..news.regime_vote import read_all_regime_votes, consume_all_regime_votes
         try:
-            votes = read_all_regime_votes(cfg.regime_vote_path, session_key)
+            ledger_path = (
+                os.path.join(self.bot_dir, "regime_vote_ledger.json")
+                if getattr(self, "bot_dir", "") else None
+            )
+            votes = read_all_regime_votes(
+                cfg.regime_vote_path, session_key, ledger_path=ledger_path)
             max_age_h = getattr(cfg, "nightly_vote_max_age_h", None) or {}
             kept = []
             for v in votes:
@@ -532,7 +537,11 @@ class RegimeSwitchingRunner(LiveRunner):
                     logger.info("[REGIME-VOTE] consumed vote: %s (source=%s)",
                                 v.direction, v.source)
                 kept.append(v)
-            consume_all_regime_votes(cfg.regime_vote_path)
+            consume_all_regime_votes(
+                cfg.regime_vote_path,
+                ledger_path=ledger_path,
+                consumed_votes=votes,
+            )
             return kept
         except Exception as exc:
             logger.warning("[REGIME-VOTE] failed to read votes: %s", exc)

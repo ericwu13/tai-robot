@@ -50,6 +50,53 @@ class BacktestStrategy(ABC):
     def name(self) -> str:
         return self.__class__.__name__
 
+    # Runtime state attribute hints persisted across bot restarts so
+    # open-position stops/sides are never silently disarmed on resume.
+    _STATE_KEY_TOKENS = (
+        "side", "stop", "trail", "sl", "tp", "target", "entered",
+        "entry_price", "entry_bar", "bars_held", "cooldown",
+        "peak", "trough", "highest", "lowest", "locked", "signal_atr",
+        "in_position",
+    )
+
+    def get_state(self) -> dict:
+        """Return JSON-serializable runtime position/stop state for restart persistence.
+
+        Captures any ``OrderSide`` attribute and any primitive runtime state
+        attribute matching ``_STATE_KEY_TOKENS`` (excluding static config
+        knobs like ``atr_stop_mult``, ``ema_period``, ``atr_period``, etc.).
+        Subclasses may override to customize persisted fields.
+        """
+        out: dict = {}
+        for k, v in self.__dict__.items():
+            if isinstance(v, OrderSide):
+                out[k] = {"__enum__": "OrderSide", "value": v.value}
+                continue
+            lk = k.lower()
+            # Skip static configuration parameters (periods / multipliers / ratios / limits)
+            if any(tok in lk for tok in ("period", "mult", "ratio", "std", "max_", "min_", "lookback", "window", "thresh")):
+                continue
+            if not any(tok in lk for tok in self._STATE_KEY_TOKENS):
+                continue
+            if v is None or isinstance(v, (bool, int, float, str)):
+                out[k] = v
+        return out
+
+    def restore_state(self, state: dict | None) -> None:
+        """Restore runtime position/stop state persisted by ``get_state()``."""
+        if not isinstance(state, dict):
+            return
+        for k, v in state.items():
+            if not hasattr(self, k):
+                continue
+            if isinstance(v, dict) and v.get("__enum__") == "OrderSide":
+                try:
+                    setattr(self, k, OrderSide(v.get("value")))
+                except (ValueError, TypeError):
+                    pass
+            elif v is None or isinstance(v, (bool, int, float, str)):
+                setattr(self, k, v)
+
 
 class SignalStrategyAdapter(BacktestStrategy):
     """Wraps an existing AbstractStrategy so it works in the backtester.

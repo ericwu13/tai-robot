@@ -3359,14 +3359,19 @@ class BacktestApp:
         self._account_monitor = AccountMonitor()
         self._real_account_poll_id = None
         # Fill confirmation polling (auto mode) — uses OpenInterest position change
-        self._fill_poller = FillPoller(self._trading_guard)
+        self._fill_poller = FillPoller(
+            self._trading_guard,
+            cancel_order_fn=self._cancel_resting_order_by_seq,
+        )
         self._fill_poll_timer_id = None
         # One (order seq, action) while a FILL_TIMEOUT_DOWNGRADE from auto
         # is still the mode in force. The matching OnNewData D row lifts
         # it. Not saved: a restart comes back in the CLI --mode.
         self._fill_timeout_restore_marker: tuple[str, str] | None = None
         # Per-order real fill prices from OnNewData (issue #92)
-        self._fill_tracker = RealFillTracker()
+        self._fill_tracker = RealFillTracker(
+            on_order_rejected=self._on_real_order_rejected,
+        )
         self._real_fill_count: int = 0
         # Per-bot position log (data collection only; see position_log.py).
         # Created per deploy; every call goes through _position_log().
@@ -7619,7 +7624,12 @@ class BacktestApp:
                     def _span(bs):
                         return (bs[-1].dt - bs[0].dt) if len(bs) >= 2 else timedelta(0)
                     if csv_bars and _span(csv_bars) >= _span(mem_bars):
-                        return csv_bars, "bot 1m CSV history"
+                        # D14 fix: aggregate 1-min CSVs to single-TF strategy's
+                        # native interval (BacktestEngine only aggregates when
+                        # htf_intervals is non-empty).
+                        from src.evolution.forward_ledger import bars_for_strategy
+                        agg_bars = bars_for_strategy(baseline_cls, csv_bars)
+                        return agg_bars, "bot 1m CSV history (aggregated)"
                     return mem_bars, "in-memory session bars"
                 return list(self._last_bars or []), "last backtest dataset"
             display_name = self.strategy_var.get()
@@ -12271,7 +12281,10 @@ class BacktestApp:
                     # Auto mode: defer state transition until fill confirmed
                     self._trading_guard.on_fill_pending(action_type)
                     self._start_fill_polling(
-                        action_type, order_seq=str(message).strip())
+                        action_type,
+                        order_seq=str(message).strip(),
+                        is_limit_order=(type_label == "ROD"),
+                    )
                 else:
                     # Semi-auto: immediate state transition (user oversight)
                     if action_type == "entry":
@@ -12451,7 +12464,8 @@ class BacktestApp:
     def _start_fill_polling(self, action_type: str, *,
                             expected_sign: int | None = None,
                             resumed: bool = False,
-                            order_seq: str = "") -> None:
+                            order_seq: str = "",
+                            is_limit_order: bool = False) -> None:
         """Start polling OpenInterest for position change after order sent."""
         com_ok = _com_available and skO is not None and bool(self._futures_account)
         # Snapshot broker.entry_bar_index so _on_fill_confirmed can later
@@ -12466,7 +12480,8 @@ class BacktestApp:
             expected_sign=expected_sign,
             resumed=resumed,
             order_seq=order_seq,
-            shared_book=bool(shared_reason))
+            shared_book=bool(shared_reason),
+            is_limit_order=is_limit_order)
 
         if action.type == "no_com":
             _log(f"FILL POLL: {action.message}")
@@ -13057,6 +13072,46 @@ class BacktestApp:
             except Exception as exc:
                 _log(f"FILL TIMEOUT RESTORED: Discord notify failed: "
                      f"[{type(exc).__name__}] {exc}")
+
+    def _cancel_resting_order_by_seq(self, seq_no: str) -> None:
+        """Best-effort CancelOrderBySeqNo for a timed-out resting ROD limit order."""
+        seq = str(seq_no or "").strip()
+        if not seq or not _com_available or skO is None or not self._futures_account:
+            return
+        try:
+            user_id = self.login_user_var.get().strip()
+            msg, code = _broker.cancel_order_by_seq(
+                user_id, self._futures_account, seq, False)
+            _log(f"CANCEL ORDER: seq={seq} code={code} message={msg}")
+            self._log_order_decision(
+                "REAL_ORDER_CANCEL_SENT", f"seq={seq} code={code} msg={msg}")
+        except Exception as exc:
+            _log(f"CANCEL ORDER ERROR: seq={seq} [{type(exc).__name__}] {exc}")
+
+    def _on_real_order_rejected(self, rej) -> None:
+        """Handle OnNewData cancel ('C') or error ('Y') row for our order."""
+        reason = f"type={rej.row_type} err={rej.order_err}"
+        _log(f"REAL ORDER REJECTED/CANCELLED: {rej.action_type} seq={rej.seq_no} ({reason})")
+        self._log_order_decision(
+            "REAL_ORDER_REJECTED",
+            f"{rej.action_type} seq={rej.seq_no} {reason}")
+        res = self._fill_poller.on_order_rejected(rej.seq_no, reason)
+        if res is None:
+            return
+        if self._fill_poll_timer_id:
+            try:
+                self.root.after_cancel(self._fill_poll_timer_id)
+            except Exception:
+                pass
+            self._fill_poll_timer_id = None
+        self._live_log_msg(res.message, "exit")
+        if res.position_unknown:
+            self._trading_mode = res.new_trading_mode
+            if self._live_runner is not None:
+                self._live_runner.trading_mode = res.new_trading_mode
+                self._live_runner.broker.trade_source = _mode_to_source(res.new_trading_mode)
+            if hasattr(self, "trading_mode_var"):
+                self.trading_mode_var.set("\u26a0 半自動 Semi-Auto (降級 downgraded)")
 
     def _on_fill_timeout(self) -> None:
         """Called when fill confirmation times out — downgrade to semi-auto."""
