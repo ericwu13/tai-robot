@@ -72,6 +72,11 @@ DEFAULT_FOLD_DAYS = 14
 # Same width as the design/walk-forward holdout. A selection fold
 # narrower than that window overlaps the OOS bars.
 DEFAULT_HOLDOUT_DAYS = 14
+# Owner-adopted N1 holdout length for Phase 3/4 research & proposal gates (8 weeks).
+DEFAULT_RESEARCH_HOLDOUT_DAYS = 56
+# Owner-adopted N2 paired paper-shadow incubation (6 weeks target, 4 weeks min early reject).
+DEFAULT_SHADOW_WEEKS = 6
+DEFAULT_SHADOW_MIN_REJECT_WEEKS = 4
 
 _PAPER_GATE_VALUES = ("absolute", "relative")
 _REAL_MONEY_MODES = ("semi_auto", "auto", "live", "full_auto")
@@ -1257,3 +1262,85 @@ def emit_retire_recommendation(
             change_summary=text,
             initiated_by="ai",
         )
+
+
+def check_absolute_holdout_floor(
+    cand_holdout_pnl: float,
+    inc_holdout_pnl: float,
+) -> tuple[bool, str]:
+    """N6 owner-adopted absolute floor on the paper path.
+
+    Prevents a "less bad than a losing incumbent" candidate from passing:
+    requires ``cand_holdout_pnl > 0`` AND ``cand_holdout_pnl >= max(inc_holdout_pnl, 0)``.
+    """
+    c = float(cand_holdout_pnl)
+    i = float(inc_holdout_pnl)
+    if c <= 0.0:
+        return False, f"N6 absolute holdout floor failed: candidate holdout P&L {c:+,.0f} <= 0"
+    floor = max(i, 0.0)
+    if c < floor:
+        return False, (
+            f"N6 absolute holdout floor failed: candidate holdout P&L {c:+,.0f} "
+            f"< max(incumbent {i:+,.0f}, 0)"
+        )
+    return True, f"N6 holdout floor passed ({c:+,.0f} >= {floor:+,.0f})"
+
+
+def design_trades_with_backtest_fallback(
+    live_design_trades: list,
+    strategy_cls: type | None,
+    bars: list,
+    *,
+    min_design_trades: int = MIN_TRADES,
+    holdout_days: int = DEFAULT_HOLDOUT_DAYS,
+    point_value: int = 10,
+    cost_per_rt_twd: float | None = None,
+) -> tuple[list, str]:
+    """D12: fall back to cost-aware next_open backtest trades when live count is thin.
+
+    Low-frequency winners (e.g. BollingerBreakoutATRShortOnly ~1 trade/week)
+    otherwise never reach ``min_design_trades`` on live paper bars alone.
+    Excludes the trailing ``holdout_days`` window so holdout bars never leak
+    into the design sample.
+
+    Returns ``(trades, origin)`` where ``origin`` is ``"live"`` or ``"backtest_fallback"``.
+    """
+    if len(live_design_trades) >= int(min_design_trades):
+        return list(live_design_trades), "live"
+    if strategy_cls is None or not bars:
+        return list(live_design_trades), "live"
+    from ..backtest.strategy import BacktestStrategy
+    if not (isinstance(strategy_cls, type) and issubclass(strategy_cls, BacktestStrategy)):
+        return list(live_design_trades), "live"
+
+    from ..backtest.broker import default_cost_for_point_value
+    from ..backtest.engine import BacktestEngine
+    from .pipeline import bars_for_strategy
+
+    cost = (
+        float(cost_per_rt_twd)
+        if cost_per_rt_twd is not None
+        else default_cost_for_point_value(point_value)
+    )
+    strat_bars = bars_for_strategy(strategy_cls, bars)
+    if not strat_bars:
+        return list(live_design_trades), "live"
+
+    cutoff_dt = strat_bars[-1].dt - timedelta(days=max(1, int(holdout_days)))
+    cutoff_str = cutoff_dt.strftime("%Y-%m-%d %H:%M")
+
+    eng = BacktestEngine(
+        strategy_cls(),
+        point_value=point_value,
+        fill_mode="next_open",
+        cost_per_rt_twd=cost,
+        ambiguous_bar_policy="stop_first",
+    )
+    res = eng.run(strat_bars)
+    bt_design = [
+        t for t in res.trades
+        if (getattr(t, "exit_dt", "") or "") and str(t.exit_dt) < cutoff_str
+    ]
+    if len(bt_design) > len(live_design_trades):
+        return bt_design, "backtest_fallback"
+    return list(live_design_trades), "live"
