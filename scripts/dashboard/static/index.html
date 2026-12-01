@@ -312,6 +312,11 @@ details.pnl[open] > summary::before { content: "▾"; }
 .pnl-legend .sw.sim { border-top-style: dashed; border-color: var(--muted); }
 .pnl-legend .sw.real { border-image: linear-gradient(90deg, var(--up) 50%, var(--down) 50%) 1; }
 .pnl-legend .hover { color: var(--text); }
+.pnl-legend .sw.mkt { width: 9px; height: 11px; border: 0; opacity: 0.45;
+  background: linear-gradient(90deg, var(--up) 50%, var(--down) 50%); }
+.pnl-opt { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; font-weight: 400;
+  color: var(--muted); cursor: pointer; }
+.pnl-opts { padding: 0 2px 6px; }
 .filter-chip { display: inline-flex; gap: 6px; align-items: center; padding: 1px 8px; border-radius: 6px;
   background: var(--ok-bg); color: var(--ok); font-size: 12px; font-weight: 700; cursor: pointer; }
 [hidden] { display: none !important; }
@@ -358,6 +363,7 @@ details.pnl[open] > summary::before { content: "▾"; }
     <details class="panel pnl" id="f-pnl-box" style="margin-bottom:16px">
       <summary class="section-title"><span>全隊損益走勢（每交易日累計）</span>
         <span class="pnl-legend" id="f-pnl-legend"></span></summary>
+      <div class="pnl-opts"><label class="pnl-opt" title="左軸：台指期每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）"><input type="checkbox" id="f-pnl-mkt" checked> 疊加台指期走勢</label></div>
       <div class="chart pnl-chart" id="f-pnl"></div>
       <div class="empty" id="f-pnl-empty" hidden>尚無已平倉交易</div>
     </details>
@@ -505,6 +511,7 @@ details.pnl[open] > summary::before { content: "▾"; }
     <div class="panel" style="margin-top:16px">
       <div class="section-title"><span>損益走勢（每交易日累計）</span>
         <span class="pnl-legend" id="d-pnl-legend"></span>
+        <label class="pnl-opt" title="左軸：此機器人商品每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）"><input type="checkbox" id="d-pnl-mkt" checked> 疊加台指期走勢</label>
         <span class="legend">點選任一點只看該交易日的交易</span></div>
       <div class="chart pnl-chart" id="d-pnl"></div>
       <div class="empty" id="d-pnl-empty" hidden>尚無已平倉交易</div>
@@ -950,6 +957,26 @@ function bdayKey(t) {
   }
   return null;
 }
+// 損益走勢 + 台指期: the market has a candle on every trading day, the P&L
+// only on days that closed a trade. From the first P&L session on, every
+// market day gets a P&L point too (cumulative carried, that day's own
+// figures zero), so a quiet day draws flat rather than a diagonal across it.
+function fillPnlDays(points, days) {
+  if (!points.length || !days.length) return points;
+  const zero = { sim_pnl: 0, real_pnl: 0, real_est_pnl: 0, trades: 0,
+    real: 0, estimated: 0, unreliable: 0, missing: 0 };
+  const byKey = new Map(points.map((p) => [p.session, p]));
+  const current = new Set(days.filter((d) => d.is_current).map((d) => d.session));
+  const first = points[0].session;
+  const keys = [...new Set([...points.map((p) => p.session),
+    ...days.map((d) => d.session).filter((k) => k > first)])].sort();
+  let last = points[0];
+  return keys.map((k) => {
+    const p = byKey.get(k);
+    if (p) { last = p; return p; }
+    return { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
+  });
+}
 function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, (v > 0 ? "+" : "") + fmtInt(v || 0)); }
 
 function tile(k, v) { return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)); }
@@ -960,6 +987,7 @@ const App = {
   equityChart: null, equity: null, band: null, iv: 60, fitNext: true,
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
+  pnlMkt: null, fleetPnlMkt: null, showMkt: true,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -1099,7 +1127,8 @@ const App = {
         `${sel} 交易日（${rows.length} 筆）✕`);
       return [el("tr", { class: "grp" }, el("td", { colspan: "9" }, "篩選：", clear)),
         ...(rows.length ? this.tradeRowsPlain(rows)
-          : [el("tr", null, el("td", { colspan: "9", class: "empty" }, "此交易日的交易不在最近的清單內"))])];
+          : [el("tr", null, el("td", { colspan: "9", class: "empty" },
+            (this.pnl || []).some((p) => p.session === sel) ? "此交易日的交易不在最近的清單內" : "此交易日沒有平倉交易"))])];
     }
     return this.tradeRows(d);
   },
@@ -1972,7 +2001,7 @@ const App = {
       this.fitNext = true; this.ivInit = true;
       this.bars = []; this.markers = []; this.oldestDay = null; this.newestDay = null;
       this.hasMore = false; this.barsLoaded = false; this.equityFitted = false;
-      this.detail = null; this.pnl = null; this.tradeSession = null;
+      this.detail = null; this.pnl = null; this.pnlMkt = null; this.tradeSession = null;
       this.refreshDetail().then(() => this.loadBars("initial"));
       this.refreshPnl();
     }
@@ -2164,6 +2193,7 @@ const App = {
         fontFamily: getComputedStyle(document.body).fontFamily },
       grid: { vertLines: { visible: false }, horzLines: { color: this.css("--line") } },
       rightPriceScale: { borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 } },
+      leftPriceScale: { visible: false, borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 } },
       // minBarSpacing lets fitContent show every session on a phone; drag
       // (not the wheel, which must keep scrolling the page) pans.
       timeScale: { borderColor: this.css("--line"), minBarSpacing: 0.5 },
@@ -2172,15 +2202,29 @@ const App = {
       handleScale: false, autoSize: true,
     });
     const up = this.css("--up"), down = this.css("--down");
+    // 台指期 overlay on the left axis, added first so the P&L lines draw on
+    // top of it. Muted candles: the lines are the P&L, the candles the market.
+    const mkt = chart.addCandlestickSeries({ priceScaleId: "left", borderVisible: false,
+      upColor: this.rgba(up, 0.28), downColor: this.rgba(down, 0.28),
+      wickUpColor: this.rgba(up, 0.4), wickDownColor: this.rgba(down, 0.4),
+      priceLineVisible: false, lastValueVisible: false });
     const base = { baseValue: { type: "price", price: 0 },
       topFillColor1: "transparent", topFillColor2: "transparent",
       bottomFillColor1: "transparent", bottomFillColor2: "transparent",
-      priceLineVisible: false, lastValueVisible: false };
+      priceLineVisible: false, lastValueVisible: false,
+      // Any series marker (the current-day / filter dots, even inBar) makes the library add
+      // room above AND below the series, sized from the bar spacing: a few
+      // sessions on a wide chart squeezed the P&L into the middle third of
+      // the plot. Keep the data's own range; a fixed few pixels fit the dot.
+      autoscaleInfoProvider: (orig) => {
+        const a = orig();
+        return a && { priceRange: a.priceRange, margins: { above: 8, below: 8 } };
+      } };
     const sim = chart.addBaselineSeries({ ...base, lineWidth: 1, lineStyle: 2,
       topLineColor: this.rgba(up, 0.45), bottomLineColor: this.rgba(down, 0.45) });
     const real = chart.addBaselineSeries({ ...base, lineWidth: 2,
       topLineColor: up, bottomLineColor: down, lastValueVisible: true });
-    const box = { chart, sim, real, points: [] };
+    const box = { chart, sim, real, mkt, points: [], market: null, showMkt: true };
     // The container's final width arrives after first paint (a just-opened
     // <details>, a phone layout). Re-fit to it so every session stays in view.
     // Next frame: the chart's own autoSize observer applies the new width
@@ -2198,9 +2242,23 @@ const App = {
 
   // Fill one chart; ``legendId`` gets the totals, hover replaces them.
   fillPnl(box, points, legendId, emptyId, chartId, selected) {
+    // 台指期 overlay (box.market from /api/pnl-market, same session labels).
+    const mk = box.mkt && box.showMkt && box.market && (box.market.days || []).length ? box.market : null;
+    if (mk) points = fillPnlDays(points, mk.days);
     $(emptyId).hidden = points.length > 0;
     $(chartId).hidden = points.length === 0;
-    box.points = points; box.legendId = legendId;
+    box.points = points; box.legendId = legendId; box.mk = points.length ? mk : null;
+    if (box.mkt) {
+      // Candle colour follows the 漲跌 the legend shows (close vs the previous
+      // trading day's close); a day with no previous close uses its own open.
+      const up = this.rgba(this.css("--up"), 0.28), down = this.rgba(this.css("--down"), 0.28);
+      box.mkt.setData(box.mk ? box.mk.days.map((d) => {
+        const rise = d.change != null ? d.change >= 0 : d.close >= d.open;
+        return { time: d.session, open: d.open, high: d.high, low: d.low, close: d.close,
+          color: rise ? up : down, wickColor: rise ? up : down };
+      }) : []);
+      box.chart.applyOptions({ leftPriceScale: { visible: !!box.mk } });
+    }
     if (!points.length) { $(legendId).replaceChildren(); return; }
     // Solid line: both fill prices trusted (real > 0). The legend is wider —
     // any real order, including estimated / unreliable / missing.
@@ -2211,8 +2269,8 @@ const App = {
     box.real.setData(hasRealLine ? points.map((p) => ({ time: p.session, value: p.real_cumulative })) : []);
     const marks = [];
     const cur = points.find((p) => p.is_current);
-    // inBar: a marker above/below the line reserves margin, and on a short
-    // chart that margin can exceed the plot height and flip the scale.
+    // inBar keeps the dot on the line; the margin the library would reserve
+    // for it is capped by the series' autoscaleInfoProvider (makePnlChart).
     if (cur) marks.push({ time: cur.session, position: "inBar", shape: "circle", size: 0.6,
       color: this.css("--ok"), text: "本交易日" });
     if (selected && points.some((p) => p.session === selected)) marks.push({ time: selected,
@@ -2249,6 +2307,14 @@ const App = {
     } else {
       kids.push(el("span", null, "無可確認成交價的實單"));
     }
+    if (box.mk) {
+      const m = box.mk.days.find((d) => d.session === p.session);
+      const pct = m && m.change_pct != null ? `（${m.change_pct > 0 ? "+" : ""}${m.change_pct.toFixed(2)}%）` : "";
+      kids.push(el("span", { title: "左軸 K 棒：每交易日一根，夜盤 15:00 開盤到隔日日盤 13:45 收盤，與損益同一個交易日。漲跌＝收盤對前一交易日收盤；前一交易日沒有報價時不顯示" },
+        el("span", { class: "sw mkt" }), `${box.mk.symbol} `,
+        m ? el("span", null, `收 ${fmtInt(m.close)} `, m.change == null ? "漲跌 —" : signed(m.change), pct,
+          m.is_current ? "（盤中）" : "") : "無報價"));
+    }
     $(box.legendId).replaceChildren(...kids);
   },
 
@@ -2258,7 +2324,9 @@ const App = {
     try {
       const pts = await this.getJson("/pnl-history/" + encodeURIComponent(id));
       if (id !== this.current) return;
-      this.pnl = pts;
+      const mkt = await this.loadPnlMarket(pts, id.split("_")[0]);
+      if (id !== this.current) return;
+      this.pnl = pts; this.pnlMkt = mkt;
       this.drawPnl();
     } catch (e) { /* the banner is driven by /api/bot */ }
   },
@@ -2267,13 +2335,24 @@ const App = {
     if (!this.pnl || !window.LightweightCharts) return;
     if (!this.pnlChart) this.pnlChart = this.makePnlChart($("d-pnl"), (key) =>
       this.setTradeSession(this.tradeSession === key ? null : key));
-    if (this.pnlChart) this.fillPnl(this.pnlChart, this.pnl, "d-pnl-legend", "d-pnl-empty", "d-pnl", this.tradeSession);
+    if (!this.pnlChart) return;
+    Object.assign(this.pnlChart, { market: this.pnlMkt, showMkt: this.showMkt });
+    this.fillPnl(this.pnlChart, this.pnl, "d-pnl-legend", "d-pnl-empty", "d-pnl", this.tradeSession);
+  },
+
+  // 台指期 for one P&L series, from its first session on (null = no overlay).
+  async loadPnlMarket(points, symbol) {
+    if (!this.showMkt || !points || !points.length) return null;
+    const q = "?since=" + encodeURIComponent(points[0].session) + (symbol ? "&symbol=" + encodeURIComponent(symbol) : "");
+    try { return await this.getJson("/api/pnl-market" + q); } catch (e) { return null; }
   },
 
   async refreshFleetPnl() {
     if (!$("f-pnl-box").open || this.current) return;
     try {
-      this.fleetPnl = await this.getJson("/pnl-history/fleet" + ($("show-retired").checked ? "?retired=1" : ""));
+      const pts = await this.getJson("/pnl-history/fleet" + ($("show-retired").checked ? "?retired=1" : ""));
+      this.fleetPnlMkt = await this.loadPnlMarket(pts, "");
+      this.fleetPnl = pts;
       this.drawFleetPnl();
     } catch (e) { /* the banner is driven by /api/fleet */ }
   },
@@ -2281,7 +2360,9 @@ const App = {
   drawFleetPnl() {
     if (!this.fleetPnl || !window.LightweightCharts || !$("f-pnl-box").open) return;
     if (!this.fleetPnlChart) this.fleetPnlChart = this.makePnlChart($("f-pnl"), null);
-    if (this.fleetPnlChart) this.fillPnl(this.fleetPnlChart, this.fleetPnl, "f-pnl-legend", "f-pnl-empty", "f-pnl", null);
+    if (!this.fleetPnlChart) return;
+    Object.assign(this.fleetPnlChart, { market: this.fleetPnlMkt, showMkt: this.showMkt });
+    this.fillPnl(this.fleetPnlChart, this.fleetPnl, "f-pnl-legend", "f-pnl-empty", "f-pnl", null);
   },
 
   ensureCharts() {
@@ -2420,6 +2501,16 @@ const App = {
       this.renderFleet();
       this.refreshFleetPnl();
     });
+    try { this.showMkt = localStorage.getItem("pnlMarket") !== "0"; } catch (e) {}
+    for (const id of ["f-pnl-mkt", "d-pnl-mkt"]) {
+      $(id).checked = this.showMkt;
+      $(id).addEventListener("change", (e) => {
+        this.showMkt = e.target.checked;
+        try { localStorage.setItem("pnlMarket", this.showMkt ? "1" : "0"); } catch (err) {}
+        for (const o of ["f-pnl-mkt", "d-pnl-mkt"]) $(o).checked = this.showMkt;
+        this.refreshPnl(); this.refreshFleetPnl();
+      });
+    }
     try { $("f-pnl-box").open = localStorage.getItem("fleetPnlOpen") === "1"; } catch (e) {}
     $("f-pnl-box").addEventListener("toggle", () => {
       try { localStorage.setItem("fleetPnlOpen", $("f-pnl-box").open ? "1" : "0"); } catch (e) {}
