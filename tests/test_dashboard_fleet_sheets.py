@@ -24,18 +24,22 @@ from tests.test_dashboard_i18n import i18n_tables, page_html
 # Friday day session. The trading day opened Thursday 2026-11-05 15:00.
 DAY_NOW = datetime(2026, 11, 6, 10, 0, tzinfo=TZ_TPE)
 
-# Same state set as the 運作中 tile. HUNG and NO_HEARTBEAT stay out
-# (flagged for TY). Retired is ``active is False``, even if a row claims
-# RUNNING. Stopped is any other state, including a bot that is still active.
-REAL_BOT_STATES = ("RUNNING", "LAGGING")
+# TY's rule: every non-paper bot except stopped (state STOPPED) or retired
+# (falsy active, the same check visibleBots uses). HUNG, NO_HEARTBEAT,
+# CRASHED, UNKNOWN and a missing state still count.
 SHEET_IDS = ["day", "real_bots", "real_pnl"]
+
+
+def bot_retired(b) -> bool:
+    """Python mirror of ``botRetired``: any falsy ``active``, including missing."""
+    return not b or not b.get("active")
 
 
 def counts_as_real_bot(b) -> bool:
     """Python mirror of ``countsAsRealBot``."""
-    if not b or b.get("active") is False:
+    if bot_retired(b):
         return False
-    if b.get("state") not in REAL_BOT_STATES:
+    if b.get("state") == "STOPPED":
         return False
     mode = b.get("trading_mode") or ""
     return bool(mode) and mode != "paper"
@@ -148,9 +152,8 @@ def _retire(bot_dir) -> None:
 
 
 def _fleet_dirs(base):
-    """One of each state. Only the running auto bot and the lagging
-    semi-auto bot are real-order bots. The stopped and retired auto bots
-    are the ones the old tile counted."""
+    """One of each state. Stopped and retired auto bots are not real-order
+    bots. Hung, no-heartbeat and crashed auto bots are."""
     specs = [
         ("TMF00_run", "auto", dict(lock_pid=ALIVE_PID, hb_age_s=3.0)),
         ("TMF00_lag", "semi_auto", dict(lock_pid=ALIVE_PID, hb_age_s=60.0)),
@@ -181,8 +184,7 @@ def _fleet_tiles(html: str) -> str:
 
 
 def _js_counts(html: str, bots) -> list[str]:
-    states = _const(html, "REAL_BOT_STATES")
-    src = "const REAL_BOT_STATES = " + json.dumps(states) + ";\n" + _fn(html, "countsAsRealBot") + """
+    src = _fn(html, "botRetired") + "\n" + _fn(html, "countsAsRealBot") + """
 function run(input) {
   return input.bots.filter(countsAsRealBot).map((b) => b.id).sort();
 }
@@ -210,10 +212,13 @@ def test_real_bot_count_ignores_stopped_and_retired(tmp_path):
     # Full fleet, the list visibleBots() returns when 顯示已停用 is checked.
     # Stopped and retired non-paper bots are in that list and must not count.
     expect = sorted(b["id"] for b in bots if counts_as_real_bot(b))
-    assert expect == ["TMF00_lag", "TMF00_run"]
+    assert expect == ["TMF00_crash", "TMF00_hung", "TMF00_lag", "TMF00_nohb", "TMF00_run"]
     html = page_html()
-    assert _const(html, "REAL_BOT_STATES") == ["RUNNING", "LAGGING"]
+    assert "REAL_BOT_STATES" not in html
+    assert '["RUNNING", "LAGGING"].includes(b.state)' in _fleet_tiles(html)
     assert _js_counts(html, bots) == expect
+    missing = {"id": "TMF00_nostate", "active": True, "trading_mode": "auto"}
+    assert _js_counts(html, [missing]) == ["TMF00_nostate"]
 
     ghost = {"id": "TMF00_ghost", "state": "RUNNING", "active": False,
              "trading_mode": "auto"}
@@ -225,6 +230,139 @@ def test_real_bot_count_ignores_stopped_and_retired(tmp_path):
     assert "this.fleet.bots" in block
     assert "visibleBots().filter(countsAsRealBot)" not in html
     assert 'filter((b) => b.trading_mode && b.trading_mode !== "paper")' not in html
+
+
+def _js_pair(html: str, bots, show_retired: bool = False):
+    """Run the page's shared retired predicate and ``countsAsRealBot``."""
+    assert "function botRetired(" in html, "shared retired predicate missing"
+    src = _fn(html, "botRetired") + "\n" + _fn(html, "countsAsRealBot") + """
+function run(input) {
+  const showRetired = input.showRetired;
+  const visible = input.bots.filter((b) => showRetired || !botRetired(b))
+    .map((b) => b.id).sort();
+  const counted = input.bots.filter(countsAsRealBot).map((b) => b.id).sort();
+  const one = input.one;
+  return {
+    visible: visible,
+    counted: counted,
+    retired: one ? botRetired(one) : null,
+    oneCounted: one ? countsAsRealBot(one) : null,
+  };
+}
+"""
+    return _node(src, {"bots": bots, "showRetired": show_retired, "one": None})
+
+
+def _one(html: str, bot: dict):
+    assert "function botRetired(" in html, "shared retired predicate missing"
+    src = _fn(html, "botRetired") + "\n" + _fn(html, "countsAsRealBot") + """
+function run(input) {
+  const b = input.bot;
+  const showRetired = input.showRetired;
+  return {
+    retired: botRetired(b),
+    counted: countsAsRealBot(b),
+    shownOff: !botRetired(b),
+    shownOn: true,
+  };
+}
+"""
+    return _node(src, {"bot": bot, "showRetired": True})
+
+
+def _state_src(html: str) -> str:
+    m = re.search(r"const STATE = \{[\s\S]*?\n\};", html)
+    assert m, "STATE table missing"
+    return m.group(0)
+
+
+def _js_watch(html: str, bots) -> list[str]:
+    src = (_state_src(html) + "\n" + _fn(html, "botRetired") + "\n"
+           + _fn(html, "countsAsRealBot") + "\n" + _fn(html, "realBotUnsettled") + """
+function run(input) {
+  return input.bots.filter(realBotUnsettled).map((b) => b.id).sort();
+}
+""")
+    return _node(src, {"bots": bots})
+
+
+def test_hung_real_bot_is_counted(tmp_path):
+    live = tmp_path / "live"
+    _fleet_dirs(live)
+    bots = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)["bots"]
+    hung = next(b for b in bots if b["id"] == "TMF00_hung")
+    assert hung["state"] == "HUNG" and hung["trading_mode"] == "auto"
+    assert hung["active"] is True
+    html = page_html()
+    assert "TMF00_hung" in _js_pair(html, bots)["counted"]
+    # s-bad / s-warn except LAGGING: hung, no heartbeat, crashed, unknown.
+    assert _js_watch(html, bots) == ["TMF00_crash", "TMF00_hung", "TMF00_nohb"]
+    unknown = {"id": "TMF00_unknown", "state": "UNKNOWN", "active": True,
+               "trading_mode": "auto"}
+    lag = {"id": "TMF00_lag2", "state": "LAGGING", "active": True,
+           "trading_mode": "auto"}
+    assert _js_watch(html, [unknown, lag, hung]) == ["TMF00_hung", "TMF00_unknown"]
+
+
+def test_no_heartbeat_real_bot_is_counted(tmp_path):
+    live = tmp_path / "live"
+    _fleet_dirs(live)
+    bots = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)["bots"]
+    row = next(b for b in bots if b["id"] == "TMF00_nohb")
+    assert row["state"] == "NO_HEARTBEAT" and row["trading_mode"] == "auto"
+    html = page_html()
+    assert "TMF00_nohb" in _js_pair(html, bots)["counted"]
+
+
+def test_retired_real_bot_is_not_counted_with_show_retired_on_or_off(tmp_path):
+    """Retired is the same falsy ``active`` visibleBots already uses.
+
+    The checkbox shows those rows. It does not put them in the count.
+    """
+    live = tmp_path / "live"
+    _fleet_dirs(live)
+    bots = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)["bots"]
+    old = next(b for b in bots if b["id"] == "TMF00_old")
+    assert old["trading_mode"] == "auto" and old["active"] is False
+    html = page_html()
+    vis = html[html.index("\n  visibleBots()"):html.index("\n  renderFleet()")]
+    assert "botRetired" in vis
+    hidden = _js_pair(html, bots, False)
+    shown = _js_pair(html, bots, True)
+    assert "TMF00_old" not in hidden["visible"]
+    assert "TMF00_old" in shown["visible"]
+    assert "TMF00_old" not in hidden["counted"]
+    assert "TMF00_old" not in shown["counted"]
+
+
+def test_stopped_real_bot_is_not_counted(tmp_path):
+    live = tmp_path / "live"
+    _fleet_dirs(live)
+    bots = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)["bots"]
+    stopped = next(b for b in bots if b["id"] == "TMF00_stop")
+    assert stopped["state"] == "STOPPED" and stopped["active"] is True
+    assert stopped["trading_mode"] == "auto"
+    html = page_html()
+    body = _fn(html, "countsAsRealBot")
+    assert 'b.state === "STOPPED"' in body
+    assert "REAL_BOT_STATES" not in body
+    got = _js_pair(html, bots)
+    assert "TMF00_stop" not in got["counted"]
+    # The same fleet's hung real bot is in the count. Stopped is the exclusion.
+    assert "TMF00_hung" in got["counted"]
+
+
+def test_undefined_active_is_retired_for_both_predicates():
+    """visibleBots treats any falsy active as retired. The count must too."""
+    html = page_html()
+    bare = {"id": "TMF00_bare", "state": "RUNNING", "trading_mode": "auto"}
+    assert "active" not in bare
+    got = _one(html, bare)
+    assert got["retired"] is True
+    assert got["counted"] is False
+    assert got["shownOff"] is False
+    vis = html[html.index("\n  visibleBots()"):html.index("\n  renderFleet()")]
+    assert "!botRetired(b)" in vis
 
 
 def test_only_three_tiles_have_tap_handlers():
@@ -417,6 +555,9 @@ def test_trading_day_label_count_is_unchanged():
     zh, en = i18n_tables(html)
     assert zh["col.day"] == "本交易日"
     assert en["col.day"] == "Trading day (sim)"
+    # Exact zh. Dropping or editing either string used to stay green.
+    assert zh["trades.no_real"] == "　本交易日無可信實單"
+    assert zh["real.day_title"] == "{p0} 筆實單於本交易日平倉（雙邊皆有可信成交價）"
     assert "今日" not in html
     assert "Today" not in html
     # Bucket labels are passed as variables, so the t("...") scan does not
