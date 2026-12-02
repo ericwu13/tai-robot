@@ -325,9 +325,25 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     assert zh["col.day"] == "本交易日"
     assert en["col.day"] == "Trading day (sim)"
     assert zh["col.day_title"] == "自最近一次夜盤開盤（15:00）起"
-    assert 'data-i18n="col.day"' in page
     assert 'data-i18n-title="col.day_title"' in page
-    assert 'tile(t("col.day")' in page
+    # Master counted every "本交易日" (14). The bare label is one key; the
+    # other hits are longer phrases or comments. Dropping any of them fails.
+    bare = page.count('data-i18n="col.day"') + page.count('t("col.day")')
+    real_col = (page.count('data-i18n="col.day_real"')
+                + page.count('t("col.day_real")'))
+    assert bare == 5          # header, fleet tile, fleet cell, detail tile, marker
+    assert real_col == 3      # header, detail tile, fleet cell
+    assert page.count('t("real.day_title"') == 1
+    assert page.count('t("trades.today_n"') == 1
+    assert page.count('t("trades.no_real"') == 1
+    comments = page.count("本交易日 / 先前") + page.count("one 本交易日 header")
+    assert comments == 3
+    # Master's page.count("本交易日") == 14 included a copy of the phrase at
+    # each call site. #403 keeps each phrase once in the zh table, so the
+    # file now holds the substring 8 times (5 table values + these 3
+    # comments). This reads that count; the per-site checks above are the
+    # 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
+    assert page.count("本交易日") == 8
     assert zh["col.day_real"] == "本交易日實單"
     assert 'data-i18n="col.day_real"' in page
     assert "本交易日已實現" not in page

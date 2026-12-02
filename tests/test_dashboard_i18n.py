@@ -344,6 +344,53 @@ def test_every_t_and_data_i18n_key_exists():
     assert not missing, missing
 
 
+def test_load_time_apply_lang_unhides_the_body_if_it_throws():
+    """A throw in the first applyLang must not blank the page or skip init.
+
+    finally unhides the body. catch logs and swallows the error so the
+    script continues into App.init() (toggles and polling).
+    """
+    html = page_html()
+    tail = html[html.rindex("window.App = App"):]
+    assert re.search(
+        r"try \{\s*applyLang\(\);\s*\} catch \(e\) \{\s*console\.error\(e\);\s*\}"
+        r" finally \{\s*document\.body\.hidden = false;\s*\}\s*App\.init\(\);",
+        tail,
+    ), tail
+
+
+def test_lang_click_switches_when_storage_set_throws():
+    """A full localStorage still lets 中文 apply for this page view."""
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = page_html()
+    src = html[html.index("const DEFAULT_LANG"):html.index("function t(")]
+    choose = re.search(r"function chooseLang\(lang\) \{[\s\S]*?\n\}", html)
+    assert choose, "chooseLang missing"
+    prog = (
+        src + "\n" + choose.group(0) + "\n"
+        "function applyLang() { globalThis.seen = readLang(); }\n"
+        "const store = { dashboardLang: 'en' };\n"
+        "globalThis.localStorage = {\n"
+        "  getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },\n"
+        "  setItem() { throw new Error('quota'); },\n"
+        "};\n"
+        "chooseLang('zh');\n"
+        "if (seen !== 'zh') throw new Error(String(seen));\n"
+        "console.log(JSON.stringify({ seen }));\n"
+    )
+    run = subprocess.run(
+        [node, "-e", prog], capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["seen"] == "zh"
+
+
 def test_readlang_under_node():
     """Execute the shipped readLang: no storage → en, stored zh → zh."""
     import json
