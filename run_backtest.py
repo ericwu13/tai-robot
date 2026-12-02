@@ -1543,8 +1543,15 @@ class SKQuoteLibEvents:
                 chunk_n = _app._fetcher.chunk_bar_count
                 total_n = _app._fetcher.total_bar_count
                 _log(f"K線完成 KLine complete: chunk={chunk_n} bars, total={total_n}, code={nCode}")
+                # Capture the app and the token of the request that was
+                # in flight. Expiry bumps _evo_fetch_token and leaves
+                # this value, so the late completion is stale. A manual
+                # fetch stores None and stays on the old path.
+                app = _app
+                token = getattr(app, "_evo_fetch_req_token", None)
                 _broker.schedule_on_main(
-                    _app.root, 100, _app._on_chunk_complete)
+                    app.root, 100,
+                    lambda tok=token, app=app: app._on_chunk_complete(tok))
         except Exception as exc:
             _log_event_failure("OnKLineComplete", exc)
 
@@ -1760,6 +1767,22 @@ def _session_end_close_due_minutes(runner, normal_minutes: int,
     if mins > limit:
         return None
     return mins
+
+
+# One deadline for an evolution Capital-API KLine fetch (issue #94).
+# Not an evolution threshold: no gate, fitness cutoff, or settings key
+# reads it, and a manual GUI fetch never arms it.
+#
+# Sizing: _on_chunk_complete waits 500 ms between chunks. The deep
+# window is 194 days (90 train + 90 test + 14) and splits into at most
+# 33 chunks (1-minute bars, chunk_days=5 via compute_chunk_ranges).
+# Spacing is 33 * 0.5 s. request_kline blocks the Tk thread, and an
+# overdue after() fires as soon as it returns, so the slack has to
+# cover the requests themselves. The warmup fetch allows 30 s for one
+# request; the slack is that allowance for every chunk plus one extra
+# 30 s (the 100 ms OnKLineComplete delay sits in the extra).
+# 33 * 0.5 + 34 * 30 = 1036.5 s.
+EVO_FETCH_TIMEOUT_S = 33 * 0.5 + 34 * 30
 
 
 class BacktestApp:
@@ -3294,6 +3317,11 @@ class BacktestApp:
         # at its terminus INSTEAD of running a backtest — lets the
         # evolution pipeline borrow the fetch machinery for validation data.
         self._evo_fetch_cb = None  # Callable[[bool], None] | None
+        self._evo_fetch_timer_id = None
+        # Generation of the in-flight evolution fetch. Expiry bumps it;
+        # a completion still carrying the old value is ignored.
+        self._evo_fetch_token = 0
+        self._evo_fetch_req_token = None
         # (ISO year, week) of the last weekly auto-evolution run — the 30s
         # poll fires the post-close pipeline exactly once per week.
         self._weekly_evo_done: str | None = None  # TPE ISO week key
@@ -5350,11 +5378,61 @@ class BacktestApp:
         self._evo_fetch_cb = None
         return cb
 
-    def _fetch_next_chunk(self):
+    def _arm_evo_fetch_deadline(self):
+        """Arm the one evolution-fetch deadline. No callback means manual.
+
+        Later chunks of the same fetch see the timer already set and
+        do not arm another. Success, error, and expiry cancel it.
+        """
+        if self._evo_fetch_cb is None or self._evo_fetch_timer_id:
+            return
+        self._evo_fetch_timer_id = self.root.after(
+            int(EVO_FETCH_TIMEOUT_S * 1000), self._on_evo_fetch_timeout)
+
+    def _cancel_evo_fetch_deadline(self):
+        """Drop the evolution-fetch deadline. A manual fetch has none."""
+        token = self._evo_fetch_timer_id
+        self._evo_fetch_timer_id = None
+        if not token:
+            return
+        try:
+            self.root.after_cancel(token)
+        except Exception:
+            pass
+
+    def _on_evo_fetch_timeout(self):
+        """The one deadline expired: fail clean and ignore a late complete.
+
+        Log the chunk in flight, reset the fetcher, retire the token,
+        then cb(False) through the existing consume path. No backtest.
+        """
+        self._evo_fetch_timer_id = None
+        pending = self._fetcher.next_chunk()
+        if pending is None:
+            n, total = 0, 0
+        else:
+            n, total = pending.chunk_index + 1, pending.total_chunks
+        _log(
+            "演化查詢逾時 EVO fetch timeout: "
+            f"chunk {n}/{total} after {EVO_FETCH_TIMEOUT_S:g}s")
+        self.set_status(
+            f"演化查詢逾時 EVO fetch timeout: chunk {n}/{total}", "error")
+        self._fetcher.reset()
+        self._evo_fetch_token += 1
+        cb = self._consume_evo_fetch_cb()
+        if cb:
+            cb(False)
+
+    def _fetch_next_chunk(self, token=None):
         """Fetch the next chunk of KLine data via COM API."""
+        if token is not None and token != self._evo_fetch_token:
+            return
         chunk = self._fetcher.next_chunk()
         if chunk is None:
             _log(f"全部完成 All chunks fetched: {self._fetcher.total_bar_count} total KLine strings")
+            self._cancel_evo_fetch_deadline()
+            if token is not None:
+                self._evo_fetch_token += 1
             cb = self._consume_evo_fetch_cb()
             if cb:
                 cb(True)
@@ -5370,6 +5448,12 @@ class BacktestApp:
         _log(f"請求K線 [{n}/{total}] {sym}{sym_note} type={chunk.kline_type} "
              f"{chunk.start_date}~{chunk.end_date} min={chunk.minute_num}")
 
+        if self._evo_fetch_cb is not None:
+            self._evo_fetch_req_token = self._evo_fetch_token
+            self._arm_evo_fetch_deadline()
+        else:
+            self._evo_fetch_req_token = None
+
         try:
             code = _broker.request_kline(
                 chunk.kline_symbol, chunk.kline_type, chunk.session,
@@ -5382,14 +5466,22 @@ class BacktestApp:
                 if code >= 3000:
                     self.set_status(f"錯誤 Error: {msg}", "error")
                     self._enable_buttons()
+                    self._cancel_evo_fetch_deadline()
+                    if self._evo_fetch_cb is not None:
+                        self._evo_fetch_token += 1
                     cb = self._consume_evo_fetch_cb()
                     if cb:
                         cb(False)
                     return
+                # 0 < code < 3000 still has no completion. The evolution
+                # deadline, when one is armed, is what ends that wait.
 
         except Exception as e:
             _log(f"查詢錯誤 Fetch error: [{type(e).__name__}] {e}\n{traceback.format_exc()}")
             self._enable_buttons()
+            self._cancel_evo_fetch_deadline()
+            if self._evo_fetch_cb is not None:
+                self._evo_fetch_token += 1
             cb = self._consume_evo_fetch_cb()
             if cb:
                 cb(False)
@@ -5595,12 +5687,24 @@ class BacktestApp:
 
     # ── Backtest execution ──
 
-    def _on_chunk_complete(self):
+    def _on_chunk_complete(self, token=None):
         """Called after each KLine chunk completes. Fetches next chunk or runs backtest."""
+        # A completion from an abandoned evolution fetch carries the token
+        # captured when that request was issued. Expiry bumps the token,
+        # so this one is stale: no callback and no backtest.
+        if token is not None and token != self._evo_fetch_token:
+            return
         self._fetcher.advance_chunk()
         if not self._fetcher.chunks_done:
-            self.root.after(500, self._fetch_next_chunk)
+            if token is None:
+                self.root.after(500, self._fetch_next_chunk)
+            else:
+                self.root.after(
+                    500, lambda tok=token: self._fetch_next_chunk(tok))
         else:
+            self._cancel_evo_fetch_deadline()
+            if token is not None:
+                self._evo_fetch_token += 1
             cb = self._consume_evo_fetch_cb()
             if cb:
                 cb(True)
