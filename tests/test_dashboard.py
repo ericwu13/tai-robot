@@ -318,14 +318,18 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     status, ctype, body = _get(live_server + "/")
     assert status == 200 and ctype.startswith("text/html")
     page = body.decode("utf-8")
-    # 4 simulated + the real-order tile, + 7 from the 本交易日實單 fleet column
-    # and the trade-list day grouping (header, tooltip, cell title, group
-    # header, empty-day note, and two source comments), + 2 from the 損益走勢
-    # chart (the current-session marker and the trade-table source comment).
-    assert page.count("本交易日") == 14
-    assert 'title="自最近一次夜盤開盤（15:00）起">本交易日</th>' in page
-    assert 'tile("本交易日實單"' in page
-    assert ">本交易日實單</th>" in page         # the fleet column uses the same window
+    # The label moved into the zh table. The column, its window title, the
+    # fleet/detail tiles and the real-order column still use that wording.
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, en = i18n_tables(page)
+    assert zh["col.day"] == "本交易日"
+    assert en["col.day"] == "Trading day (sim)"
+    assert zh["col.day_title"] == "自最近一次夜盤開盤（15:00）起"
+    assert 'data-i18n="col.day"' in page
+    assert 'data-i18n-title="col.day_title"' in page
+    assert 'tile(t("col.day")' in page
+    assert zh["col.day_real"] == "本交易日實單"
+    assert 'data-i18n="col.day_real"' in page
     assert "本交易日已實現" not in page
     assert "今日" not in page
     assert "Today" not in page
@@ -732,11 +736,19 @@ def test_bars_route_validates_input(live_server, query, code):
 
 # ── K-line intervals (client-side aggregation) ──────────────────────────
 
-def _interval_buttons(html):
+def _interval_buttons(html, lang="zh"):
+    """Interval buttons, labels resolved through the page's language table.
+
+    The markup carries ``data-i18n`` keys; zh is still 1分/5分/… and en is 1m/5m/….
+    """
+    from tests.test_dashboard_i18n import i18n_tables
     seg = re.search(r'<span class="seg" id="d-iv">([\s\S]*?)</span>', html)
     assert seg, "interval selector not found"
-    return [(int(s), label) for s, label in
-            re.findall(r'<button data-iv="(\d+)">([^<]+)</button>', seg.group(1))]
+    buttons = re.findall(
+        r'<button data-iv="(\d+)" data-i18n="([^"]+)"></button>', seg.group(1))
+    zh, en = i18n_tables(html)
+    table = zh if lang == "zh" else en
+    return [(int(iv), table[key]) for iv, key in buttons]
 
 
 def test_chart_offers_30m_interval():
@@ -744,6 +756,8 @@ def test_chart_offers_30m_interval():
     html = _index_html()
     assert _interval_buttons(html) == [(60, "1分"), (300, "5分"), (900, "15分"),
                                        (1800, "30分"), (3600, "60分")]
+    assert _interval_buttons(html, "en") == [(60, "1m"), (300, "5m"), (900, "15m"),
+                                             (1800, "30m"), (3600, "60m")]
     # The opening view has a span for every offered interval (none falls back).
     span = re.search(r"const span = (\{[^}]*\})\[this\.iv\]", html)
     assert span, "showRecent span table not found"
@@ -1537,7 +1551,10 @@ def test_page_disables_controls_unless_the_marker_is_live():
     html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
                 encoding="utf-8").read()
     assert 'id="d-controls-hint"' in html
-    assert "GUI 機器人，請在程式中操作" in html
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, _en = i18n_tables(html)
+    assert 'data-i18n="ctrl.gui"' in html
+    assert zh["ctrl.gui"] == "GUI 機器人，請在程式中操作"
     assert "const headless = !!b.headless;" in html
     # Hint is hidden only for a live headless bot. Removing this line
     # leaves the hint up on a headless bot (or hides it on a GUI bot).
@@ -1608,10 +1625,14 @@ def test_flip_pause_is_labelled_as_a_switch_lock_not_a_trading_halt():
     html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
                 encoding="utf-8").read()
     assert "⏸ 暫停" not in html
-    assert "方向鎖定" in html
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, _en = i18n_tables(html)
+    assert zh["regime.lock"] == "🔒 方向鎖定"
+    assert "暫停" not in zh["regime.lock"]
     helper = html[html.index("function pauseInfo"):]
     helper = helper[:helper.index("\n}\n")]
-    assert "照常交易" in helper                      # says the leg still trades
+    assert 't("regime.pause_title"' in helper
+    assert "照常交易" in zh["regime.pause_title"]    # says the leg still trades
     assert "until_session - p.session_count" in helper   # nights left, not a raw index
     assert "pauseInfo(rg.pause)" in html and "pauseInfo(r.pause)" in html
 

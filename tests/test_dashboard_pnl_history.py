@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -247,6 +248,32 @@ def _function_src(name: str) -> str:
     raise AssertionError(f"function {name} did not close")
 
 
+def _zh_i18n_runtime() -> str:
+    """The page's table and ``t()``, pinned to zh for the legend harness."""
+    from tests.test_dashboard_i18n import _skip_string, i18n_block
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    start = html.index("function t(key, params)")
+    i = html.index("{", start)
+    depth = 0
+    while i < len(html):
+        c = html[i]
+        if c in "\"'`":
+            i = _skip_string(html, i)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                fn = html[start:i + 1]
+                break
+        i += 1
+    else:
+        raise AssertionError("function t did not close")
+    return i18n_block(html) + "\nlet LANG = \"zh\";\n" + fn + "\n"
+
+
 def _pnl_legend(points: list[dict], market: dict | None = None, show_market: bool = True) -> dict:
     """Run the shipped ``fillPnl`` + ``pnlHover`` under node and read the legend.
 
@@ -258,7 +285,11 @@ def _pnl_legend(points: list[dict], market: dict | None = None, show_market: boo
     node = shutil.which("node")
     if not node:
         pytest.skip("node unavailable — cannot execute the page legend")
+    # Legend copy goes through t(). Run it in zh so the phrases below stay
+    # the ones the page shows when 中文 is selected (the same strings as before).
     prog = (
+        _zh_i18n_runtime()
+        +
         "function el(tag, attrs, ...kids) {\n"
         "  const titles = [];\n"
         "  if (attrs && attrs.title) titles.push(attrs.title);\n"
@@ -289,7 +320,7 @@ def _pnl_legend(points: list[dict], market: dict | None = None, show_market: boo
         f"  fillPnl(box, points, legendId, emptyId, chartId, selected) {{{_method_body('fillPnl')}\n}},\n"
         "};\n"
         "globalThis.requestAnimationFrame = () => 0;\n"
-        "const [points, market, showMkt] = JSON.parse(process.argv[1]);\n"
+        "const [points, market, showMkt] = JSON.parse(process.argv[process.argv.length - 1]);\n"
         "const series = () => ({ data: null, markers: null,\n"
         "  setData(d) { this.data = d; }, setMarkers(m) { this.markers = m; } });\n"
         "const opts = {};\n"
@@ -311,9 +342,17 @@ def _pnl_legend(points: list[dict], market: dict | None = None, show_market: boo
     )
     # node always writes UTF-8; without encoding= Windows decodes with the
     # locale code page (cp950 on zh-TW) and stdout comes back None.
-    run = subprocess.run([node, "-e", prog, json.dumps([points, market, show_market])],
-                         capture_output=True, text=True, encoding="utf-8",
-                         timeout=30)
+    # A temp file, not node -e: the language table is larger than Windows'
+    # command-line limit.
+    fd, name = tempfile.mkstemp(suffix=".js")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(prog)
+        run = subprocess.run([node, name, json.dumps([points, market, show_market])],
+                             capture_output=True, text=True, encoding="utf-8",
+                             timeout=30)
+    finally:
+        os.remove(name)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 

@@ -256,8 +256,11 @@ def test_today_real_column_is_wired_into_the_fleet_row():
     # the window is the TAIFEX trading day from the 15:00 night open, not a
     # calendar day, so the column reuses the existing 本交易日 wording.
     assert "今日" not in html
-    assert ">本交易日實單</th>" in html, "fleet header is missing the column"
-    assert 'td("本交易日實單", realDayCell(b.real), "num")' in html
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, _en = i18n_tables(html)
+    assert zh["col.day_real"] == "本交易日實單", "fleet header lost the column's zh label"
+    assert 'data-i18n="col.day_real"' in html
+    assert 'td(t("col.day_real"), realDayCell(b.real), "num")' in html
     assert "pnl_today_real" in html and "trades_today_real" in html
 
 
@@ -270,14 +273,19 @@ def test_empty_fleet_colspan_matches_the_header_count():
     thead = html[start:html.index("</thead>", start)]
     columns = len(re.findall(r"<th[\s>]", thead))      # not <thead>
     assert columns == 13, thead
-    span = re.search(r'colspan: "(\d+)", class: "empty" \}, "目前沒有機器人"', html)
+    span = re.search(r'colspan: "(\d+)", class: "empty" \}, t\("fleet.empty"\)', html)
     assert span and int(span.group(1)) == columns, (span and span.group(1), columns)
+    from tests.test_dashboard_i18n import i18n_tables
+    assert i18n_tables(html)[0]["fleet.empty"] == "目前沒有機器人"
 
 
 def test_trade_list_groups_today_separately():
     html = _index_html()
     assert "tradeRows(d)" in html, "detail trade table no longer uses the grouper"
-    assert "本交易日（" in html and '"先前"' in html
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, _en = i18n_tables(html)
+    assert 'head(t("trades.today_n"' in html and 'head(t("trades.older"))' in html
+    assert zh["trades.today_n"].startswith("本交易日（") and zh["trades.older"] == "先前"
     assert "tr.grp td" in html, "group header has no style"
 
 
