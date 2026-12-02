@@ -122,7 +122,7 @@ def _node(src: str, data):
         pytest.skip("node unavailable")
     prog = src + (
         "\nconst input = JSON.parse(process.argv[1]);\n"
-        "console.log(JSON.stringify(input.run(input)));\n"
+        "console.log(JSON.stringify(run(input)));\n"
     )
     run = subprocess.run(
         [node, "-e", prog, json.dumps(data)],
@@ -169,8 +169,20 @@ def _fleet_dirs(base):
             _retire(bot)
 
 
+def _fleet_tiles(html: str) -> str:
+    """The summary-tile block inside ``renderFleet``, before the table rows.
+
+    Row clicks that open a bot live further down the method and are not
+    tile taps. The first ``renderFleet()`` in the file is a call site.
+    """
+    start = html.index("\n  renderFleet() {")
+    end = html.index('const body = $("fleet")', start)
+    return html[start:end]
+
+
 def _js_counts(html: str, bots) -> list[str]:
-    src = _fn(html, "countsAsRealBot") + """
+    states = _const(html, "REAL_BOT_STATES")
+    src = "const REAL_BOT_STATES = " + json.dumps(states) + ";\n" + _fn(html, "countsAsRealBot") + """
 function run(input) {
   return input.bots.filter(countsAsRealBot).map((b) => b.id).sort();
 }
@@ -208,7 +220,7 @@ def test_real_bot_count_ignores_stopped_and_retired(tmp_path):
     assert counts_as_real_bot(ghost) is False
     assert _js_counts(html, [ghost]) == []
 
-    block = html[html.index("renderFleet()"):html.index("newsQuery()")]
+    block = _fleet_tiles(html)
     assert "countsAsRealBot" in block
     assert "this.fleet.bots" in block
     assert "visibleBots().filter(countsAsRealBot)" not in html
@@ -218,13 +230,13 @@ def test_real_bot_count_ignores_stopped_and_retired(tmp_path):
 def test_only_three_tiles_have_tap_handlers():
     html = page_html()
     assert _const(html, "FLEET_SHEET_IDS") == SHEET_IDS
-    block = html[html.index("renderFleet()"):html.index("newsQuery()")]
+    block = _fleet_tiles(html)
     called = re.findall(r'fleetTile\("([^"]+)"', block)
     assert called == [
         "running", "attention", "holding", "real_bots", "unreal",
         "day", "sim", "real_pnl",
     ]
-    assert [i for i in called if i in SHEET_IDS] == SHEET_IDS
+    assert [i for i in called if i in SHEET_IDS] == ["real_bots", "day", "real_pnl"]
     # The handler lives in fleetTile, so a fourth tile cannot grow an
     # inline onclick without this slice noticing.
     assert "onclick" not in block
@@ -269,7 +281,7 @@ def test_real_pnl_subline_uses_the_split_and_the_sheet_matches_the_tile():
         assert field in model_src
     split = _fn(html, "realSplitText")
     assert 't("tile.real_split"' in split
-    block = html[html.index("renderFleet()"):html.index("newsQuery()")]
+    block = _fleet_tiles(html)
     assert "realSplitText(split.real, split.estimated)" in block
     assert "money(split.total)" in block
     # The tile value stays the counted total. The fees note stays under the split.
@@ -344,9 +356,10 @@ def test_day_sheet_matches_the_tile_and_marks_duplicates(tmp_path):
     assert '$("show-retired").checked ? "?retired=1" : ""' in html
     assert 'this.getJson("/api/trades" + retired)' in html
     assert "this.tradeRow(row)" in html
-    trade_row = html[html.index("tradeRow(row)"):html.index("tradeRows(d)")]
+    # The first "tradeRows(d)" is the call in tradeListRows, above the method.
+    trade_row = html[html.index("\n  tradeRow(row)"):html.index("\n  tradeRows(d)")]
     assert "tradeRealCell(row)" in trade_row
-    day_fn = html[html.index("daySheet(data)"):html.index("realBotsSheet()")]
+    day_fn = html[html.index("\n  daySheet(data)"):html.index("\n  realBotsSheet()")]
     assert "daySheetModel" in day_fn and "money(model.sim)" in day_fn
     assert "fleetTradeRow" in day_fn
 
@@ -406,3 +419,11 @@ def test_trading_day_label_count_is_unchanged():
     assert en["col.day"] == "Trading day (sim)"
     assert "今日" not in html
     assert "Today" not in html
+    # Bucket labels are passed as variables, so the t("...") scan does not
+    # see them. They still have to exist in both tables.
+    for key in ("sheet.win", "sheet.loss", "sheet.flat", "sheet.dup",
+                "sheet.strategy_n", "tile.real_split", "col.trusted",
+                "col.estimated", "col.excluded"):
+        assert key in zh and key in en
+        assert re.findall(r"\{[A-Za-z_][A-Za-z0-9_]*\}", zh[key]) == re.findall(
+            r"\{[A-Za-z_][A-Za-z0-9_]*\}", en[key])

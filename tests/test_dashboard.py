@@ -327,7 +327,9 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     assert zh["col.day_title"] == "自最近一次夜盤開盤（15:00）起"
     assert 'data-i18n="col.day"' in page
     assert 'data-i18n-title="col.day_title"' in page
-    assert 'tile(t("col.day")' in page
+    assert 'fleetTile("day", t("col.day")' in page
+    # 5 zh-table values + 3 comments. The sheet strings add no further copy.
+    assert page.count("本交易日") == 8
     assert zh["col.day_real"] == "本交易日實單"
     assert 'data-i18n="col.day_real"' in page
     assert "本交易日已實現" not in page
