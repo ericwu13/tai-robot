@@ -345,11 +345,16 @@ def test_every_t_and_data_i18n_key_exists():
 
 
 def test_load_time_apply_lang_unhides_the_body_if_it_throws():
-    """A throw in the first applyLang must not leave the page blank."""
+    """A throw in the first applyLang must not blank the page or skip init.
+
+    finally unhides the body. catch logs and swallows the error so the
+    script continues into App.init() (toggles and polling).
+    """
     html = page_html()
     tail = html[html.rindex("window.App = App"):]
     assert re.search(
-        r"try \{\s*applyLang\(\);\s*\} finally \{\s*document\.body\.hidden = false;\s*\}",
+        r"try \{\s*applyLang\(\);\s*\} catch \(e\) \{\s*console\.error\(e\);\s*\}"
+        r" finally \{\s*document\.body\.hidden = false;\s*\}\s*App\.init\(\);",
         tail,
     ), tail
 

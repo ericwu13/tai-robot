@@ -3677,6 +3677,8 @@ const App = {
 window.App = App;
 try {
   applyLang();
+} catch (e) {
+  console.error(e);
 } finally {
   document.body.hidden = false;
 }

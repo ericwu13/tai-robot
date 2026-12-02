@@ -338,7 +338,12 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     assert page.count('t("trades.no_real"') == 1
     comments = page.count("本交易日 / 先前") + page.count("one 本交易日 header")
     assert comments == 3
-    assert bare + real_col + 1 + 1 + 1 + comments == 14
+    # Master's page.count("本交易日") == 14 included a copy of the phrase at
+    # each call site. #403 keeps each phrase once in the zh table, so the
+    # file now holds the substring 8 times (5 table values + these 3
+    # comments). This reads that count; the per-site checks above are the
+    # 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
+    assert page.count("本交易日") == 8
     assert zh["col.day_real"] == "本交易日實單"
     assert 'data-i18n="col.day_real"' in page
     assert "本交易日已實現" not in page
