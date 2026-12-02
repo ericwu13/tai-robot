@@ -1,4 +1,4 @@
-"""Single-SKCOM multi-sleeve portfolio coordination package."""
+"""Single-SKCOM multi-sleeve portfolio coordination & account supervision package."""
 
 from .config_loader import load_portfolio_config
 from .coordinator import NET_ORDERS_FILENAME, STATE_FILENAME, PortfolioCoordinator
@@ -20,8 +20,19 @@ from .overlay import (
     session_from_dt,
     update_drawdown_throttle,
 )
+from .supervisor import (
+    SUPERVISOR_STATE_FILENAME,
+    AccountRiskConfig,
+    AccountRiskSupervisor,
+    AccountSnapshot,
+    CoordinatorRegistration,
+)
 
 __all__ = [
+    "AccountRiskConfig",
+    "AccountRiskSupervisor",
+    "AccountSnapshot",
+    "CoordinatorRegistration",
     "DEFAULT_REGIME_MULTIPLIERS",
     "HARD_ZERO_REGIME_MULTIPLIERS",
     "NET_ORDERS_FILENAME",
@@ -32,6 +43,7 @@ __all__ = [
     "PortfolioRiskConfig",
     "PortfolioSnapshot",
     "STATE_FILENAME",
+    "SUPERVISOR_STATE_FILENAME",
     "SleeveContribution",
     "SleeveSpec",
     "SleeveStateSnapshot",

@@ -123,6 +123,14 @@ sleeves:
   #   allowed_sessions: ["DAY", "NIGHT"]
 
   # ── Paper Challengers & N2 Shadow Sleeves (zero SKCOM overhead, zero real risk!) ──
+  - id: "range_mean_rev_60m_paper"
+    strategy: "RangeMeanReversionStrategy"
+    family: "mean_reversion"
+    mode: "paper"                 # promote to "real" after shadow incubation
+    weight: 1.0
+    max_lots: 1
+    allowed_sessions: ["DAY", "NIGHT"]
+
   - id: "h4_bb_long_paper"
     strategy: "H4BollingerAtrLongStrategy"
     family: "breakout_long"
