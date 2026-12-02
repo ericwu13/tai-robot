@@ -50,6 +50,40 @@ _MAX_CLUSTER_URLS = 16
 _MAX_CLUSTER_KEYS = 16
 _MAX_CLUSTER_SIMHASHES = 12
 
+# Aggregator feeds do not name a publisher. Only these sources fall through
+# to a title tail, and only when that tail is a known wire below.
+_AGGREGATOR_SOURCES = frozenset({"all news"})
+
+# Seeded from the #368 log comment. Merging 經濟日報 with UDN, and the Yahoo
+# titles with each other, is an owner-level call; one family so a reprint
+# cannot inflate breadth. Unknown names are not added here.
+_OUTLET_ALIASES = {
+    "bloomberg markets": "bloomberg",
+    "bloomberg": "bloomberg",
+    "bloomberg news": "bloomberg",
+    "bloomberg tv": "bloomberg",
+    "yahoo股市": "yahoo",
+    "yahoo新聞": "yahoo",
+    "yahoo 財經": "yahoo",
+    "anue鉅亨": "anue",
+    "鉅亨網": "anue",
+    "鉅亨號": "anue",
+    "鉅亨買基金": "anue",
+    "udn": "udn",
+    "經濟日報": "udn",
+    "udn房地產": "udn",
+    "reuters": "reuters",
+    "reuters poll": "reuters",
+    "ft": "ft",
+    "ap": "ap",
+}
+_LATEST_MARK = re.compile(r"\s*-\s*最新新聞$")
+
+
+def _canon_outlet(name: str) -> str:
+    key = name.strip().lower()
+    return _OUTLET_ALIASES.get(key, key)
+
 
 # ── Pure-Python fingerprinting & vector math ─────────────────────────────
 
@@ -319,23 +353,44 @@ class PriorEventContext:
 
 
 def outlet_key(article: dict) -> str:
-    """Replay outlet: `` - ([^-]+)$`` on the raw title, otherwise ``source``.
+    """Publisher family used as the outlet-breadth key.
 
-    A trailing ``最新新聞`` mark on that piece is removed. The cluster's
-    outlet list, not this string, is what ``_MAX_CLUSTER_URLS`` caps.
+    The key is ``source`` (a trailing ``最新新聞`` mark removed, then
+    lowercased), except when that source is empty or the aggregator feed
+    ``all news``. In that case the title's last `` - `` tail is used only
+    when it is a known wire in ``_OUTLET_ALIASES``; otherwise the source
+    is used. ``_canon_outlet`` maps the seeded families and leaves every
+    other name unchanged. The cluster list, not this string, is what
+    ``_MAX_CLUSTER_URLS`` caps.
     """
     title = str((article or {}).get("title") or "")
-    source = str((article or {}).get("source") or "")
-    m = re.search(r" - ([^-]+)$", title or "")
-    s = (m.group(1) if m else source or "").strip()
-    s = re.sub(r"\s*-\s*最新新聞$", "", s)
-    return s.lower()
+    source = _LATEST_MARK.sub("", str((article or {}).get("source") or "")).strip()
+    source_key = source.lower()
+    if source_key and source_key not in _AGGREGATOR_SOURCES:
+        return _canon_outlet(source_key)
+    matched = re.search(r" - ([^-]+)$", title)
+    if matched:
+        tail = _LATEST_MARK.sub("", matched.group(1)).strip().lower()
+        if tail in _OUTLET_ALIASES:
+            return _OUTLET_ALIASES[tail]
+    return _canon_outlet(source_key) if source_key else ""
 
 
 def _outlets_from(raw: dict) -> list[str]:
+    """Saved keys are already normalised: alias lookup only, no title parse."""
     saved = raw.get("outlets")
     if isinstance(saved, list) and saved:
-        return [str(x) for x in saved if str(x)][:_MAX_CLUSTER_URLS]
+        out: list[str] = []
+        for item in saved:
+            text = str(item)
+            if not text:
+                continue
+            key = _OUTLET_ALIASES.get(text, text)
+            if key and key not in out:
+                out.append(key)
+            if len(out) >= _MAX_CLUSTER_URLS:
+                break
+        return out
     seeded = outlet_key({"title": "", "source": str(raw.get("representative_source") or "")})
     return [seeded] if seeded else []
 

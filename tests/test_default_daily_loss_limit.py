@@ -103,8 +103,9 @@ def test_cli_resume_explicit_zero_stays_off():
 
 def test_dashboard_placeholder_and_doc_say_20000():
     html = (ROOT / "scripts/dashboard/static/index.html").read_text(encoding="utf-8")
-    assert 'placeholder: "例如 20000"' in html
+    assert "例如 20000" in html
     assert 'placeholder: "例如 10000"' not in html
+    assert "例如 10000" not in html
     doc = (ROOT / "docs/ui-implementation-details.md").read_text(encoding="utf-8")
     assert 'loss-limit entry (default `"20000"`' in doc
     assert 'loss-limit entry (default `"10000"`' not in doc

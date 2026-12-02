@@ -247,6 +247,41 @@ def _function_src(name: str) -> str:
     raise AssertionError(f"function {name} did not close")
 
 
+def _page_i18n_js(lang: str = "zh") -> str:
+    """The page's string table and ``t``, with ``LANG`` forced.
+
+    Chart probes execute ``fillPnl`` outside the browser. They read the zh
+    table so the legend phrases stay the ones these tests name.
+    """
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    start = html.index("const I18N = {")
+    depth = 0
+    end = start
+    for i, ch in enumerate(html[start:], start):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    t_at = html.index("\nfunction t(", end)
+    depth = 0
+    t_end = t_at
+    begun = False
+    for i, ch in enumerate(html[t_at:], t_at):
+        if ch == "{":
+            depth += 1
+            begun = True
+        elif ch == "}":
+            depth -= 1
+            if begun and depth == 0:
+                t_end = i + 1
+                break
+    return f'let LANG = "{lang}";\n' + html[start:end] + "\n" + html[t_at:t_end] + "\n"
+
+
 def _pnl_legend(points: list[dict], market: dict | None = None, show_market: bool = True) -> dict:
     """Run the shipped ``fillPnl`` + ``pnlHover`` under node and read the legend.
 
@@ -259,6 +294,7 @@ def _pnl_legend(points: list[dict], market: dict | None = None, show_market: boo
     if not node:
         pytest.skip("node unavailable — cannot execute the page legend")
     prog = (
+        _page_i18n_js("zh") +
         "function el(tag, attrs, ...kids) {\n"
         "  const titles = [];\n"
         "  if (attrs && attrs.title) titles.push(attrs.title);\n"

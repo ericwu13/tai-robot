@@ -411,8 +411,10 @@ def test_dashboard_shows_est_next_to_estimated_real_pnl():
     # One visible mark, the same 估 the rest of the page uses. The
     # distinct reason stays in the tooltip.
     cell = html.split("function tradeRealCell", 1)[1].split("function ", 1)[0]
-    assert '" 估"' in cell
-    assert "est." not in cell
+    # The visible mark is the language table: zh keeps 估, en says est.
+    assert 't("mark.est")' in cell
+    assert '"mark.est": " 估"' in html
+    assert '"mark.est": " est."' in html
 
 
 def test_in_window_opposite_side_assigns_nothing():
