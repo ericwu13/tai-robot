@@ -1520,6 +1520,14 @@ class SKQuoteLibEvents:
             elif _app._live_polling:
                 _app._live_poll_data.append(bstrData)
             else:
+                # A timed-out evolution fetch poisons the fetcher. Data for
+                # that abandoned request is dropped and the buffer cleared.
+                # A manual fetch has no request token and is unchanged.
+                if (getattr(_app, "_evo_fetch_poisoned", False)
+                        and getattr(_app, "_evo_fetch_req_token", None)
+                        is not None):
+                    _app._fetcher.reset()
+                    return
                 _app._fetcher.on_kline_data(bstrData)
                 n = _app._fetcher.total_bar_count
                 if n <= 3:
@@ -1543,12 +1551,17 @@ class SKQuoteLibEvents:
                 chunk_n = _app._fetcher.chunk_bar_count
                 total_n = _app._fetcher.total_bar_count
                 _log(f"K線完成 KLine complete: chunk={chunk_n} bars, total={total_n}, code={nCode}")
-                # Capture the app and the token of the request that was
-                # in flight. Expiry bumps _evo_fetch_token and leaves
-                # this value, so the late completion is stale. A manual
-                # fetch stores None and stays on the old path.
+                # The request token is read when this event fires. The
+                # KLine event carries no token, so this is whatever the
+                # app has stored at that moment. A newer evolution fetch
+                # would overwrite it and a late event would look current;
+                # this read is not what rejects that. A timeout poisons
+                # the fetcher instead. A manual fetch stores None.
                 app = _app
                 token = getattr(app, "_evo_fetch_req_token", None)
+                if (getattr(app, "_evo_fetch_poisoned", False)
+                        and token is not None):
+                    app._fetcher.reset()
                 _broker.schedule_on_main(
                     app.root, 100,
                     lambda tok=token, app=app: app._on_chunk_complete(tok))
@@ -3322,6 +3335,10 @@ class BacktestApp:
         # a completion still carrying the old value is ignored.
         self._evo_fetch_token = 0
         self._evo_fetch_req_token = None
+        # Set for the rest of the process when an evolution fetch times
+        # out. Later evolution fetches fail closed. A manual fetch does
+        # not take that path.
+        self._evo_fetch_poisoned = False
         # (ISO year, week) of the last weekly auto-evolution run — the 30s
         # poll fires the post-close pipeline exactly once per week.
         self._weekly_evo_done: str | None = None  # TPE ISO week key
@@ -5419,6 +5436,9 @@ class BacktestApp:
             f"演化查詢逾時 EVO fetch timeout: chunk {n}/{total}", "error")
         self._fetcher.reset()
         self._evo_fetch_token += 1
+        # One rule: a timed-out evolution fetcher stays poisoned for the
+        # rest of the process. This fetch still ends with cb(False).
+        self._evo_fetch_poisoned = True
         cb = self._consume_evo_fetch_cb()
         if cb:
             cb(False)
@@ -5426,6 +5446,15 @@ class BacktestApp:
     def _fetch_next_chunk(self, token=None):
         """Fetch the next chunk of KLine data via COM API."""
         if token is not None and token != self._evo_fetch_token:
+            return
+        # Poisoned evolution fetches fail here, before request_kline.
+        # No evolution callback means a manual fetch: that path is unchanged.
+        if (self._evo_fetch_cb is not None
+                and getattr(self, "_evo_fetch_poisoned", False)):
+            self._fetcher.reset()
+            cb = self._consume_evo_fetch_cb()
+            if cb:
+                cb(False)
             return
         chunk = self._fetcher.next_chunk()
         if chunk is None:
