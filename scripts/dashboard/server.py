@@ -72,6 +72,7 @@ if _REPO not in sys.path:
 from scripts.dashboard import (  # noqa: E402
     chips_trend, control, news_feed, news_pulse, news_trend, pnl_history, position_log_view,
     snapshot, workflows)
+from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
 
@@ -245,13 +246,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                                and not isinstance(loss_limit, bool)))):
             reply(400, False, "bad request", log="bad request")
             return
+        # lang selects the reply text only. A missing or unknown value is zh,
+        # and it is not another accepted control token.
+        lang = norm_lang(body.get("lang") if isinstance(body.get("lang"), str) else "")
         try:
             ok, message = control.handle(
                 now_tpe(), self.base_dir, body["id"], body["action"], body["confirm"],
                 client=client, log_path=self.control_log,
                 position_ack=body.get("position_ack", ""),
                 loss_limit=loss_limit, real_ack=body.get("real_ack", ""),
-                policy=self.live_switch_policy)
+                policy=self.live_switch_policy, lang=lang)
         except Exception as exc:  # noqa: BLE001 — answer, don't drop the socket
             sys.stderr.write(f"dashboard: control failed: {type(exc).__name__}: {exc}\n")
             reply(500, False, "internal error")
@@ -265,6 +269,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         query = parse_qs(url.query)
+        # zh unless the query asks for en. Only caches that hold translated
+        # labels include lang; the others stay today's key so a no-param
+        # response is byte-identical.
+        lang = norm_lang((query.get("lang") or [""])[0])
         try:
             if url.path in ("/", "/index.html"):
                 with open(os.path.join(_STATIC_DIR, "index.html"), "rb") as f:
@@ -287,8 +295,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(404, _json({"error": "no such bot"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(f"bot:{bot_id}", lambda: _json(
-                    snapshot.bot_detail(now_tpe(), bot_dir, news_paths=self.news_paths)))
+                body = self.cache.get(f"bot:{bot_id}:{lang}", lambda: _json(
+                    snapshot.bot_detail(now_tpe(), bot_dir, news_paths=self.news_paths,
+                                        lang=lang)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/bars":
                 bot_id = (query.get("id") or [""])[0]
@@ -376,9 +385,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     news_feed.news_feed(self.news_log_path, filters)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/news/pulse":
-                body = self.cache.get("news-pulse", lambda: _json(news_pulse.pulse(
+                body = self.cache.get(f"news-pulse:{lang}", lambda: _json(news_pulse.pulse(
                     now_tpe(), self.news_log_path, self.news_paths,
-                    snapshot._read_json_dict)))
+                    snapshot._read_json_dict, lang)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/news/trend":
                 symbol = (query.get("symbol") or [""])[0]
@@ -397,15 +406,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(400, _json({"error": "bad symbol"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(f"chips-trend:{symbol}", lambda: _json(
+                body = self.cache.get(f"chips-trend:{symbol}:{lang}", lambda: _json(
                     chips_trend.trend(self.news_paths, snapshot._read_json_dict,
-                                      self.base_dir, symbol)))
+                                      self.base_dir, symbol, lang)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/workflows":
-                body = self.cache.get("workflows", lambda: _json(workflows.workflows(
+                body = self.cache.get(f"workflows:{lang}", lambda: _json(workflows.workflows(
                     now_tpe(), self.news_paths, snapshot._read_json_dict,
                     snapshot._read_run_lines, host=self.host_label,
-                    redact=snapshot.redact_line)))
+                    redact=snapshot.redact_line, lang=lang)))
                 self._send(200, body, "application/json; charset=utf-8")
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")

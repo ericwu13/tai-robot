@@ -30,6 +30,7 @@ from scripts.monitor.common import (
     TZ_TPE, discover_bot_dirs, pid_alive, pid_alive_strict, redact,
 )
 from scripts.dashboard import fileio, real_pnl
+from scripts.dashboard.i18n import T
 from src.live.headless import (
     headless_marker_path, parse_headless_marker, process_create_time,
     stop_requested,
@@ -853,7 +854,8 @@ def _news_blocks_leg(sess: dict) -> bool:
         return bool(news.get("signal_suppressed") or news.get("event_suppressed"))
 
 
-def _vote_will_count(vote: dict, limits: dict, classify_at: datetime) -> tuple[bool, str]:
+def _vote_will_count(vote: dict, limits: dict, classify_at: datetime,
+                     lang: str = "zh") -> tuple[bool, str]:
     """``(counts, why_not)`` for a pending vote at the coming classification,
     the runner's rule (``_read_regime_vote``): older than its source's
     ``nightly_vote_max_age_h`` at classify time is dropped unless it was
@@ -869,22 +871,24 @@ def _vote_will_count(vote: dict, limits: dict, classify_at: datetime) -> tuple[b
         return True, ""
     age_h = (classify_at - fired).total_seconds() / 3600.0
     if age_h > float(limit):
-        return False, f"分類時已超過 {float(limit):g} 小時（{age_h:.1f} 小時），將不計入"
+        return False, T(lang, "vote.too_old",
+                        limit=f"{float(limit):g}", age=f"{age_h:.1f}")
     return True, ""
 
 
-# The desktop tab's labels are bilingual; the page is zh-TW only.
-_VOTE_LABELS = {"W2": "W2 跨市場", "W3": "W3 RSS 新聞", "W4": "W4 籌碼"}
+# The desktop tab's labels are bilingual. This page picks one language.
+_VOTE_SOURCES = ("W2", "W3", "W4")
+_VOTE_LABELS = {src: T("zh", f"vote.label.{src}") for src in _VOTE_SOURCES}
 
 
-def _zh_consumed(line: str) -> str:
-    """vote_status.consumed_votes_line without its English glosses."""
-    return (line.replace("無投票 none", "無投票")
-                .replace(" — 加速確認 accelerated confirm", "（加速確認）"))
+def _zh_consumed(line: str, lang: str = "zh") -> str:
+    """vote_status.consumed_votes_line with one language's gloss."""
+    return (line.replace("無投票 none", T(lang, "vote.none_line"))
+                .replace(" — 加速確認 accelerated confirm", T(lang, "vote.accel_suffix")))
 
 
 def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
-                news_paths: dict | None) -> dict | None:
+                news_paths: dict | None, lang: str = "zh") -> dict | None:
     """External regime votes and the news breaker, as the GUI regime tab
     shows them (``src.news.vote_status``), read without blocking the bot.
 
@@ -919,9 +923,11 @@ def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
             if st.vote:
                 counts, why_not = _vote_will_count(raw_votes.get(st.source) or {},
                                                    paths.get("vote_age_limits_h") or {},
-                                                   classify_at)
+                                                   classify_at, lang)
+            label = (T(lang, f"vote.label.{st.source}") if st.source in _VOTE_LABELS
+                     else redact_line(st.label))
             sources.append({"source": st.source, "will_count": counts, "why_not": why_not,
-                            "label": _VOTE_LABELS.get(st.source, redact_line(st.label)),
+                            "label": label,
                             "vote": st.vote, "vote_expired": st.vote_expired,
                             "vote_target": st.vote_target, "known": st.known,
                             "stale": st.stale, "last_check": st.last_check[:16].replace("T", " "),
@@ -939,7 +945,7 @@ def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
         "consumes_votes": consumes,
         "tonight": tonight,
         "sources": sources,
-        "consumed": redact_line(_zh_consumed(consumed_votes_line(feats))),
+        "consumed": redact_line(_zh_consumed(consumed_votes_line(feats), lang)),
         "consumed_rule": redact_line(str(feats.get("_vote_rule") or "")),
         "last_assessed": str(state.get("last_assessed") or ""),
         "news_enabled": bool(sess.get("news_enabled")),
@@ -958,7 +964,7 @@ def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
 
 
 def regime_detail(now: datetime, bot_dir: str, sess: dict,
-                  news_paths: dict | None = None) -> dict | None:
+                  news_paths: dict | None = None, lang: str = "zh") -> dict | None:
     if not _is_regime_bot(sess):
         return None
     raw_state = read_regime_state(bot_dir)
@@ -990,12 +996,12 @@ def regime_detail(now: datetime, bot_dir: str, sess: dict,
         "flags": regime_flags(now, bot_dir, raw_state),
         "history": [_history_row(r) for r in reversed(history)],
         "band": regime_band(history),
-        "vote_status": vote_detail(now, bot_dir, sess, state, news_paths),
+        "vote_status": vote_detail(now, bot_dir, sess, state, news_paths, lang),
     }
 
 
 def bot_detail(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
-               news_paths: dict | None = None) -> dict:
+               news_paths: dict | None = None, lang: str = "zh") -> dict:
     """Everything for the bot page except candles (``bars_window``)."""
     summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
     sess = read_session(bot_dir)
@@ -1019,7 +1025,7 @@ def bot_detail(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
             "decisions": list(reversed(read_decisions(bot_dir, MAX_DECISIONS))),
             "log_file": os.path.basename(log_path) if log_path else "",
             "log": log_lines,
-            "regime": regime_detail(now, bot_dir, sess, news_paths)}
+            "regime": regime_detail(now, bot_dir, sess, news_paths, lang)}
 
 
 def fleet_trades(now: datetime, base_dir: str, session: str | None = None,

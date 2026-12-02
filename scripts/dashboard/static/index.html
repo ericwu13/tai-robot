@@ -2138,7 +2138,7 @@ const App = {
     try {
       const r = await fetch("/api/control", { method: "POST", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Dashboard-Control": "1" },
-        body: JSON.stringify({ id, action, confirm, position_ack: positionAck, ...(extra || {}) }) });
+        body: JSON.stringify({ id, action, confirm, position_ack: positionAck, ...(extra || {}), lang: LANG }) });
       const j = await r.json().catch(() => ({ ok: false, message: t("toast.bad_json") }));
       this.toast(j.message || (j.ok ? t("toast.sent") : t("toast.failed")), !j.ok);
     } catch (e) {
@@ -2155,11 +2155,11 @@ const App = {
     this._toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
   },
 
-  // Single hook for the dashboard language. 395b is what attaches it
-  // to the request. 395a returns the URL unchanged, so nothing here is
-  // server-visible.
+  // Single hook for the dashboard language. Every GET picks up ?lang=
+  // here; the server treats anything other than en as zh.
   langUrl(url) {
-    return url;
+    const join = url.indexOf("?") >= 0 ? "&" : "?";
+    return url + join + "lang=" + (LANG === "zh" ? "zh" : "en");
   },
 
   async getJson(url) {
@@ -3607,6 +3607,15 @@ const App = {
       this.renderFleet();
       if (this.fleetPnl) this.drawFleetPnl();
     }
+    // Server labels are in the payloads. Refetch so the switch is not
+    // waiting on the next poll.
+    this.refreshFleet();
+    if (this.current) this.refreshDetail();
+    if (this.newsOpen) {
+      this.refreshNews();
+      this.refreshChipsTrend(false);
+    }
+    if (this.wfOpen) this.refreshWorkflows();
   },
 
   init() {
