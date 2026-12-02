@@ -2,13 +2,13 @@
 
 Scores each raw-news run twice: the frozen master key, and the publisher
 map. Weights, the breadth multiplier, the session EMA and the vote come
-from ``SignalRouter``. This file imports that router and the standard
-library only, so it does not load a model or write a vote. ``POLICY_VERSION``
-is not read and is not bumped.
+from ``SignalRouter``. The publisher map is ``dedup.outlet_key`` and
+``dedup._OUTLET_ALIASES`` (one source, so the table cannot drift). This
+file imports the standard library and ``src.news.pipeline`` only. It does
+not load a model or write a vote. ``POLICY_VERSION`` is not read and is
+not bumped.
 
-The publisher map below is the same rule as ``dedup.outlet_key``.
-``tests/test_outlet_map.py`` asserts the two stay equal. The master key is
-frozen here so a later edit cannot rewrite the left-hand side.
+The master key is frozen here so a later edit cannot rewrite the left-hand side.
 
 Reads JSONL only. Writes nothing.
 
@@ -17,6 +17,10 @@ Reads JSONL only. Writes nothing.
         --log news_log_202611.jsonl
 
 A shell glob works too (``--raw raw_news_*.jsonl --log news_log_*.jsonl``).
+``--since 2026-11-25T05:00+08:00`` limits the gate-1 check to runs at or
+after that time. A logged ``run_net`` or ``session_net`` that disagrees
+with the old key inside the window prints ``GATE1 FAIL`` and exits non-zero.
+
 The JSON report lists, per run, old and new outlet counts of routed
 clusters, ``run_net``, ``session_net`` and ``vote``. ``new_vote_without_old``
 is every run where the new map votes and the old key does not.
@@ -32,6 +36,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from src.news.pipeline.dedup import _OUTLET_ALIASES, outlet_key
 from src.news.pipeline.router import (
     RouterConfig,
     SignalRouter,
@@ -41,31 +46,10 @@ from src.news.pipeline.router import (
 
 _TZ = timezone(timedelta(hours=8))
 _LATEST = re.compile(r"\s*-\s*最新新聞$")
-_AGGREGATORS = frozenset({"all news"})
 
-# Same families as dedup._OUTLET_ALIASES. 經濟日報==UDN and the Yahoo titles
-# merging are owner calls; they are seeded here so the replay matches the
-# function the scorer will run.
-_ALIASES = {
-    "bloomberg markets": "bloomberg",
-    "bloomberg": "bloomberg",
-    "bloomberg news": "bloomberg",
-    "bloomberg tv": "bloomberg",
-    "yahoo股市": "yahoo",
-    "yahoo新聞": "yahoo",
-    "yahoo 財經": "yahoo",
-    "anue鉅亨": "anue",
-    "鉅亨網": "anue",
-    "鉅亨號": "anue",
-    "鉅亨買基金": "anue",
-    "udn": "udn",
-    "經濟日報": "udn",
-    "udn房地產": "udn",
-    "reuters": "reuters",
-    "reuters poll": "reuters",
-    "ft": "ft",
-    "ap": "ap",
-}
+# The live key and the live alias table. Not copies.
+mapped_outlet_key = outlet_key
+outlet_aliases = _OUTLET_ALIASES
 
 
 def master_outlet_key(article: dict) -> str:
@@ -76,21 +60,6 @@ def master_outlet_key(article: dict) -> str:
     text = (matched.group(1) if matched else source or "").strip()
     text = _LATEST.sub("", text)
     return text.lower()
-
-
-def mapped_outlet_key(article: dict) -> str:
-    """Publisher map. Must stay identical to ``dedup.outlet_key``."""
-    title = str((article or {}).get("title") or "")
-    source = _LATEST.sub("", str((article or {}).get("source") or "")).strip()
-    source_key = source.lower()
-    if source_key and source_key not in _AGGREGATORS:
-        return _ALIASES.get(source_key, source_key)
-    matched = re.search(r" - ([^-]+)$", title)
-    if matched:
-        tail = _LATEST.sub("", matched.group(1)).strip().lower()
-        if tail in _ALIASES:
-            return _ALIASES[tail]
-    return _ALIASES.get(source_key, source_key) if source_key else ""
 
 
 def session_key_of(scored_at: str) -> str:
@@ -155,17 +124,24 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
     by_time: dict[str, list[dict]] = {}
     for row in raw_rows:
         stamp = str(row.get("scored_at") or "")
-        if stamp and row.get("cluster_id"):
-            by_time.setdefault(stamp, []).append(row)
+        # A run whose rows were all dropped at L1 still has a stamp. Keep the
+        # empty bucket so that run's EMA decay is not skipped.
+        if stamp:
+            bucket = by_time.setdefault(stamp, [])
+            if row.get("cluster_id"):
+                bucket.append(row)
     classified: dict[str, list[dict]] = {}
-    logged_net: dict[str, float] = {}
+    logged_run: dict[str, float] = {}
+    logged_session: dict[str, float] = {}
     for row in logs:
         stamp = str(row.get("scored_at") or "")
         v2 = row.get("v2") if isinstance(row.get("v2"), dict) else None
         if stamp and v2 and v2.get("passed") and v2.get("event_id"):
             classified.setdefault(stamp, []).append(v2)
-        if stamp and isinstance(row.get("run_net"), (int, float)) and not isinstance(row.get("run_net"), bool):
-            logged_net.setdefault(stamp, float(row["run_net"]))
+        if stamp and _is_number(row.get("run_net")):
+            logged_run.setdefault(stamp, float(row["run_net"]))
+        if stamp and _is_number(row.get("session_net")):
+            logged_session.setdefault(stamp, float(row["session_net"]))
 
     sides = ("old", "new")
     outlets = {side: {} for side in sides}
@@ -237,9 +213,16 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
                     cid: len(outlets[side].get(cid) or []) for cid in sorted(routed[side])
                 },
             }
-        if stamp in logged_net and abs(result["old"]["run_net"] - logged_net[stamp]) > 0.001:
-            log_mismatch.append({"scored_at": stamp, "logged": logged_net[stamp],
-                                 "old": result["old"]["run_net"]})
+        mismatch: dict = {}
+        if stamp in logged_run and abs(result["old"]["run_net"] - logged_run[stamp]) > 0.001:
+            mismatch["logged_run_net"] = logged_run[stamp]
+            mismatch["old_run_net"] = result["old"]["run_net"]
+        if stamp in logged_session and abs(result["old"]["session_net"] - logged_session[stamp]) > 0.001:
+            mismatch["logged_session_net"] = logged_session[stamp]
+            mismatch["old_session_net"] = result["old"]["session_net"]
+        if mismatch:
+            mismatch["scored_at"] = stamp
+            log_mismatch.append(mismatch)
         runs.append(result)
 
     changes = []
@@ -271,16 +254,47 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
     }
 
 
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _aware(text: str) -> datetime:
+    raw = str(text or "").strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        when = datetime.strptime(raw.replace("T", " ")[:16], "%Y-%m-%d %H:%M")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=_TZ)
+    return when.astimezone(_TZ)
+
+
+def gate1_failures(report: dict, since: str = "") -> list[dict]:
+    """Logged run_net/session_net mismatches at or after ``since`` (or all)."""
+    rows = report.get("log_mismatch") or []
+    if not since:
+        return list(rows)
+    cutoff = _aware(since)
+    return [row for row in rows if _aware(str(row.get("scored_at") or "")) >= cutoff]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare outlet-key votes offline")
     parser.add_argument("--raw", required=True, nargs="+",
                         help="raw_news JSONL files (a shell glob is fine)")
     parser.add_argument("--log", nargs="*", default=[],
                         help="news_log JSONL files with v2 dicts")
+    parser.add_argument("--since", default="",
+                        help="ISO8601 start of the gate-1 window, e.g. 2026-11-25T05:00+08:00")
     args = parser.parse_args(argv)
     report = replay_rows(_load_jsonl(args.raw), _load_jsonl(args.log))
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
+    if gate1_failures(report, args.since):
+        sys.stderr.write("GATE1 FAIL\n")
+        return 1
     return 0
 
 

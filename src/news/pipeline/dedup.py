@@ -376,29 +376,54 @@ def outlet_key(article: dict) -> str:
     return _canon_outlet(source_key) if source_key else ""
 
 
-def _outlets_from(raw: dict) -> list[str]:
-    """Saved keys are already normalised: alias lookup only, no title parse."""
+def _master_outlet_key(article: dict) -> str:
+    """Frozen master key: title tail `` - ([^-]+)$``, else source.
+
+    A cluster saved by master stores these strings. Remembering the same
+    article must not append a second key beside one master already counted.
+    """
+    title = str((article or {}).get("title") or "")
+    source = str((article or {}).get("source") or "")
+    matched = re.search(r" - ([^-]+)$", title or "")
+    text = (matched.group(1) if matched else source or "").strip()
+    text = _LATEST_MARK.sub("", text)
+    return text.lower()
+
+
+def _saved_outlet_lists(raw: dict) -> tuple[list[str], list[str]]:
+    """Canonical outlets, plus the raw strings master wrote.
+
+    Alias lookup is a pure dict get on the saved strings. The raw list is
+    kept so a later article whose master key is already there cannot grow
+    the cluster past what master would have stored.
+    """
     saved = raw.get("outlets")
     if isinstance(saved, list) and saved:
+        legacy: list[str] = []
         out: list[str] = []
         for item in saved:
-            text = str(item)
+            text = str(item).strip()
             if not text:
                 continue
+            if text not in legacy:
+                legacy.append(text)
             key = _OUTLET_ALIASES.get(text, text)
             if key and key not in out:
                 out.append(key)
             if len(out) >= _MAX_CLUSTER_URLS:
                 break
-        return out
+        return out, legacy
     seeded = outlet_key({"title": "", "source": str(raw.get("representative_source") or "")})
-    return [seeded] if seeded else []
+    return ([seeded] if seeded else []), []
 
 
 def _remember_outlet(cluster: "EventCluster", article: dict) -> None:
-    key = outlet_key(article)
-    if key and key not in cluster.outlets:
-        cluster.outlets.append(key)
+    new = outlet_key(article)
+    legacy = _master_outlet_key(article)
+    if legacy and legacy in cluster.legacy_outlets:
+        return
+    if new and new not in cluster.outlets:
+        cluster.outlets.append(new)
         del cluster.outlets[:-_MAX_CLUSTER_URLS]
 
 
@@ -427,6 +452,10 @@ class EventCluster:
     outlets: list[str] = field(default_factory=list)
     full_weight: float = 0.0
     applied_weight: float = 0.0
+    # Raw outlet strings from a master-era save. Not persisted: the next
+    # load rebuilds it from ``outlets``. compare=False so equality stays
+    # on the published fields.
+    legacy_outlets: list[str] = field(default_factory=list, compare=False, repr=False)
 
     def to_dict(self, *, archived: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -461,6 +490,7 @@ class EventCluster:
     def from_dict(cls, raw: dict[str, Any]) -> "EventCluster | None":
         if not isinstance(raw, dict) or not raw.get("cluster_id"):
             return None
+        outlets, legacy = _saved_outlet_lists(raw)
         return cls(
             cluster_id=str(raw["cluster_id"]),
             first_seen_at=str(raw.get("first_seen_at") or ""),
@@ -482,9 +512,10 @@ class EventCluster:
             classified_direction=str(raw.get("classified_direction") or ""),
             classified_materiality=int(raw.get("classified_materiality", 0)),
             routed=bool(raw.get("routed", False)),
-            outlets=_outlets_from(raw),
+            outlets=outlets,
             full_weight=float(raw.get("full_weight") or 0.0),
             applied_weight=float(raw.get("applied_weight") or 0.0),
+            legacy_outlets=legacy,
         )
 
 
