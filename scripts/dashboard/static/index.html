@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-Hant-TW">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>機器人監控</title>
+<title data-i18n="app.title"></title>
 <style>
 :root {
   --bg: #f5f6f8; --panel: #ffffff; --line: #e3e6eb; --text: #1c2330; --muted: #6b7484;
@@ -344,39 +344,40 @@ details.pnl[open] > summary::before { content: "▾"; }
 }
 </style>
 </head>
-<body>
+<body hidden>
 <header>
-  <h1>機器人監控</h1>
+  <h1 data-i18n="app.title"></h1>
   <span class="seg nav" id="nav">
-    <button data-view="" class="on">機器人</button><button data-view="news">新聞訊號</button><button data-view="workflows">工作流程</button>
+    <button data-view="" class="on" data-i18n="nav.bots"></button><button data-view="news" data-i18n="nav.news"></button><button data-view="workflows" data-i18n="nav.workflows"></button>
   </span>
   <span class="host" id="host"></span>
-  <span class="chip s-off" id="market">讀取中…</span>
+  <span class="chip s-off" id="market" data-i18n="header.loading"></span>
   <span class="spacer"></span>
+  <span class="seg" id="lang-switch"><button type="button" data-lang="en" data-i18n="lang.en"></button><button type="button" data-lang="zh" data-i18n="lang.zh"></button></span>
   <span class="updated" id="updated"></span>
 </header>
 <main>
-  <div class="banner" id="banner">無法連線到監控伺服器，畫面上的資料可能已過時。</div>
+  <div class="banner" id="banner" data-i18n="banner.offline"></div>
 
   <section id="fleet-view">
     <div class="tiles" id="tiles"></div>
     <details class="panel pnl" id="f-pnl-box" style="margin-bottom:16px">
-      <summary class="section-title"><span>全隊損益走勢（每交易日累計）</span>
+      <summary class="section-title"><span data-i18n="fleet.pnl_title"></span>
         <span class="pnl-legend" id="f-pnl-legend"></span></summary>
-      <div class="pnl-opts"><label class="pnl-opt" title="左軸：台指期每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）"><input type="checkbox" id="f-pnl-mkt" checked> 疊加台指期走勢</label></div>
+      <div class="pnl-opts"><label class="pnl-opt" data-i18n-title="pnl.mkt_title_fleet"><input type="checkbox" id="f-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label></div>
       <div class="chart pnl-chart" id="f-pnl"></div>
-      <div class="empty" id="f-pnl-empty" hidden>尚無已平倉交易</div>
+      <div class="empty" id="f-pnl-empty" hidden data-i18n="pnl.empty"></div>
     </details>
     <div class="toolbar">
-      <label><input type="checkbox" id="show-retired"> 顯示已停用的機器人</label>
-      <span class="legend">點選任一列查看圖表、交易與日誌。損益顏色：紅＝獲利、綠＝虧損。</span>
+      <label><input type="checkbox" id="show-retired"> <span data-i18n="fleet.show_retired"></span></label>
+      <span class="legend" data-i18n="fleet.hint"></span>
     </div>
     <div class="panel scroll-x">
       <table id="fleet">
         <thead><tr>
-          <th>狀態</th><th>機器人</th><th>模式</th><th>持倉</th>
-          <th class="num">未實現</th><th class="num" title="自最近一次夜盤開盤（15:00）起">本交易日</th><th class="num" title="模擬成交價計算">模擬累計</th><th class="num" title="實際成交價計算，未扣手續費及期交稅">實單累計</th><th class="num" title="自最近一次夜盤開盤（15:00）起平倉的實單損益。僅計入進出場皆有可信成交價的交易，不含估算；未扣手續費及期交稅">本交易日實單</th>
-          <th class="num">交易數</th><th class="num">勝率</th><th>最後決策</th><th>心跳</th>
+          <th data-i18n="col.status"></th><th data-i18n="col.bot"></th><th data-i18n="col.mode"></th><th data-i18n="col.position"></th>
+          <th class="num" data-i18n="col.unreal"></th><th class="num" data-i18n-title="col.day_title" data-i18n="col.day"></th><th class="num" data-i18n-title="col.sim_title" data-i18n="col.sim"></th><th class="num" data-i18n-title="col.real_title" data-i18n="col.real"></th><th class="num" data-i18n-title="col.day_real_title" data-i18n="col.day_real"></th>
+          <th class="num" data-i18n="col.trades"></th><th class="num" data-i18n="col.win"></th><th data-i18n="col.decision"></th><th data-i18n="col.heartbeat"></th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -395,61 +396,61 @@ details.pnl[open] > summary::before { content: "▾"; }
     </div>
     <div class="mk-grid">
       <div class="panel">
-        <div class="section-title">W2 跨市場報價
-          <span class="legend" id="w2-note">漲跌幅對前收。實線＝警報門檻，點線＝投票門檻；灰色＝過舊或抓取失敗，不計入</span></div>
+        <div class="section-title"><span data-i18n="w2.title"></span>
+          <span class="legend" id="w2-note" data-i18n="w2.note"></span></div>
         <div class="mk-body" id="w2-body"></div>
       </div>
       <div class="panel">
-        <div class="section-title">W4 籌碼・外資台指淨未平倉
-          <span class="legend">投票看的是單日變化（ΔOI），不是水位</span></div>
+        <div class="section-title"><span data-i18n="w4.title"></span>
+          <span class="legend" data-i18n="w4.note"></span></div>
         <div class="mk-body" id="w4-body"></div>
       </div>
     </div>
     <div class="panel trend-panel" id="c-panel">
-      <div class="section-title">外資籌碼走勢 vs 台指
-        <label class="trend-sym">價格 <select id="c-sym"></select></label>
-        <span class="legend">紅＝流入／買超，綠＝流出／賣超。滑鼠移到（手機點一下）某一天看當日數字，往左拖曳看更早。</span></div>
+      <div class="section-title"><span data-i18n="chips.title"></span>
+        <label class="trend-sym"><span data-i18n="th.price"></span> <select id="c-sym"></select></label>
+        <span class="legend" data-i18n="chips.legend"></span></div>
       <div class="cv" id="c-verdict"></div>
       <div id="c-body"></div>
       <div class="cday" id="c-day"></div>
-      <details class="ctable"><summary>逐日數字（表格）</summary>
+      <details class="ctable"><summary data-i18n="chips.table_sum"></summary>
         <div class="scroll-x"><table class="mini" id="c-table"></table></div></details>
       <div class="sub muted" id="c-trend-note"></div>
     </div>
     <div class="panel trend-panel">
-      <div class="section-title">情緒走勢 vs 價格
-        <label class="trend-sym">價格 <select id="n-sym"></select></label>
-        <label class="trend-sym"><input type="checkbox" id="n-logscale" checked> 壓縮刻度</label>
-        <span class="legend">K 線＝30 分鐘價格（右軸，紅漲綠跌）；線＝盤別累計情緒（左軸，每輪衰減後加總，只在評分時變動）；灰虛線＝價格動能對照（同一衰減公式套在價格變動上，等比例縮放：情緒線貼著它走＝只是在描述已發生的漲跌）；底部柱＝單輪淨值；虛線＝投票門檻；「壓縮刻度」把左軸改為對數比例（大數值被壓縮，刻度與數值仍是原始分數）。往左拖曳看更早的紀錄。</span></div>
+      <div class="section-title"><span data-i18n="news.trend_title"></span>
+        <label class="trend-sym"><span data-i18n="th.price"></span> <select id="n-sym"></select></label>
+        <label class="trend-sym"><input type="checkbox" id="n-logscale" checked> <span data-i18n="news.logscale"></span></label>
+        <span class="legend" data-i18n="news.trend_legend"></span></div>
       <div class="chart news" id="n-chart"></div>
       <div class="sub muted" id="n-trend-note"></div>
     </div>
     <div class="news-grid">
       <div class="panel">
-        <div class="section-title">今晚主要推手
-          <span class="legend">每則 ±0.5 上限，每輪衰減一次（半衰期 2 小時）</span></div>
+        <div class="section-title"><span data-i18n="news.drivers_title"></span>
+          <span class="legend" data-i18n="news.drivers_note"></span></div>
         <div class="drivers" id="n-drivers"></div>
       </div>
     </div>
     <div class="tiles" id="n-tiles"></div>
     <div class="toolbar">
-      <label>盤別 <select id="n-session"><option value="">全部</option></select></label>
-      <label>分數 <select id="n-score">
-        <option value="">全部</option>
-        <option value="0.7:">強烈偏多（≥ +0.7）</option>
-        <option value="0.001:">偏多（&gt; 0）</option>
-        <option value="0:0">中性（0）</option>
-        <option value=":-0.001">偏空（&lt; 0）</option>
-        <option value=":-0.7">強烈偏空（≤ −0.7）</option>
+      <label><span data-i18n="th.session"></span> <select id="n-session"><option value="" data-i18n="filter.all"></option></select></label>
+      <label><span data-i18n="th.score"></span> <select id="n-score">
+        <option value="" data-i18n="filter.all"></option>
+        <option value="0.7:" data-i18n="news.f_bull_strong"></option>
+        <option value="0.001:" data-i18n="news.f_bull"></option>
+        <option value="0:0" data-i18n="news.f_flat"></option>
+        <option value=":-0.001" data-i18n="news.f_bear"></option>
+        <option value=":-0.7" data-i18n="news.f_bear_strong"></option>
       </select></label>
-      <label>來源 <select id="n-source"><option value="">全部</option></select></label>
-      <label><input type="checkbox" id="n-neutral"> 顯示中性</label>
-      <span class="legend">W3 RSS 新聞評分（Gemini）。分數＝方向 × 信心，紅＝偏多、綠＝偏空。依評分輪次分組；盤別＝該則新聞投票的目標夜盤。</span>
+      <label><span data-i18n="th.source"></span> <select id="n-source"><option value="" data-i18n="filter.all"></option></select></label>
+      <label><input type="checkbox" id="n-neutral"> <span data-i18n="news.show_neutral"></span></label>
+      <span class="legend" data-i18n="news.list_note"></span>
     </div>
     <div class="panel scroll-x">
       <table id="news">
         <thead><tr>
-          <th>時間</th><th>來源</th><th>新聞</th><th class="num">分數</th><th>盤別</th>
+          <th data-i18n="th.time"></th><th data-i18n="th.source"></th><th data-i18n="th.news"></th><th class="num" data-i18n="th.score"></th><th data-i18n="th.session"></th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -462,82 +463,80 @@ details.pnl[open] > summary::before { content: "▾"; }
     <div class="panel scroll-x">
       <table id="wf">
         <thead><tr>
-          <th>狀態</th><th>工作流程</th><th>排程</th><th>最後執行</th><th>下次</th>
-          <th class="num" title="近 24 小時的執行次數（失敗次數）">24 小時</th><th>最後結果</th><th>主機</th>
+          <th data-i18n="col.status"></th><th data-i18n="wf.name"></th><th data-i18n="wf.sched"></th><th data-i18n="wf.last"></th><th data-i18n="wf.next"></th>
+          <th class="num" data-i18n-title="wf.h24_title" data-i18n="wf.h24"></th><th data-i18n="wf.result"></th><th data-i18n="wf.host"></th>
         </tr></thead>
         <tbody></tbody>
       </table>
     </div>
-    <div class="toolbar" style="margin-top:10px"><span class="legend">
-      資料來源：橋接目錄的 runs/&lt;W&gt;.jsonl（新版橋接每次執行都會記錄），沒有時改讀各橋接自己的狀態檔。
-      停滯＝錯過排程；W2 只在 08:00–05:00 執行。僅供顯示，不影響投票。</span></div>
+    <div class="toolbar" style="margin-top:10px"><span class="legend"><span data-i18n="wf.note"></span></span></div>
   </section>
 
   <section id="detail-view" hidden>
     <div class="detail-head">
-      <button id="back">← 返回總覽</button>
+      <button id="back" data-i18n="detail.back"></button>
       <h2 id="d-name"></h2>
       <span id="d-state"></span>
       <span id="d-mode"></span>
       <span class="sub" id="d-strategy"></span>
       <span id="d-pending"></span>
       <span class="controls" id="d-controls" hidden>
-        <span class="sub" id="d-controls-hint" hidden>GUI 機器人，請在程式中操作</span>
-        <button class="primary" id="btn-paper">改為模擬</button>
-        <button class="danger" id="btn-auto">改為實單</button>
-        <button class="danger" id="btn-stop">停止機器人</button>
+        <span class="sub" id="d-controls-hint" hidden data-i18n="ctrl.gui"></span>
+        <button class="primary" id="btn-paper" data-i18n="ctrl.paper"></button>
+        <button class="danger" id="btn-auto" data-i18n="ctrl.auto"></button>
+        <button class="danger" id="btn-stop" data-i18n="ctrl.stop"></button>
       </span>
     </div>
     <div class="tiles" id="d-tiles"></div>
     <div class="panel" id="d-regime" hidden style="margin-bottom:16px">
-      <div class="section-title"><span>盤勢切換</span><span class="legend" id="d-regime-note"></span></div>
+      <div class="section-title"><span data-i18n="detail.regime"></span><span class="legend" id="d-regime-note"></span></div>
       <div class="regime-body" id="d-regime-body"></div>
     </div>
     <div class="panel">
       <div class="section-title">
-        <span>K 線</span>
+        <span data-i18n="detail.kline"></span>
         <span class="seg" id="d-iv">
-          <button data-iv="60">1分</button><button data-iv="300">5分</button>
-          <button data-iv="900">15分</button><button data-iv="1800">30分</button>
-          <button data-iv="3600">60分</button>
+          <button data-iv="60" data-i18n="iv.1"></button><button data-iv="300" data-i18n="iv.5"></button>
+          <button data-iv="900" data-i18n="iv.15"></button><button data-iv="1800" data-i18n="iv.30"></button>
+          <button data-iv="3600" data-i18n="iv.60"></button>
         </span>
-        <span class="legend">▲ 進場　▼ 出場（時間為台北時間）　往左拖曳載入更早的 K 線</span>
-        <span class="legend" id="d-band-legend" hidden>底部色帶＝盤勢：<span class="rg up">趨勢向上</span> <span class="rg down">趨勢向下</span> <span class="rg range">盤整</span> <span class="rg trans">轉換中</span></span>
-        <span class="legend" id="d-loading" hidden>載入中…</span>
+        <span class="legend" data-i18n="detail.legend"></span>
+        <span class="legend" id="d-band-legend" hidden><span data-i18n="detail.band"></span><span class="rg up" data-i18n="regime.up"></span> <span class="rg down" data-i18n="regime.down"></span> <span class="rg range" data-i18n="regime.range"></span> <span class="rg trans" data-i18n="regime.trans"></span></span>
+        <span class="legend" id="d-loading" hidden data-i18n="detail.loading"></span>
       </div>
       <div class="chart" id="d-chart"></div>
-      <div class="empty" id="d-chart-empty" hidden>沒有 K 線資料</div>
+      <div class="empty" id="d-chart-empty" hidden data-i18n="detail.no_bars"></div>
     </div>
     <div class="panel" style="margin-top:16px">
-      <div class="section-title"><span>損益走勢（每交易日累計）</span>
+      <div class="section-title"><span data-i18n="detail.pnl_title"></span>
         <span class="pnl-legend" id="d-pnl-legend"></span>
-        <label class="pnl-opt" title="左軸：此機器人商品每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）"><input type="checkbox" id="d-pnl-mkt" checked> 疊加台指期走勢</label>
-        <span class="legend">點選任一點只看該交易日的交易</span></div>
+        <label class="pnl-opt" data-i18n-title="pnl.mkt_title_bot"><input type="checkbox" id="d-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label>
+        <span class="legend" data-i18n="detail.pnl_hint"></span></div>
       <div class="chart pnl-chart" id="d-pnl"></div>
-      <div class="empty" id="d-pnl-empty" hidden>尚無已平倉交易</div>
+      <div class="empty" id="d-pnl-empty" hidden data-i18n="pnl.empty"></div>
     </div>
     <div class="grid2">
       <div class="panel">
-        <div class="section-title">累計已實現損益</div>
+        <div class="section-title" data-i18n="detail.equity"></div>
         <div class="chart small" id="d-equity"></div>
-        <div class="empty" id="d-equity-empty" hidden>尚無已平倉交易</div>
+        <div class="empty" id="d-equity-empty" hidden data-i18n="pnl.empty"></div>
       </div>
       <div class="panel">
         <div class="tabs" id="d-tabs">
-          <button data-tab="trades" class="on">交易紀錄</button>
-          <button data-tab="decisions">決策紀錄</button>
-          <button data-tab="log">日誌</button>
+          <button data-tab="trades" class="on" data-i18n="tab.trades"></button>
+          <button data-tab="decisions" data-i18n="tab.decisions"></button>
+          <button data-tab="log" data-i18n="tab.log"></button>
         </div>
         <div class="scroll wide" data-pane="trades"><table id="d-trades"><thead><tr>
-          <th>方向</th><th>進場時間</th><th class="num">進場價</th><th>出場時間</th>
-          <th class="num">出場價</th><th class="num">模擬損益</th><th class="num">實單損益</th><th>出場原因</th><th>來源</th>
+          <th data-i18n="th.side"></th><th data-i18n="th.entry_t"></th><th class="num" data-i18n="th.entry_p"></th><th data-i18n="th.exit_t"></th>
+          <th class="num" data-i18n="th.exit_p"></th><th class="num" data-i18n="th.sim_pnl"></th><th class="num" data-i18n="th.real_pnl"></th><th data-i18n="th.exit_why"></th><th data-i18n="th.source"></th>
         </tr></thead><tbody></tbody></table></div>
         <div class="scroll wide" data-pane="decisions" hidden><table id="d-decisions"><thead><tr>
-          <th>K 線時間</th><th>動作</th><th>方向</th><th class="num">價格</th><th>原因</th>
+          <th data-i18n="th.bar_t"></th><th data-i18n="th.action"></th><th data-i18n="th.side"></th><th class="num" data-i18n="th.price"></th><th data-i18n="th.reason"></th>
         </tr></thead><tbody></tbody></table></div>
         <div class="scroll" data-pane="log" hidden>
           <div class="section-title"><span class="sub" id="d-logfile"></span>
-            <span class="legend">敏感資訊（頻道 ID、帳號）已遮蔽</span></div>
+            <span class="legend" data-i18n="log.redacted"></span></div>
           <pre class="log" id="d-log"></pre>
         </div>
       </div>
@@ -547,7 +546,7 @@ details.pnl[open] > summary::before { content: "▾"; }
 <dialog id="dlg"><form method="dialog" class="dlg" id="dlg-form">
   <h3 id="dlg-title"></h3>
   <div id="dlg-body"></div>
-  <div class="row"><button value="cancel" formnovalidate>取消</button>
+  <div class="row"><button value="cancel" formnovalidate data-i18n="dlg.cancel"></button>
     <button id="dlg-ok" value="ok"></button></div>
 </form></dialog>
 <div class="toast" id="toast" hidden></div>
@@ -569,20 +568,1079 @@ function loadCdnCharts() {
 <script>
 "use strict";
 
+const DEFAULT_LANG = "en";
+let LANG = DEFAULT_LANG;
+function readLang() {
+  try {
+    const v = localStorage.getItem("dashboardLang");
+    if (v === "zh" || v === "en") return v;
+  } catch (e) { /* private mode */ }
+  return DEFAULT_LANG;
+}
+function t(key, params) {
+  const bag = I18N[LANG] || I18N.en;
+  let s = bag[key];
+  if (s == null) s = I18N.en[key];
+  if (s == null) return key;
+  if (params) {
+    for (const k in params) {
+      if (Object.prototype.hasOwnProperty.call(params, k)) {
+        s = s.split("{" + k + "}").join(params[k] == null ? "" : String(params[k]));
+      }
+    }
+  }
+  return s;
+}
+const I18N = {
+  zh: {
+    "state.running": "運作中",
+    "state.no_hb": "無心跳・無法確認",
+    "state.lagging": "延遲",
+    "state.unknown": "狀態不明",
+    "state.hung": "⚠ 卡住",
+    "state.crashed": "⚠ 異常終止",
+    "state.stopped": "已停止",
+    "mode.paper": "模擬",
+    "mode.semi": "半自動・實單",
+    "mode.auto": "全自動・實單",
+    "side.long": "多",
+    "side.short": "空",
+    "act.entry": "進場訊號",
+    "act.fill": "進場成交",
+    "act.close": "平倉",
+    "act.exit": "出場",
+    "act.force": "強制平倉",
+    "act.real_exit": "實單出場確認",
+    "act.skip": "實單略過",
+    "act.timeout": "實單確認逾時",
+    "act.blocked": "實單被擋",
+    "act.sig_blocked": "訊號被擋",
+    "act.news": "新聞抑制",
+    "exit.session": "收盤平倉",
+    "exit.stop": "停損",
+    "exit.tp": "停利",
+    "exit.limit": "限價出場",
+    "exit.manual": "手動平倉",
+    "src.real": "實單",
+    "regime.up": "趨勢向上",
+    "regime.down": "趨勢向下",
+    "regime.range": "盤整",
+    "regime.trans": "轉換中",
+    "rg.hold": "維持",
+    "rg.sit": "空手觀望",
+    "rg.long": "啟用多方",
+    "rg.short": "啟用空方",
+    "rg.long_half": "多方（半倉）",
+    "rg.short_half": "空方（半倉）",
+    "leg.long": "多方",
+    "leg.short": "空方",
+    "slot.night": "夜盤",
+    "slot.day": "日盤",
+    "regime.unknown": "未判斷",
+    "ago.s": " 秒前",
+    "ago.m": " 分鐘前",
+    "ago.h": " 小時前",
+    "ago.d": " 天前",
+    "pos.flat": "空手",
+    "pos.held_title": "持有部位",
+    "col.position": "持倉",
+    "price.real_prefix": "實際 ",
+    "req.prefix": "切換",
+    "req.sent_suffix": "：已送出，等待機器人",
+    "req.stopping": "停止中…",
+    "req.queued_prefix": "待切換",
+    "real.no_trusted": "無可信資料",
+    "real.fees": "未扣手續費及期交稅",
+    "th.real_pnl": "實單損益",
+    "tile.real_pnl": "實單累計損益",
+    "col.day_real": "本交易日實單",
+    "tile.slip": "滑價（實單−模擬）",
+    "tile.real_note": "實單備註",
+    "trade.est": " 估",
+    "trade.unreliable": "不可靠",
+    "trade.no_price": "無成交價",
+    "vote.up": "↑ 趨勢向上",
+    "vote.down": "↓ 趨勢向下",
+    "bias.bear": "偏空",
+    "bias.bull": "偏多",
+    "sev.critical": "嚴重",
+    "sev.high": "高",
+    "sev.mid": "中",
+    "sev.low": "低",
+    "vote.unread": "投票資訊無法讀取",
+    "vote.no_news": "此機器人未啟用 --news，不讀取外部投票",
+    "vote.stale": "停滯",
+    "vote.will_expire": "（將失效）",
+    "vote.expired_open": "過期（",
+    "vote.none": "無投票",
+    "vote.stale_mark": "⚠ 停滯　",
+    "vote.last_prefix": "最後檢查 ",
+    "vote.no_settings": "找不到投票設定（安裝目錄的 settings.yaml news.regime_vote_path）",
+    "brk.fired": "新聞斷路器：已觸發",
+    "brk.since_prefix": "自 ",
+    "brk.blocks": "目前方向暫停交易",
+    "brk.other_only": "目前方向不受影響（只擋相反方向）",
+    "brk.ok": "新聞斷路器：正常",
+    "brk.event_prefix": "事件暫停：",
+    "bias.flat": "中性",
+    "w.w2": "W2 跨市場",
+    "w.w3": "W3 新聞",
+    "w.w4": "W4 籌碼",
+    "chips.agree_in": "期現同向流入",
+    "chips.agree_out": "期現同向流出",
+    "chips.diverge": "期現背離",
+    "chips.hedge_tail": "多半是避險",
+    "chips.fut_in": "只有期貨流入",
+    "chips.spot_quiet": "現貨沒跟",
+    "chips.fut_out": "只有期貨流出",
+    "chips.eq_in": "只有現貨買超",
+    "chips.fut_quiet": "期貨沒跟",
+    "chips.eq_out": "只有現貨賣超",
+    "chips.quiet": "沒有明顯進出",
+    "chips.inflow": "流入",
+    "chips.outflow": "流出",
+    "chips.buy": "買超",
+    "chips.sell": "賣超",
+    "until.soon": "（即將）",
+    "until.tmr": "（明天）",
+    "dlg.stop_body": "機器人會在數秒內正常停止。停止後不會自動重啟，需要重新部署。",
+    "dlg.type_name": "請輸入機器人名稱以確認：",
+    "dlg.stop_ok": "停止",
+    "dlg.auto_warn": "改為實單後，機器人會用真實帳戶自動下單，可能造成實際虧損。",
+    "dlg.auto_checks": "機器人會先查詢帳戶持倉：帳戶已有任何未平倉部位、帳戶淨損益（券商權益數回報）已超過下方的每日虧損上限、查詢失敗或逾時、等待成交中或重播歷史時，都會拒絕切換。結果會顯示在頁面上。",
+    "dlg.auto_restart": "重新啟動後會回到命令列指定的模式（--mode），這次切換與虧損上限都不會保留。",
+    "dlg.loss_label": "每日虧損上限（新台幣）：",
+    "dlg.loss_ph": "例如 20000",
+    "dlg.type_name_short": "請輸入機器人名稱：",
+    "dlg.type_ack": "並輸入「實單」：",
+    "dlg.ack_ph": "實單",
+    "ctrl.auto": "改為實單",
+    "dlg.paper_lead": "改為模擬後不再送出實單。",
+    "dlg.paper_soon": "數秒內套用。",
+    "dlg.paper_block": "有持倉、等待成交或重播歷史時，機器人會拒絕切換。",
+    "dlg.paper_restart": "重新啟動後會回到命令列指定的模式（--mode），儀表板的切換不會保留。",
+    "ctrl.paper": "改為模擬",
+    "toast.bad_json": "伺服器回應無法解析",
+    "toast.sent": "已送出",
+    "toast.failed": "操作失敗",
+    "toast.offline": "無法連線到監控伺服器",
+    "header.host_prefix": "主機：",
+    "mkt.degraded": "休市判斷不可用（假日曆異常）",
+    "mkt.closed": "休市中",
+    "trades.filter_prefix": "篩選：",
+    "trades.not_in_list": "此交易日的交易不在最近的清單內",
+    "trades.none_closed": "此交易日沒有平倉交易",
+    "trades.empty": "尚無交易",
+    "trades.real_prefix": "　實單 ",
+    "trades.no_real": "　本交易日無可信實單",
+    "trades.older": "先前",
+    "tile.attention": "需要注意",
+    "tile.holding": "持倉中",
+    "tile.real_bots": "實單機器人",
+    "tile.unreal_pnl": "未實現損益",
+    "col.day": "本交易日",
+    "tile.sim_pnl": "模擬累計損益",
+    "fleet.empty": "目前沒有機器人",
+    "hb.last_prefix": "最後活動 ",
+    "fleet.regime": "盤勢",
+    "regime.lock": "🔒 方向鎖定",
+    "fleet.news_on": "新聞抑制中",
+    "col.bot": "機器人",
+    "col.mode": "模式",
+    "col.unreal": "未實現",
+    "col.sim": "模擬累計",
+    "col.real": "實單累計",
+    "col.trades": "交易數",
+    "col.win": "勝率",
+    "col.decision": "最後決策",
+    "col.heartbeat": "心跳",
+    "fleet.read_fail": "資料讀取失敗",
+    "filter.all": "全部",
+    "news.tile_count": "新聞則數",
+    "news.tile_bias": "偏多 / 偏空 / 中性",
+    "news.tile_net": "計票分數合計",
+    "news.net_prefix": "原始分數加總 ",
+    "news.net_sub": "每則先限縮至 ±0.5，再乘該輪 run_scale（與投票相同），未含衰減",
+    "news.tile_last": "最後評分",
+    "news.missing_log": "找不到新聞紀錄的位置：請確認 settings.yaml 的 news 區段，或以 --news-log 指定",
+    "news.empty": "尚無新聞紀錄。W3 評分器更新到新版後，每次評分都會累積在這裡",
+    "news.only_neutral": "只有中性新聞，勾選「顯示中性」查看",
+    "news.no_match": "沒有符合篩選條件的新聞",
+    "th.time": "時間",
+    "news.scored_prefix": "評分於 ",
+    "th.source": "來源",
+    "news.new": "新",
+    "th.score": "分數",
+    "th.session": "盤別",
+    "pulse.no_settings": "找不到 news 設定（settings.yaml 的 news 區段）",
+    "pulse.unavailable": "市場脈動無法讀取",
+    "pulse.peak_prefix": "本盤峰值 ",
+    "pulse.no_file": "W3 狀態檔不存在",
+    "pulse.hold": "休市・評分中、投票暫緩",
+    "pulse.hit_bull": "已達門檻・偏多投票",
+    "pulse.hit_bear": "已達門檻・偏空投票",
+    "pulse.not_scored": "（今晚尚未評分）",
+    "pulse.health_fail": "評分失敗",
+    "pulse.expired": "過期",
+    "pulse.check_prefix": "檢查 ",
+    "pulse.votes": "外部投票",
+    "pulse.no_vote_settings": "找不到投票設定",
+    "news.calendar": "行事曆",
+    "news.no_events_path": "未設定 news.events_path",
+    "news.no_events": "近期無事件",
+    "w2.not_set": "未設定 news.signal_path",
+    "w2.no_file": "W2 尚未寫出報價檔（crossmarket_quotes.json）：橋接主機上的程式更新後才會出現逐檔報價。",
+    "w2.last_prefix": "最後一輪 ",
+    "w2.idle": "閒置（05:00–08:00）",
+    "w2.updated_prefix": "更新 ",
+    "w2.quorum_bull": "達票數・偏多",
+    "w2.quorum_bear": "達票數・偏空",
+    "w2.fired_prefix": "最後觸發 ",
+    "w2.brk_up": "破上",
+    "w2.brk_down": "破下",
+    "w2.px_prefix": "價 ",
+    "w2.prev_prefix": " / 前收 ",
+    "w2.no_px": "無報價",
+    "w4.not_set": "未設定 news.regime_vote_path",
+    "w4.no_file": "找不到 W4 狀態檔（.chips_state.json）",
+    "w4.delta": "單日變化 ΔOI",
+    "w4.retry": "待重試",
+    "th.date": "日期",
+    "th.net_oi": "淨未平倉",
+    "th.eq": "外資現貨",
+    "th.decision": "決策",
+    "w4.yi_suffix": " 億",
+    "th.reason": "原因",
+    "w4.no_days": "逐日決策紀錄要等 W4 更新到新版才會出現。",
+    "wf.no_settings": "找不到 news 設定（settings.yaml 的 news 區段），無法定位橋接目錄",
+    "wf.host_prefix": "本機 ",
+    "wf.host_title": "寫入 runs/*.jsonl 的主機",
+    "wf.host_same": "資料主機＝本機",
+    "wf.host_old_title": "舊版橋接不記錄主機",
+    "wf.host_unknown": "資料主機：未記錄",
+    "wf.all_stale": "⚠ 所有橋接資料都已停滯：這台主機的橋接目錄可能已凍結，排程在另一台主機執行。請改看橋接主機上的儀表板。",
+    "wf.name": "工作流程",
+    "wf.sched": "排程",
+    "wf.last": "最後執行",
+    "wf.next": "下次",
+    "wf.h24": "24 小時",
+    "wf.no_runs_title": "舊版橋接不記錄每次執行",
+    "wf.host": "主機",
+    "drv.empty": "今晚尚無偏多或偏空的新聞",
+    "drv.up": "撐多",
+    "drv.down": "壓空",
+    "news.th_bull": "偏多門檻",
+    "news.th_bear": "偏空門檻",
+    "news.no_runs": "尚無評分紀錄",
+    "news.no_symbol": "無價格資料",
+    "chips.no_rows": "尚無 W4 逐日紀錄",
+    "chips.unknown": "資料不足",
+    "chips.fut_prefix": "外資期貨 ",
+    "chips.eq_prefix": "現貨 ",
+    "chips.src_live": "即時",
+    "chips.src_state": "狀態檔",
+    "chips.src_log": "日誌回補",
+    "chips.src_web": "官網回補",
+    "chips.q_px": "台指：漲還是跌？",
+    "chips.u_px": "日盤 K 線・點",
+    "chips.q_fut": "外資期貨：進場還是出場？",
+    "chips.u_fut": "每日未平倉變化（ΔOI）・口",
+    "chips.q_eq": "外資現貨：買超還是賣超？",
+    "chips.u_eq": "每日買賣超・億元",
+    "chips.ma5": "5日均",
+    "chips.key_vote": "W4 投多／空",
+    "chips.key_hedge": "避險（期現背離，不投）",
+    "chips.key_settle": "結算日",
+    "chips.key_ma": "實線＝近 5 日平均",
+    "th.tx_close": "台指收",
+    "th.doi_lots": "ΔOI（口）",
+    "th.ma5_lots": "5日均（口）",
+    "th.eq_yi": "現貨（億）",
+    "th.ma5_yi": "5日均（億）",
+    "chips.hedge_novote": "避險・不投票",
+    "chips.settle_mark": "（結算日）",
+    "chips.close_prefix": "收 ",
+    "chips.no_price": "無價格",
+    "chips.unit_yi": "億",
+    "chips.ma_prefix": "5日均 ",
+    "chips.unit_lot": "口",
+    "chips.day_prefix": "當日 ",
+    "chips.no_w4_day": "這天沒有 W4 紀錄",
+    "chips.settle_note": "結算日：到期契約退出，ΔOI 會機械性跳動",
+    "tile.last": "最新價",
+    "tile.trades_win": "交易數 / 勝率",
+    "dec.empty": "尚無決策紀錄",
+    "log.file_prefix": "檔案：",
+    "log.last_open": "（最後 ",
+    "log.lines": " 行）",
+    "log.none": "沒有日誌",
+    "rg.now": "目前盤勢",
+    "rg.active": "執行中",
+    "rg.applied_prefix": "✓ 已套用",
+    "rg.not_applied": "尚未套用",
+    "rg.confirm": "確認進度",
+    "rg.switch": "多空切換",
+    "rg.keeps": "目前部位照常交易",
+    "rg.can_switch": "可切換",
+    "rg.latest": "最近判斷",
+    "rg.manual_prefix": "手動指定：",
+    "feat.atr": "ATR 比 ",
+    "feat.slope": "EMA 斜率 ",
+    "feat.close": "收盤 / EMA50 ",
+    "feat.votes": "外部投票 ",
+    "feat.none": "無",
+    "feat.news": "新聞 ",
+    "feat.on": "啟用",
+    "feat.off": "未啟用",
+    "rg.flags_ok": "監控檢查：無異常",
+    "rg.no": "否",
+    "th.eff": "有效盤勢",
+    "th.raw": "原始",
+    "th.conf": "確認",
+    "th.strat": "執行策略",
+    "th.applied": "已套用",
+    "th.votes": "投票",
+    "th.pnl": "損益",
+    "th.ntrades": "交易",
+    "rg.no_rows": "尚無紀錄",
+    "rg.note": "與每日監控相同的檢查規則",
+    "pnl.filtering": "篩選中",
+    "pnl.since_title": "自本次部署起：只含這次部署的 session.json，重新部署後從零開始",
+    "pnl.since": "自本次部署起",
+    "pnl.sim": "模擬 ",
+    "pnl.day_open": "（該交易日 ",
+    "pnl.real_title": "只計入進出場皆有實際成交價的交易（real）",
+    "pnl.real": "實單 ",
+    "pnl.est_title": "含估算＝缺一邊成交價時以模擬價代替（實單累計磚的算法）",
+    "pnl.est": "含估算 ",
+    "pnl.excluded_title": "估算、不可信、缺成交價的實單交易不畫在實單線上",
+    "pnl.no_real": "無可確認成交價的實單",
+    "pnl.mkt_title": "左軸 K 棒：每交易日一根，夜盤 15:00 開盤到隔日日盤 13:45 收盤，與損益同一個交易日。漲跌＝收盤對前一交易日收盤；前一交易日沒有報價時不顯示",
+    "pnl.chg_na": "漲跌 —",
+    "pnl.intraday": "（盤中）",
+    "mark.long": "多 ",
+    "mark.short": "空 ",
+    "mark.exit": "出 ",
+    "news.gemini_prefix": "Gemini：",
+    "wd.0": "日",
+    "wd.1": "一",
+    "wd.2": "二",
+    "wd.3": "三",
+    "wd.4": "四",
+    "wd.5": "五",
+    "wd.6": "六",
+    "regime.pause_title": "翻轉次數過多，暫停切換多空方向：目前部位照常交易，轉為盤整（空手）仍會套用。還鎖定 {p0} 夜。",
+    "pos.size": "{p0} {p1} 口 @ {p2}",
+    "req.checking": "切換{p0}：檢查帳戶持倉中…",
+    "req.no_reply": "切換{p0}：機器人未回覆檢查結果",
+    "req.switched": "已切換為{p0}",
+    "req.refused": "切換{p0}被拒：{p1}",
+    "real.excluded_title": "{p0} 筆實單價格不可靠或缺失，不計入",
+    "real.title": "{p0} 筆實單（含估 {p1}）；滑價 {p2}{p3}",
+    "real.day_title": "{p0} 筆實單於本交易日平倉（雙邊皆有可信成交價）",
+    "real.bad_price": "{p0} 筆成交價不可靠（{p1} 前記錄或價格異常）",
+    "real.missing_n": "{p0} 筆無成交價",
+    "real.excluded_note": "不計入：{p0}",
+    "real.count_tail": "{p0} 筆實單{p1}",
+    "real.est_n": "（含估 {p0}）",
+    "real.n_fills": "{p0} 筆",
+    "real.slip_sub": "同批交易模擬 {p0}{p1}",
+    "vote.next": "外部投票（下一次分類 {p0} 使用；過期的不計入）",
+    "vote.consumed": "上次分類（{p0}）消耗的投票：{p1}",
+    "vote.rule": "（規則 {p0}）",
+    "brk.bars": "近 24 小時被新聞抑制 {p0} 根 K 棒",
+    "news.conf": "{p0}・信心 {p1}",
+    "chips.lots": "{p0} 口",
+    "chips.yi": "{p0} 億",
+    "chips.flat": "持平（{p0}）",
+    "until.min": "（{p0} 分後）",
+    "until.hour": "（{p0} 小時後）",
+    "w2.bar_title": "警報 {p0}% / +{p1}%・投票 {p2}% / +{p3}%",
+    "w4.spark": "{p0} {p1} → {p2} {p3}（最低 {p4}，最高 {p5}）",
+    "dlg.stop_title": "停止 {p0}？",
+    "dlg.stop_real": "這是實單機器人且持有 {p0} {p1} 口：停止時會以市價送出實單平倉。",
+    "dlg.auto_title": "將 {p0} 改為實單（全自動）？",
+    "dlg.paper_title": "將 {p0} 改為模擬？",
+    "dlg.paper_extra": "（最長約 {p0} 分鐘）",
+    "mkt.day": "日盤交易中・{p0} 收盤",
+    "mkt.night": "夜盤交易中・{p0} 收盤",
+    "header.updated": "資料更新：{p0}（{p1}）",
+    "trades.filter": "{p0} 交易日（{p1} 筆）✕",
+    "trades.n_paren": "（{p0} 筆）",
+    "trades.today_n": "本交易日（{p0} 筆）",
+    "hb.wait": "（等待 {p0}）",
+    "news.extra_neutral": "・另 {p0} 則中性",
+    "news.group": "{p0} 評分・{p1}・本輪 {p2} → 累計 {p3}{p4}",
+    "pulse.w3_fail_a": "⚠ W3 新聞評分失敗（連續 {p0} 輪）：{p1}",
+    "pulse.w3_fail_b": "。最後成功 {p0}；投票已停止更新。",
+    "pulse.w3_stale": "⚠ W3 新聞評分器已停滯（最後檢查 {p0}）：排程可能沒有執行。",
+    "pulse.threshold": "門檻 ±{p0}",
+    "pulse.neutral_gap": "中性・距門檻 {p0}",
+    "pulse.gauge_head": "W3 新聞情緒・{p0}",
+    "pulse.erode": "回落：峰值 {p0}",
+    "pulse.partial": "部分權重 {p0} 則",
+    "pulse.votes_for": "外部投票（{p0} 分類使用）",
+    "pulse.momentum": "近 {p0} 輪動能 ",
+    "pulse.round": "上輪 抓取 {p0}・新 {p1}・評分 {p2}",
+    "pulse.skipped": "・略過 {p0}",
+    "w2.quorum": "票數（需 {p0} 檔同向）",
+    "w2.up_n": "漲 {p0}",
+    "w2.down_n": "跌 {p0}",
+    "w2.fetch_fail": "抓取失敗 {p0} 檔",
+    "w2.age": "・報價 {p0}",
+    "w2.th_fresh": "±{p0}・票 ±{p1}",
+    "w4.net": "淨未平倉（{p0}）",
+    "w4.lots_check": "口數・最後檢查 {p0}",
+    "w4.decision": "W4 決策（{p0} 資料 → {p1}）",
+    "wf.host_foreign": "資料主機：{p0}（不是本機）",
+    "wf.fail_n": "（失敗 {p0}）",
+    "drv.weight": "剩餘權重 {p0}%",
+    "drv.meta": " {p0}・{p1}・原始 {p2}",
+    "drv.total": "推手合計 ≈ {p0}（{p1} 輪評分）",
+    "drv.rest": "其餘 {p0} 則合計 {p1}",
+    "news.trend_note": "{p0} 輪評分・{p1} 根 K 線（{p2}）・{p3} 起",
+    "chips.window": "近 {p0} 日累計（到 {p1}）",
+    "chips.trend_note": "{p0} 個交易日（{p1}）・{p2} 根日 K（{p3}）・{p4} 起",
+    "chips.key_band_fut": "灰帶＝±{p0} 口內，太弱不投票",
+    "chips.key_strong": "虛線＝±{p0} 口，強訊號",
+    "chips.key_band_eq": "灰帶＝±{p0} 億內，不算確認",
+    "detail.tf": "・{p0} 分 K 策略",
+    "rg.next": "下一盤計畫{p0}",
+    "rg.streak": "連續 {p0} 夜・最近原始判斷：{p1}",
+    "rg.lock_left": "還鎖定 {p0} 夜（至第 {p1} 夜，目前第 {p2} 夜）",
+    "pnl.day": "{p0} 交易日",
+    "pnl.cum_to": "累計至 {p0}",
+    "pnl.day_n": "，{p0} 筆）",
+    "pnl.excluded": "未計入實單線：估算 {p0}・不可信 {p1}・缺價 {p2}",
+    "pnl.close": "收 {p0} ",
+    "app.title": "機器人監控",
+    "nav.bots": "機器人",
+    "nav.news": "新聞訊號",
+    "nav.workflows": "工作流程",
+    "header.loading": "讀取中…",
+    "banner.offline": "無法連線到監控伺服器，畫面上的資料可能已過時。",
+    "fleet.pnl_title": "全隊損益走勢（每交易日累計）",
+    "pnl.mkt_title_fleet": "左軸：台指期每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
+    "pnl.overlay": "疊加台指期走勢",
+    "pnl.empty": "尚無已平倉交易",
+    "fleet.show_retired": "顯示已停用的機器人",
+    "fleet.hint": "點選任一列查看圖表、交易與日誌。損益顏色：紅＝獲利、綠＝虧損。",
+    "col.status": "狀態",
+    "col.day_title": "自最近一次夜盤開盤（15:00）起",
+    "col.sim_title": "模擬成交價計算",
+    "col.real_title": "實際成交價計算，未扣手續費及期交稅",
+    "col.day_real_title": "自最近一次夜盤開盤（15:00）起平倉的實單損益。僅計入進出場皆有可信成交價的交易，不含估算；未扣手續費及期交稅",
+    "w2.title": "W2 跨市場報價",
+    "w2.note": "漲跌幅對前收。實線＝警報門檻，點線＝投票門檻；灰色＝過舊或抓取失敗，不計入",
+    "w4.title": "W4 籌碼・外資台指淨未平倉",
+    "w4.note": "投票看的是單日變化（ΔOI），不是水位",
+    "chips.title": "外資籌碼走勢 vs 台指",
+    "th.price": "價格",
+    "chips.legend": "紅＝流入／買超，綠＝流出／賣超。滑鼠移到（手機點一下）某一天看當日數字，往左拖曳看更早。",
+    "chips.table_sum": "逐日數字（表格）",
+    "news.trend_title": "情緒走勢 vs 價格",
+    "news.logscale": "壓縮刻度",
+    "news.trend_legend": "K 線＝30 分鐘價格（右軸，紅漲綠跌）；線＝盤別累計情緒（左軸，每輪衰減後加總，只在評分時變動）；灰虛線＝價格動能對照（同一衰減公式套在價格變動上，等比例縮放：情緒線貼著它走＝只是在描述已發生的漲跌）；底部柱＝單輪淨值；虛線＝投票門檻；「壓縮刻度」把左軸改為對數比例（大數值被壓縮，刻度與數值仍是原始分數）。往左拖曳看更早的紀錄。",
+    "news.drivers_title": "今晚主要推手",
+    "news.drivers_note": "每則 ±0.5 上限，每輪衰減一次（半衰期 2 小時）",
+    "news.f_bull_strong": "強烈偏多（≥ +0.7）",
+    "news.f_bull": "偏多（> 0）",
+    "news.f_flat": "中性（0）",
+    "news.f_bear": "偏空（< 0）",
+    "news.f_bear_strong": "強烈偏空（≤ −0.7）",
+    "news.show_neutral": "顯示中性",
+    "news.list_note": "W3 RSS 新聞評分（Gemini）。分數＝方向 × 信心，紅＝偏多、綠＝偏空。依評分輪次分組；盤別＝該則新聞投票的目標夜盤。",
+    "th.news": "新聞",
+    "wf.h24_title": "近 24 小時的執行次數（失敗次數）",
+    "wf.result": "最後結果",
+    "wf.note": "資料來源：橋接目錄的 runs/<W>.jsonl（新版橋接每次執行都會記錄），沒有時改讀各橋接自己的狀態檔。停滯＝錯過排程；W2 只在 08:00–05:00 執行。僅供顯示，不影響投票。",
+    "detail.back": "← 返回總覽",
+    "ctrl.gui": "GUI 機器人，請在程式中操作",
+    "ctrl.stop": "停止機器人",
+    "detail.regime": "盤勢切換",
+    "detail.kline": "K 線",
+    "iv.1": "1分",
+    "iv.5": "5分",
+    "iv.15": "15分",
+    "iv.30": "30分",
+    "iv.60": "60分",
+    "detail.legend": "▲ 進場　▼ 出場（時間為台北時間）　往左拖曳載入更早的 K 線",
+    "detail.band": "底部色帶＝盤勢：",
+    "detail.loading": "載入中…",
+    "detail.no_bars": "沒有 K 線資料",
+    "detail.pnl_title": "損益走勢（每交易日累計）",
+    "pnl.mkt_title_bot": "左軸：此機器人商品每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
+    "detail.pnl_hint": "點選任一點只看該交易日的交易",
+    "detail.equity": "累計已實現損益",
+    "tab.trades": "交易紀錄",
+    "tab.decisions": "決策紀錄",
+    "tab.log": "日誌",
+    "th.side": "方向",
+    "th.entry_t": "進場時間",
+    "th.entry_p": "進場價",
+    "th.exit_t": "出場時間",
+    "th.exit_p": "出場價",
+    "th.sim_pnl": "模擬損益",
+    "th.exit_why": "出場原因",
+    "th.bar_t": "K 線時間",
+    "th.action": "動作",
+    "log.redacted": "敏感資訊（頻道 ID、帳號）已遮蔽",
+    "dlg.cancel": "取消",
+    "lang.en": "EN",
+    "lang.zh": "中文",
+    "sep.list": "、",
+    "dlg.paper_bar": "會在下一根策略 K 棒時套用{p0}。",
+    "rg.next_extra": "（依 {p0} 夜盤判斷）",
+    "chips.day_fmt": "{p0}（{p1}）",
+    "w2.why": "\n{p0}：{p1}",
+    "detail.name": "{p0}（{p1}）",
+    "news.src_n": "{p0}（{p1}）",
+    "pnl.pct": "（{p0}%）",
+  },
+  en: {
+    "state.running": "Running",
+    "state.no_hb": "No heartbeat · unconfirmed",
+    "state.lagging": "Lagging",
+    "state.unknown": "Unknown",
+    "state.hung": "⚠ Hung",
+    "state.crashed": "⚠ Crashed",
+    "state.stopped": "Stopped",
+    "mode.paper": "Paper",
+    "mode.semi": "Semi-auto · real",
+    "mode.auto": "Full-auto · real",
+    "side.long": "Long",
+    "side.short": "Short",
+    "act.entry": "Entry signal",
+    "act.fill": "Entry filled",
+    "act.close": "Close",
+    "act.exit": "Exit",
+    "act.force": "Force close",
+    "act.real_exit": "Real exit confirmed",
+    "act.skip": "Real order skipped",
+    "act.timeout": "Real-order confirm timed out",
+    "act.blocked": "Real order blocked",
+    "act.sig_blocked": "Signal blocked",
+    "act.news": "News suppressed",
+    "exit.session": "Session-end close",
+    "exit.stop": "Stop",
+    "exit.tp": "Take profit",
+    "exit.limit": "Limit exit",
+    "exit.manual": "Manual close",
+    "src.real": "Real",
+    "regime.up": "Trending up",
+    "regime.down": "Trending down",
+    "regime.range": "Range",
+    "regime.trans": "Transitional",
+    "rg.hold": "Hold",
+    "rg.sit": "Sit out",
+    "rg.long": "Deploy long",
+    "rg.short": "Deploy short",
+    "rg.long_half": "Long (half size)",
+    "rg.short_half": "Short (half size)",
+    "leg.long": "Long",
+    "leg.short": "Short",
+    "slot.night": "Night",
+    "slot.day": "Day",
+    "regime.unknown": "Not classified",
+    "ago.s": "s ago",
+    "ago.m": "m ago",
+    "ago.h": "h ago",
+    "ago.d": "d ago",
+    "pos.flat": "Flat",
+    "pos.held_title": "Open position",
+    "col.position": "Position",
+    "price.real_prefix": "Actual ",
+    "req.prefix": "Switch to ",
+    "req.sent_suffix": ": sent, waiting for the bot",
+    "req.stopping": "Stopping…",
+    "req.queued_prefix": "Queued: ",
+    "real.no_trusted": "No trusted price",
+    "real.fees": "Before fees and futures transaction tax",
+    "th.real_pnl": "Real P&L",
+    "tile.real_pnl": "Real P&L, cumulative (before fees & tax)",
+    "col.day_real": "Trading day, real",
+    "tile.slip": "Slippage (real − sim)",
+    "tile.real_note": "Real-order note",
+    "trade.est": " est.",
+    "trade.unreliable": "Unreliable",
+    "trade.no_price": "No fill price",
+    "vote.up": "↑ Trending up",
+    "vote.down": "↓ Trending down",
+    "bias.bear": "Bearish",
+    "bias.bull": "Bullish",
+    "sev.critical": "Critical",
+    "sev.high": "High",
+    "sev.mid": "Medium",
+    "sev.low": "Low",
+    "vote.unread": "Vote status could not be read",
+    "vote.no_news": "This bot was not started with --news, so it does not read external votes",
+    "vote.stale": "Stale",
+    "vote.will_expire": "(will not count)",
+    "vote.expired_open": "Expired (",
+    "vote.none": "No vote",
+    "vote.stale_mark": "⚠ Stale ",
+    "vote.last_prefix": "Last check ",
+    "vote.no_settings": "Vote paths not found (news.regime_vote_path in the install settings.yaml)",
+    "brk.fired": "News breaker: fired",
+    "brk.since_prefix": "since ",
+    "brk.blocks": "The active direction is paused",
+    "brk.other_only": "The active direction is unaffected (only the opposite side is blocked)",
+    "brk.ok": "News breaker: clear",
+    "brk.event_prefix": "Event pause: ",
+    "bias.flat": "Neutral",
+    "w.w2": "W2 cross-market",
+    "w.w3": "W3 news",
+    "w.w4": "W4 positioning",
+    "chips.agree_in": "Futures and cash both flowing in",
+    "chips.agree_out": "Futures and cash both flowing out",
+    "chips.diverge": "Futures and cash diverge",
+    "chips.hedge_tail": "Usually a hedge",
+    "chips.fut_in": "Futures inflow only",
+    "chips.spot_quiet": "Cash did not follow",
+    "chips.fut_out": "Futures outflow only",
+    "chips.eq_in": "Cash net-buy only",
+    "chips.fut_quiet": "Futures did not follow",
+    "chips.eq_out": "Cash net-sell only",
+    "chips.quiet": "No clear flow",
+    "chips.inflow": "Inflow",
+    "chips.outflow": "Outflow",
+    "chips.buy": "Net buy",
+    "chips.sell": "Net sell",
+    "until.soon": " (due)",
+    "until.tmr": " (tomorrow)",
+    "dlg.stop_body": "The bot stops cleanly within a few seconds. It does not restart on its own; deploy it again.",
+    "dlg.type_name": "Type the bot name to confirm:",
+    "dlg.stop_ok": "Stop",
+    "dlg.auto_warn": "After the switch the bot sends live orders on the real account and can lose real money.",
+    "dlg.auto_checks": "The bot checks the account first. It refuses the switch if the account has any open position, if account net P&L (the broker equity reply) is already past the daily loss limit below, if the query fails or times out, or while a fill is pending or history is replaying. The result shows on this page.",
+    "dlg.auto_restart": "A restart returns to the mode on the command line (--mode). This switch and the loss limit are not kept.",
+    "dlg.loss_label": "Daily loss limit (TWD):",
+    "dlg.loss_ph": "e.g. 20000",
+    "dlg.type_name_short": "Type the bot name:",
+    "dlg.type_ack": "And type 實單 (those exact characters):",
+    "dlg.ack_ph": "實單",
+    "ctrl.auto": "Switch to real",
+    "dlg.paper_lead": "After switching to paper, no more real orders are sent.",
+    "dlg.paper_soon": "It applies within a few seconds.",
+    "dlg.paper_block": "The bot refuses the switch while it holds a position, is waiting for a fill, or is replaying history.",
+    "dlg.paper_restart": "A restart returns to the mode on the command line (--mode). A switch made here is not kept.",
+    "ctrl.paper": "Switch to paper",
+    "toast.bad_json": "The server reply could not be parsed",
+    "toast.sent": "Sent",
+    "toast.failed": "The action failed",
+    "toast.offline": "Can't reach the monitor",
+    "header.host_prefix": "Host: ",
+    "mkt.degraded": "Session clock unavailable (holiday calendar error)",
+    "mkt.closed": "Market closed",
+    "trades.filter_prefix": "Filter: ",
+    "trades.not_in_list": "This trading day's trades are not in the recent list",
+    "trades.none_closed": "No trades closed on this trading day",
+    "trades.empty": "No trades yet",
+    "trades.real_prefix": " real ",
+    "trades.no_real": " No trusted real fill this trading day",
+    "trades.older": "Earlier",
+    "tile.attention": "Needs attention",
+    "tile.holding": "In a position",
+    "tile.real_bots": "Real-order bots",
+    "tile.unreal_pnl": "Unrealized P&L",
+    "col.day": "Trading day (sim)",
+    "tile.sim_pnl": "Sim P&L, cumulative",
+    "fleet.empty": "No bots",
+    "hb.last_prefix": "Last activity ",
+    "fleet.regime": "Regime",
+    "regime.lock": "🔒 Direction lock",
+    "fleet.news_on": "News suppressing",
+    "col.bot": "Bot",
+    "col.mode": "Mode",
+    "col.unreal": "Unrealized",
+    "col.sim": "Sim cumulative",
+    "col.real": "Real cumulative",
+    "col.trades": "Trades",
+    "col.win": "Win rate",
+    "col.decision": "Last decision",
+    "col.heartbeat": "Heartbeat",
+    "fleet.read_fail": "Could not read bot data",
+    "filter.all": "All",
+    "news.tile_count": "Articles",
+    "news.tile_bias": "Bullish / bearish / neutral",
+    "news.tile_net": "Vote-score total",
+    "news.net_prefix": "Raw score sum ",
+    "news.net_sub": "Each article clipped to ±0.5, then × that round's run_scale (same as the vote), before decay",
+    "news.tile_last": "Last score",
+    "news.missing_log": "News log path not found: check the news section of settings.yaml, or pass --news-log",
+    "news.empty": "No news records yet. After the W3 scorer is updated, each scoring round accumulates here",
+    "news.only_neutral": "Only neutral articles. Tick \"Show neutral\" to see them",
+    "news.no_match": "No articles match the filters",
+    "th.time": "Time",
+    "news.scored_prefix": "Scored ",
+    "th.source": "Source",
+    "news.new": "New",
+    "th.score": "Score",
+    "th.session": "Session",
+    "pulse.no_settings": "news settings not found (the news section of settings.yaml)",
+    "pulse.unavailable": "Market pulse could not be read",
+    "pulse.peak_prefix": "Session peak ",
+    "pulse.no_file": "W3 state file is missing",
+    "pulse.hold": "Closed · scoring, vote on hold",
+    "pulse.hit_bull": "Threshold reached · bullish vote",
+    "pulse.hit_bear": "Threshold reached · bearish vote",
+    "pulse.not_scored": "(not scored tonight yet)",
+    "pulse.health_fail": "Scoring failed",
+    "pulse.expired": "Expired",
+    "pulse.check_prefix": "Check ",
+    "pulse.votes": "External votes",
+    "pulse.no_vote_settings": "Vote settings not found",
+    "news.calendar": "Calendar",
+    "news.no_events_path": "news.events_path is not set",
+    "news.no_events": "No events soon",
+    "w2.not_set": "news.signal_path is not set",
+    "w2.no_file": "W2 has not written a quote file yet (crossmarket_quotes.json). Per-symbol quotes appear after the bridge host is updated.",
+    "w2.last_prefix": "Last round ",
+    "w2.idle": "Idle (05:00–08:00)",
+    "w2.updated_prefix": "Updated ",
+    "w2.quorum_bull": "Quorum · bullish",
+    "w2.quorum_bear": "Quorum · bearish",
+    "w2.fired_prefix": "Last trigger ",
+    "w2.brk_up": "Above",
+    "w2.brk_down": "Below",
+    "w2.px_prefix": "price ",
+    "w2.prev_prefix": " / prev ",
+    "w2.no_px": "No quote",
+    "w4.not_set": "news.regime_vote_path is not set",
+    "w4.no_file": "W4 state file not found (.chips_state.json)",
+    "w4.delta": "One-day change ΔOI",
+    "w4.retry": "Retry pending",
+    "th.date": "Date",
+    "th.net_oi": "Net OI",
+    "th.eq": "Foreign cash",
+    "th.decision": "Decision",
+    "w4.yi_suffix": " ×100m",
+    "th.reason": "Reason",
+    "w4.no_days": "The day-by-day decision log appears after W4 is updated.",
+    "wf.no_settings": "news settings not found (the news section of settings.yaml), so the bridge directory cannot be located",
+    "wf.host_prefix": "This machine ",
+    "wf.host_title": "Host that writes runs/*.jsonl",
+    "wf.host_same": "Data host = this machine",
+    "wf.host_old_title": "The older bridge does not record the host",
+    "wf.host_unknown": "Data host: not recorded",
+    "wf.all_stale": "⚠ Every bridge feed is stale: this machine's bridge directory may be frozen and the schedule is running on another host. Open the dashboard on the bridge host.",
+    "wf.name": "Workflow",
+    "wf.sched": "Schedule",
+    "wf.last": "Last run",
+    "wf.next": "Next",
+    "wf.h24": "24 hours",
+    "wf.no_runs_title": "The older bridge does not record each run",
+    "wf.host": "Host",
+    "drv.empty": "No bullish or bearish articles tonight yet",
+    "drv.up": "Supporting the upside",
+    "drv.down": "Pressing the downside",
+    "news.th_bull": "Bullish threshold",
+    "news.th_bear": "Bearish threshold",
+    "news.no_runs": "No scoring history yet",
+    "news.no_symbol": "no price data",
+    "chips.no_rows": "No W4 day-by-day history yet",
+    "chips.unknown": "Not enough data",
+    "chips.fut_prefix": "Foreign futures ",
+    "chips.eq_prefix": "Cash ",
+    "chips.src_live": "live",
+    "chips.src_state": "state file",
+    "chips.src_log": "log backfill",
+    "chips.src_web": "official backfill",
+    "chips.q_px": "TX: up or down?",
+    "chips.u_px": "Day-session candles · points",
+    "chips.q_fut": "Foreign futures: in or out?",
+    "chips.u_fut": "Daily OI change (ΔOI) · lots",
+    "chips.q_eq": "Foreign cash: net buy or net sell?",
+    "chips.u_eq": "Daily net buy/sell · NT$100m",
+    "chips.ma5": "5-day avg",
+    "chips.key_vote": "W4 vote long/short",
+    "chips.key_hedge": "Hedge (futures vs cash diverge, no vote)",
+    "chips.key_settle": "Settlement day",
+    "chips.key_ma": "Solid = 5-day average",
+    "th.tx_close": "TX close",
+    "th.doi_lots": "ΔOI (lots)",
+    "th.ma5_lots": "5-day avg (lots)",
+    "th.eq_yi": "Cash (×100m)",
+    "th.ma5_yi": "5-day avg (×100m)",
+    "chips.hedge_novote": "Hedge · no vote",
+    "chips.settle_mark": "(settlement day)",
+    "chips.close_prefix": "Close ",
+    "chips.no_price": "No price",
+    "chips.unit_yi": "×100m",
+    "chips.ma_prefix": "5-day avg ",
+    "chips.unit_lot": "lots",
+    "chips.day_prefix": "Day ",
+    "chips.no_w4_day": "No W4 record for this day",
+    "chips.settle_note": "Settlement day: expiring contracts drop out, so ΔOI jumps mechanically",
+    "tile.last": "Last price",
+    "tile.trades_win": "Trades / win rate",
+    "dec.empty": "No decisions yet",
+    "log.file_prefix": "File: ",
+    "log.last_open": " (last ",
+    "log.lines": " lines)",
+    "log.none": "No log",
+    "rg.now": "Current regime",
+    "rg.active": "Active",
+    "rg.applied_prefix": "✓ Applied",
+    "rg.not_applied": "Not applied yet",
+    "rg.confirm": "Confirmation",
+    "rg.switch": "Long/short switch",
+    "rg.keeps": "The open position keeps trading",
+    "rg.can_switch": "Switches allowed",
+    "rg.latest": "Latest read",
+    "rg.manual_prefix": "Manual: ",
+    "feat.atr": "ATR ratio ",
+    "feat.slope": "EMA slope ",
+    "feat.close": "Close / EMA50 ",
+    "feat.votes": "External votes ",
+    "feat.none": "None",
+    "feat.news": "News ",
+    "feat.on": "On",
+    "feat.off": "Off",
+    "rg.flags_ok": "Monitor checks: nothing unusual",
+    "rg.no": "No",
+    "th.eff": "Effective regime",
+    "th.raw": "Raw",
+    "th.conf": "Confirms",
+    "th.strat": "Strategy running",
+    "th.applied": "Applied",
+    "th.votes": "Votes",
+    "th.pnl": "P&L",
+    "th.ntrades": "Trades",
+    "rg.no_rows": "No records yet",
+    "rg.note": "Same checks as the daily monitor",
+    "pnl.filtering": "Filtered",
+    "pnl.since_title": "Since this deploy: only this deploy's session.json; a redeploy starts from zero",
+    "pnl.since": "Since this deploy",
+    "pnl.sim": "Sim ",
+    "pnl.day_open": "(that trading day ",
+    "pnl.real_title": "Only trades with an actual fill price on both sides (real)",
+    "pnl.real": "Real ",
+    "pnl.est_title": "Incl. estimated = when one side has no fill price, the sim price stands in (the real-cumulative tile's rule)",
+    "pnl.est": "Incl. estimated ",
+    "pnl.excluded_title": "Estimated, untrusted, and missing-price real trades are not drawn on the real line",
+    "pnl.no_real": "No real fill with a confirmable price",
+    "pnl.mkt_title": "Left-axis candles: one per trading day, night open 15:00 through the next day-session close 13:45, the same trading day as P&L. Change = close versus the previous trading day's close; hidden when that close is missing",
+    "pnl.chg_na": "Change —",
+    "pnl.intraday": "(session open)",
+    "mark.long": "Long ",
+    "mark.short": "Short ",
+    "mark.exit": "Exit ",
+    "news.gemini_prefix": "Gemini: ",
+    "wd.0": "Sun",
+    "wd.1": "Mon",
+    "wd.2": "Tue",
+    "wd.3": "Wed",
+    "wd.4": "Thu",
+    "wd.5": "Fri",
+    "wd.6": "Sat",
+    "regime.pause_title": "Too many flips, so long/short switches are paused: the open position keeps trading, and a move to range (flat) still applies. Locked for {p0} more nights.",
+    "pos.size": "{p0} {p1} lot(s) @ {p2}",
+    "req.checking": "Switching to {p0}: checking account positions…",
+    "req.no_reply": "Switching to {p0}: the bot did not answer the check",
+    "req.switched": "Switched to {p0}",
+    "req.refused": "Switch to {p0} refused: {p1}",
+    "real.excluded_title": "{p0} real fills have an unreliable or missing price and are excluded",
+    "real.title": "{p0} real fills (incl. {p1} estimated); slippage {p2}{p3}",
+    "real.day_title": "{p0} real fills closed this trading day (trusted price on both sides)",
+    "real.bad_price": "{p0} fills with an unreliable price (recorded before {p1}, or an outlier)",
+    "real.missing_n": "{p0} fills with no price",
+    "real.excluded_note": "Excluded: {p0}",
+    "real.count_tail": "{p0} real fills{p1}",
+    "real.est_n": " (incl. {p0} estimated)",
+    "real.n_fills": "{p0} fills",
+    "real.slip_sub": "Sim on the same fills {p0}{p1}",
+    "vote.next": "External votes (used at the next classify {p0}; expired ones do not count)",
+    "vote.consumed": "Votes consumed by the last classify ({p0}): {p1}",
+    "vote.rule": " (rule {p0})",
+    "brk.bars": "{p0} bars suppressed by news in the last 24 hours",
+    "news.conf": "{p0} · confidence {p1}",
+    "chips.lots": "{p0} lots",
+    "chips.yi": "{p0} ×100m",
+    "chips.flat": "Flat ({p0})",
+    "until.min": " (in {p0} min)",
+    "until.hour": " (in {p0} h)",
+    "w2.bar_title": "Alert {p0}% / +{p1}% · vote {p2}% / +{p3}%",
+    "w4.spark": "{p0} {p1} → {p2} {p3} (low {p4}, high {p5})",
+    "dlg.stop_title": "Stop {p0}?",
+    "dlg.stop_real": "This is a real-order bot holding {p0} {p1} lot(s): stopping sends a real market close.",
+    "dlg.auto_title": "Switch {p0} to real orders (full auto)?",
+    "dlg.paper_title": "Switch {p0} to paper?",
+    "dlg.paper_extra": " (within about {p0} min)",
+    "mkt.day": "Day session · closes {p0}",
+    "mkt.night": "Night session · closes {p0}",
+    "header.updated": "Updated {p0} ({p1})",
+    "trades.filter": "{p0} trading day ({p1}) ✕",
+    "trades.n_paren": " ({p0})",
+    "trades.today_n": "Trading day (sim) ({p0})",
+    "hb.wait": " (waiting on {p0})",
+    "news.extra_neutral": " · {p0} more neutral",
+    "news.group": "{p0} scored · {p1} · round {p2} → cumulative {p3}{p4}",
+    "pulse.w3_fail_a": "⚠ W3 scoring failed ({p0} rounds in a row): {p1}",
+    "pulse.w3_fail_b": ". Last success {p0}; the vote has stopped updating.",
+    "pulse.w3_stale": "⚠ The W3 scorer is stale (last check {p0}): the schedule may not be running.",
+    "pulse.threshold": "Threshold ±{p0}",
+    "pulse.neutral_gap": "Neutral · {p0} short of the threshold",
+    "pulse.gauge_head": "W3 sentiment · {p0}",
+    "pulse.erode": "Fading: peak {p0}",
+    "pulse.partial": "Partial weight · {p0} articles",
+    "pulse.votes_for": "External votes (used for the {p0} classify)",
+    "pulse.momentum": "Last {p0} rounds' momentum ",
+    "pulse.round": "Last round: fetched {p0} · new {p1} · scored {p2}",
+    "pulse.skipped": " · skipped {p0}",
+    "w2.quorum": "Votes (need {p0} symbols the same way)",
+    "w2.up_n": "Up {p0}",
+    "w2.down_n": "Down {p0}",
+    "w2.fetch_fail": "Fetch failed for {p0} symbols",
+    "w2.age": " · quote {p0}",
+    "w2.th_fresh": "±{p0} · vote ±{p1}",
+    "w4.net": "Net OI ({p0})",
+    "w4.lots_check": "Lots · last check {p0}",
+    "w4.decision": "W4 decision ({p0} data → {p1})",
+    "wf.host_foreign": "Data host: {p0} (not this machine)",
+    "wf.fail_n": " (failed {p0})",
+    "drv.weight": "Weight remaining {p0}%",
+    "drv.meta": " {p0} · {p1} · raw {p2}",
+    "drv.total": "Drivers total ≈ {p0} ({p1} scoring rounds)",
+    "drv.rest": "The other {p0} articles sum to {p1}",
+    "news.trend_note": "{p0} scoring rounds · {p1} candles ({p2}) · since {p3}",
+    "chips.window": "Last {p0} days (through {p1})",
+    "chips.trend_note": "{p0} trading days ({p1}) · {p2} daily candles ({p3}) · since {p4}",
+    "chips.key_band_fut": "Grey band = within ±{p0} lots, too weak to vote",
+    "chips.key_strong": "Dashed = ±{p0} lots, strong signal",
+    "chips.key_band_eq": "Grey band = within ±{p0} ×100m, not a confirmation",
+    "detail.tf": " · {p0}-min strategy",
+    "rg.next": "Plan for the next session{p0}",
+    "rg.streak": "{p0} nights in a row · latest raw read: {p1}",
+    "rg.lock_left": "Locked for {p0} more nights (until night {p1}, now night {p2})",
+    "pnl.day": "{p0} trading day",
+    "pnl.cum_to": "Cumulative to {p0}",
+    "pnl.day_n": ", {p0})",
+    "pnl.excluded": "Not on the real line: estimated {p0} · untrusted {p1} · no price {p2}",
+    "pnl.close": "Close {p0} ",
+    "app.title": "Bot monitor",
+    "nav.bots": "Bots",
+    "nav.news": "News signals",
+    "nav.workflows": "Workflows",
+    "header.loading": "Loading…",
+    "banner.offline": "Can't reach the monitor. The figures on screen may be stale.",
+    "fleet.pnl_title": "Fleet P&L (cumulative by trading day)",
+    "pnl.mkt_title_fleet": "Left axis: one TX candle per trading day (night open through the next day-session close, the same trading day as P&L)",
+    "pnl.overlay": "Overlay TX futures",
+    "pnl.empty": "No closed trades yet",
+    "fleet.show_retired": "Show retired bots",
+    "fleet.hint": "Select a row for the chart, trades and log. P&L colours: red = profit, green = loss.",
+    "col.status": "Status",
+    "col.day_title": "Since the latest night-session open (15:00)",
+    "col.sim_title": "From simulated fills",
+    "col.real_title": "From actual fills, before fees and futures transaction tax",
+    "col.day_real_title": "Real P&L of closes since the latest night-session open (15:00). Only trades with a trusted fill on both sides; estimates excluded. Before fees and futures transaction tax.",
+    "w2.title": "W2 cross-market quotes",
+    "w2.note": "Move versus the previous close. Solid line = alert threshold, dotted = vote threshold; grey = stale or a failed fetch, not counted.",
+    "w4.title": "W4 positioning · foreign TX net open interest",
+    "w4.note": "The vote uses the one-day change (ΔOI), not the level",
+    "chips.title": "Foreign flow vs TX",
+    "th.price": "Price",
+    "chips.legend": "Red = inflow / net buy, green = outflow / net sell. Hover (tap on a phone) a day for that day's numbers; drag left for earlier days.",
+    "chips.table_sum": "Day-by-day numbers (table)",
+    "news.trend_title": "Sentiment vs price",
+    "news.logscale": "Compress scale",
+    "news.trend_legend": "Candles = 30-minute price (right axis, red up / green down); line = session sentiment (left axis, decayed and summed each round, and it moves only when a round is scored); grey dashed = price momentum on the same decay, scaled to match (if the sentiment line hugs it, the score is only describing a move that already happened); bars at the bottom = that round's net; dashed = vote threshold. Compress scale switches the left axis to a log scale (large values shrink; the axis and the numbers stay the raw score). Drag left for earlier history.",
+    "news.drivers_title": "Main drivers tonight",
+    "news.drivers_note": "Each article capped at ±0.5, decayed once per round (2-hour half-life)",
+    "news.f_bull_strong": "Strongly bullish (≥ +0.7)",
+    "news.f_bull": "Bullish (> 0)",
+    "news.f_flat": "Neutral (0)",
+    "news.f_bear": "Bearish (< 0)",
+    "news.f_bear_strong": "Strongly bearish (≤ −0.7)",
+    "news.show_neutral": "Show neutral",
+    "news.list_note": "W3 RSS scores (Gemini). Score = direction × confidence, red = bullish, green = bearish. Grouped by scoring round; session = the night session that article votes for.",
+    "th.news": "Headline",
+    "wf.h24_title": "Runs in the last 24 hours (failures)",
+    "wf.result": "Last result",
+    "wf.note": "Source: the bridge directory's runs/<W>.jsonl (a current bridge records every run); otherwise each bridge's own state file. Stale = a missed schedule; W2 runs only from 08:00 to 05:00. Display only; it does not affect votes.",
+    "detail.back": "← Back to fleet",
+    "ctrl.gui": "GUI bot — operate it in the program",
+    "ctrl.stop": "Stop bot",
+    "detail.regime": "Regime switching",
+    "detail.kline": "Candles",
+    "iv.1": "1m",
+    "iv.5": "5m",
+    "iv.15": "15m",
+    "iv.30": "30m",
+    "iv.60": "60m",
+    "detail.legend": "▲ entry　▼ exit (Taipei time)　drag left for earlier candles",
+    "detail.band": "Band along the bottom = regime:",
+    "detail.loading": "Loading…",
+    "detail.no_bars": "No candle data",
+    "detail.pnl_title": "P&L (cumulative by trading day)",
+    "pnl.mkt_title_bot": "Left axis: one candle of this bot's product per trading day (night open through the next day-session close, the same trading day as P&L)",
+    "detail.pnl_hint": "Select a point to list only that trading day's trades",
+    "detail.equity": "Cumulative realized P&L",
+    "tab.trades": "Trades",
+    "tab.decisions": "Decisions",
+    "tab.log": "Log",
+    "th.side": "Side",
+    "th.entry_t": "Entry time",
+    "th.entry_p": "Entry price",
+    "th.exit_t": "Exit time",
+    "th.exit_p": "Exit price",
+    "th.sim_pnl": "Sim P&L",
+    "th.exit_why": "Exit reason",
+    "th.bar_t": "Bar time",
+    "th.action": "Action",
+    "log.redacted": "Sensitive fields (channel id, account) are redacted",
+    "dlg.cancel": "Cancel",
+    "lang.en": "EN",
+    "lang.zh": "中文",
+    "sep.list": ", ",
+    "dlg.paper_bar": "It applies on the next strategy bar{p0}.",
+    "rg.next_extra": " (from the {p0} night read)",
+    "chips.day_fmt": "{p0} ({p1})",
+    "w2.why": "\n{p0}: {p1}",
+    "detail.name": "{p0} ({p1})",
+    "news.src_n": "{p0} ({p1})",
+    "pnl.pct": " ({p0}%)",
+  },
+};
+function applyLang() {
+  LANG = readLang();
+  document.documentElement.lang = LANG === "zh" ? "zh-Hant-TW" : "en";
+  document.title = t("app.title");
+  for (const n of document.querySelectorAll("[data-i18n]")) {
+    n.textContent = t(n.getAttribute("data-i18n"));
+  }
+  for (const n of document.querySelectorAll("[data-i18n-title]")) {
+    n.setAttribute("title", t(n.getAttribute("data-i18n-title")));
+  }
+  const sw = document.getElementById("lang-switch");
+  if (sw) for (const b of sw.children) b.classList.toggle("on", b.dataset.lang === LANG);
+  document.body.hidden = false;
+}
+function mapLabel(table, key) {
+  const v = key ? table[key] : undefined;
+  return typeof v === "string" ? t(v) : key;
+}
+function weekday(unix) {
+  const keys = ["wd.0", "wd.1", "wd.2", "wd.3", "wd.4", "wd.5", "wd.6"];
+  return t(keys[new Date(unix * 1000).getUTCDay()]);
+}
+
+
 const STATE = {
-  RUNNING:      ["運作中", "s-ok"],
-  NO_HEARTBEAT: ["無心跳・無法確認", "s-warn"],
-  LAGGING:      ["延遲", "s-warn"],
-  UNKNOWN:      ["狀態不明", "s-warn"],
-  HUNG:         ["⚠ 卡住", "s-bad"],
-  CRASHED:      ["⚠ 異常終止", "s-bad"],
-  STOPPED:      ["已停止", "s-off"],
+  RUNNING:      ["state.running", "s-ok"],
+  NO_HEARTBEAT: ["state.no_hb", "s-warn"],
+  LAGGING:      ["state.lagging", "s-warn"],
+  UNKNOWN:      ["state.unknown", "s-warn"],
+  HUNG:         ["state.hung", "s-bad"],
+  CRASHED:      ["state.crashed", "s-bad"],
+  STOPPED:      ["state.stopped", "s-off"],
 };
 const STATE_ORDER = ["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN", "RUNNING", "STOPPED"];
-const MODE = { paper: "模擬", semi_auto: "半自動・實單", auto: "全自動・實單" };
+const MODE = { paper: "mode.paper", semi_auto: "mode.semi", auto: "mode.auto" };
 function modeBadge(m) {
   const real = m && m !== "paper";
-  return el("span", { class: real ? "mode real" : "mode" }, MODE[m] || m || "—");
+  return el("span", { class: real ? "mode real" : "mode" }, mapLabel(MODE, m) || m || "—");
 }
 function lossBadge(loss) {
   if (!loss || loss.paused !== true) return null;
@@ -595,24 +1653,24 @@ function lossText(loss) {
   if (!loss || !loss.text) return null;
   return el("div", { class: "sub" }, loss.text);
 }
-const SIDE = { LONG: "多", SHORT: "空" };
+const SIDE = { LONG: "side.long", SHORT: "side.short" };
 const ACTION = {
-  ENTRY: "進場訊號", ENTRY_FILL: "進場成交", CLOSE: "平倉", TRADE_CLOSE: "出場",
-  FORCE_CLOSE: "強制平倉", REAL_EXIT_CONFIRMED: "實單出場確認",
-  REAL_ORDER_SKIPPED: "實單略過", REAL_ORDER_TIMEOUT: "實單確認逾時",
-  REAL_ORDER_BLOCKED: "實單被擋", SIGNAL_BLOCKED: "訊號被擋", NEWS_SUPPRESSED: "新聞抑制",
+  ENTRY: "act.entry", ENTRY_FILL: "act.fill", CLOSE: "act.close", TRADE_CLOSE: "act.exit",
+  FORCE_CLOSE: "act.force", REAL_EXIT_CONFIRMED: "act.real_exit",
+  REAL_ORDER_SKIPPED: "act.skip", REAL_ORDER_TIMEOUT: "act.timeout",
+  REAL_ORDER_BLOCKED: "act.blocked", SIGNAL_BLOCKED: "act.sig_blocked", NEWS_SUPPRESSED: "act.news",
 };
-const EXIT_TAG = { force_close: "強制平倉", session_end: "收盤平倉", stop: "停損", stop_loss: "停損",
-  take_profit: "停利", limit: "限價出場", manual: "手動平倉" };
-const SOURCE = { paper: "模擬", real: "實單" };
+const EXIT_TAG = { force_close: "act.force", session_end: "exit.session", stop: "exit.stop", stop_loss: "exit.stop",
+  take_profit: "exit.tp", limit: "exit.limit", manual: "exit.manual" };
+const SOURCE = { paper: "mode.paper", real: "src.real" };
 const REGIME = {
-  "trending-up": ["趨勢向上", "up"], "trending-down": ["趨勢向下", "down"],
-  "range-bound": ["盤整", "range"], "transitional": ["轉換中", "trans"],
+  "trending-up": ["regime.up", "up"], "trending-down": ["regime.down", "down"],
+  "range-bound": ["regime.range", "range"], "transitional": ["regime.trans", "trans"],
 };
-const RG_ACTION = { hold: "維持", sit_out: "空手觀望", deploy_long: "啟用多方", deploy_short: "啟用空方",
-  deploy_long_half: "多方（半倉）", deploy_short_half: "空方（半倉）" };
-const LEG = { long: "多方", short: "空方" };
-const SLOT = { NIGHT: "夜盤", DAY: "日盤" };
+const RG_ACTION = { hold: "rg.hold", sit_out: "rg.sit", deploy_long: "rg.long", deploy_short: "rg.short",
+  deploy_long_half: "rg.long_half", deploy_short_half: "rg.short_half" };
+const LEG = { long: "leg.long", short: "leg.short" };
+const SLOT = { NIGHT: "slot.night", DAY: "slot.day" };
 // Flip-counter pause: the regime engine will not switch INTO a trend (or
 // reverse) until it lifts. The active leg keeps trading, and a move to
 // range-bound (sit out) still applies, so it is a switch lock, not a halt.
@@ -620,16 +1678,24 @@ function pauseInfo(p) {
   const left = Math.max(0, p.until_session - p.session_count);
   return {
     left,
-    title: `翻轉次數過多，暫停切換多空方向：目前部位照常交易，轉為盤整（空手）仍會套用。還鎖定 ${left} 夜。`,
+    title: t("regime.pause_title", {p0: left}),
   };
 }
 function rgChip(regime) {
-  const [label, cls] = REGIME[regime] || [regime || "未判斷", "none"];
+  const row = REGIME[regime];
+  const label = row ? t(row[0]) : (regime || t("regime.unknown"));
+  const cls = row ? row[1] : "none";
   return el("span", { class: "rg " + cls }, label);
 }
 function sessionKey(key) {   // "2026-10-23|NIGHT" → "2026-10-23 夜盤"
   const [date, slot] = String(key || "").split("|");
-  return date ? `${date} ${SLOT[slot] || slot || ""}`.trim() : "—";
+  if (!date) return "—";
+  const slotLabel = mapLabel(SLOT, slot) || slot || "";
+  return (date + " " + slotLabel).trim();
+}
+function regimeName(regime, empty) {
+  const row = REGIME[regime];
+  return row ? t(row[0]) : (regime || empty);
 }
 
 const $ = (id) => document.getElementById(id);
@@ -651,31 +1717,33 @@ function money(v) {
 function ago(sec) {
   if (sec === null || sec === undefined) return "—";
   sec = Math.max(0, Math.round(sec));
-  if (sec < 60) return sec + " 秒前";
-  if (sec < 3600) return Math.floor(sec / 60) + " 分鐘前";
-  if (sec < 86400) return Math.floor(sec / 3600) + " 小時前";
-  return Math.floor(sec / 86400) + " 天前";
+  if (sec < 60) return sec + t("ago.s");
+  if (sec < 3600) return Math.floor(sec / 60) + t("ago.m");
+  if (sec < 86400) return Math.floor(sec / 3600) + t("ago.h");
+  return Math.floor(sec / 86400) + t("ago.d");
 }
 function chip(state) {
-  const [label, cls] = STATE[state] || [state, "s-warn"];
+  const row = STATE[state];
+  const label = row ? t(row[0]) : state;
+  const cls = row ? row[1] : "s-warn";
   return el("span", { class: "chip " + cls }, label);
 }
 // The 持倉 pill is deliberately neutral: 紅/綠 mean P&L direction and 藍/橙 mean
 // health, so a holding marker in any of them would be misread. Side keeps its
 // own up/down colour on the text next to it.
 function positionText(p) {
-  if (!p) return el("span", { class: "muted" }, "空手");
+  if (!p) return el("span", { class: "muted" }, t("pos.flat"));
   const price = p.real_entry_price || p.entry_price;
   return el("span", null,
-    el("span", { class: "held", title: "持有部位" }, "持倉"),
+    el("span", { class: "held", title: t("pos.held_title") }, t("col.position")),
     el("span", { class: p.side === "LONG" ? "up" : "down" },
-      `${SIDE[p.side] || p.side} ${p.size} 口 @ ${fmtInt(price)}`));
+      t("pos.size", {p0: mapLabel(SIDE, p.side) || p.side, p1: p.size, p2: fmtInt(price)})));
 }
 // 損益 is the broker's simulated P&L, so the row shows the simulated price it
 // came from; a confirmed real fill that differs is shown underneath.
 function priceCell(sim, real) {
   if (!real || real === sim) return fmtInt(sim);
-  return el("span", null, fmtInt(sim), el("div", { class: "sub" }, "實際 " + fmtInt(real)));
+  return el("span", null, fmtInt(sim), el("div", { class: "sub" }, t("price.real_prefix") + fmtInt(real)));
 }
 // Same as control.MODE_CHECKING_STALE_S: a "checking" answer older than
 // this means the bot died or never wrote its result.
@@ -690,33 +1758,33 @@ function checkingNow(r) {
 }
 function requestChip(p, tradingMode) {
   if (!p) return null;
-  if (p.request) return el("span", { class: "pend" }, "切換" + (MODE[p.request] || p.request) + "：已送出，等待機器人");
+  if (p.request) return el("span", { class: "pend" }, t("req.prefix") + (mapLabel(MODE, p.request) || p.request) + t("req.sent_suffix"));
   const r = p.result;
   if (!r || !r.at) return null;
   const age = resultAge(r);
   if (!(age >= -60 && age < 900)) return null;
-  const target = MODE[r.mode] || r.mode;
+  const target = mapLabel(MODE, r.mode) || r.mode;
   if (r.status === "checking") {
-    return checkingNow(r) ? el("span", { class: "pend" }, `切換${target}：檢查帳戶持倉中…`)
-      : el("span", { class: "pend" }, `切換${target}：機器人未回覆檢查結果`);
+    return checkingNow(r) ? el("span", { class: "pend" }, t("req.checking", {p0: target}))
+      : el("span", { class: "pend" }, t("req.no_reply", {p0: target}));
   }
   // A later downgrade (e.g. fill timeout) puts the bot back in paper.
-  if (r.status === "accepted" && tradingMode === r.mode) return el("span", { class: "chip s-ok" }, `已切換為${target}`);
+  if (r.status === "accepted" && tradingMode === r.mode) return el("span", { class: "chip s-ok" }, t("req.switched", {p0: target}));
   if (r.status === "accepted") return null;
-  return el("span", { class: "pend", title: r.reason }, `切換${target}被拒：${r.reason}`);
+  return el("span", { class: "pend", title: r.reason }, t("req.refused", {p0: target, p1: r.reason}));
 }
 function pendingChip(p) {
   if (!p) return null;
-  if (p.stop) return el("span", { class: "pend" }, "停止中…");
-  if (p.mode) return el("span", { class: "pend" }, "待切換" + (MODE[p.mode] || p.mode));
+  if (p.stop) return el("span", { class: "pend" }, t("req.stopping"));
+  if (p.mode) return el("span", { class: "pend" }, t("req.queued_prefix") + (mapLabel(MODE, p.mode) || p.mode));
   return null;
 }
 // Real-order P&L comes from recorded fill prices (scripts/dashboard/real_pnl.py).
 // Gross: before broker fees and the futures transaction tax.
 function realCell(r) {
   if (!r) return el("span", { class: "muted" }, "—");
-  if (!r.trades) return el("span", { class: "muted", title: `${r.unreliable + r.missing} 筆實單價格不可靠或缺失，不計入` }, "無可信資料");
-  return el("span", { title: `${r.trades} 筆實單（含估 ${r.estimated}）；滑價 ${r.slippage_total > 0 ? "+" : ""}${fmtInt(r.slippage_total)}` },
+  if (!r.trades) return el("span", { class: "muted", title: t("real.excluded_title", {p0: r.unreliable + r.missing}) }, t("real.no_trusted"));
+  return el("span", { title: t("real.title", {p0: r.trades, p1: r.estimated, p2: r.slippage_total > 0 ? "+" : "", p3: fmtInt(r.slippage_total)}) },
     money(r.pnl_total));
 }
 // The trading-day real P&L is real-ONLY (both fills recorded and trusted),
@@ -725,86 +1793,86 @@ function realCell(r) {
 // here; "—" means nothing qualifying closed this trading day.
 function realDayCell(r) {
   if (!r || !r.trades_today_real) return el("span", { class: "muted" }, "—");
-  return el("span", { title: `${r.trades_today_real} 筆實單於本交易日平倉（雙邊皆有可信成交價）` },
+  return el("span", { title: t("real.day_title", {p0: r.trades_today_real}) },
     money(r.pnl_today_real));
 }
 function realTiles(r) {
   if (!r) return [];
   const excluded = r.unreliable + r.missing;
   const parts = [];
-  if (r.unreliable) parts.push(`${r.unreliable} 筆成交價不可靠（${r.trusted_from} 前記錄或價格異常）`);
-  if (r.missing) parts.push(`${r.missing} 筆無成交價`);
-  const note = excluded ? `不計入：${parts.join("、")}` : "未扣手續費及期交稅";
-  if (!r.trades) return [tile("實單損益", el("div", null, el("span", { class: "muted" }, "無可信資料"), el("div", { class: "sub" }, note)))];
+  if (r.unreliable) parts.push(t("real.bad_price", {p0: r.unreliable, p1: r.trusted_from}));
+  if (r.missing) parts.push(t("real.missing_n", {p0: r.missing}));
+  const note = excluded ? t("real.excluded_note", {p0: parts.join(t("sep.list"))}) : t("real.fees");
+  if (!r.trades) return [tile(t("th.real_pnl"), el("div", null, el("span", { class: "muted" }, t("real.no_trusted")), el("div", { class: "sub" }, note)))];
   return [
-    tile("實單累計損益", el("div", null, money(r.pnl_total),
-      el("div", { class: "sub" }, `${r.trades} 筆實單${r.estimated ? `（含估 ${r.estimated}）` : ""}`))),
-    tile("本交易日實單", el("div", null, money(r.pnl_today),
-      el("div", { class: "sub" }, `${r.trades_today} 筆`))),
-    tile("滑價（實單−模擬）", el("div", null, money(r.slippage_total),
-      el("div", { class: "sub" }, `同批交易模擬 ${r.sim_pnl_same_trades > 0 ? "+" : ""}${fmtInt(r.sim_pnl_same_trades)}`))),
-    tile("實單備註", el("div", { class: "sub" }, "未扣手續費及期交稅" + (excluded ? "；" + note : ""))),
+    tile(t("tile.real_pnl"), el("div", null, money(r.pnl_total),
+      el("div", { class: "sub" }, t("real.count_tail", {p0: r.trades, p1: r.estimated ? t("real.est_n", {p0: r.estimated}) : ""})))),
+    tile(t("col.day_real"), el("div", null, money(r.pnl_today),
+      el("div", { class: "sub" }, t("real.n_fills", {p0: r.trades_today})))),
+    tile(t("tile.slip"), el("div", null, money(r.slippage_total),
+      el("div", { class: "sub" }, t("real.slip_sub", {p0: r.sim_pnl_same_trades > 0 ? "+" : "", p1: fmtInt(r.sim_pnl_same_trades)})))),
+    tile(t("tile.real_note"), el("div", { class: "sub" }, t("real.fees") + (excluded ? "；" + note : ""))),
   ];
 }
-function tradeRealCell(t) {
-  switch (t.real_status) {
-    case "real": return money(t.real_pnl);
-    case "estimated": return el("span", { title: t.real_reason }, money(t.real_pnl),
-      el("span", { class: "sub" }, " 估"));
-    case "unreliable": return el("span", { class: "muted", title: t.real_reason }, "不可靠");
-    case "missing": return el("span", { class: "muted", title: t.real_reason }, "無成交價");
+function tradeRealCell(row) {
+  switch (row.real_status) {
+    case "real": return money(row.real_pnl);
+    case "estimated": return el("span", { title: row.real_reason }, money(row.real_pnl),
+      el("span", { class: "sub" }, t("trade.est")));
+    case "unreliable": return el("span", { class: "muted", title: row.real_reason }, t("trade.unreliable"));
+    case "missing": return el("span", { class: "muted", title: row.real_reason }, t("trade.no_price"));
     default: return el("span", { class: "muted" }, "—");
   }
 }
 // External regime votes (W2 cross-market / W3 RSS / W4 chips) and the news
 // breaker, shaped by src.news.vote_status like the desktop regime tab.
-const VOTE_DIR = { "trending-up": ["↑ 趨勢向上", "up"], "trending-down": ["↓ 趨勢向下", "down"] };
-const BREAKER_DIR = { bearish: "偏空", bullish: "偏多" };
-const BREAKER_SEV = { critical: "嚴重", high: "高", medium: "中", low: "低" };
+const VOTE_DIR = { "trending-up": ["vote.up", "up"], "trending-down": ["vote.down", "down"] };
+const BREAKER_DIR = { bearish: "bias.bear", bullish: "bias.bull" };
+const BREAKER_SEV = { critical: "sev.critical", high: "sev.high", medium: "sev.mid", low: "sev.low" };
 function votesBlock(v, newsEnabled) {
-  if (!v) return el("div", { class: "sub" }, "投票資訊無法讀取");
+  if (!v) return el("div", { class: "sub" }, t("vote.unread"));
   const box = el("div", { class: "votes" });
   if (!v.consumes_votes) {
-    box.append(el("div", { class: "sub" }, "此機器人未啟用 --news，不讀取外部投票"));
+    box.append(el("div", { class: "sub" }, t("vote.no_news")));
   } else if (v.configured) {
     box.append(el("div", { class: "head" },
-      `外部投票（下一次分類 ${sessionKey(v.tonight)} 使用；過期的不計入）`));
+      t("vote.next", {p0: sessionKey(v.tonight)})));
     for (const s of v.sources) {
       const cls = !s.known ? "off" : s.stale ? "stale" : "ok";
-      const state = !s.known ? "狀態不明" : s.stale ? "停滯" : "運作中";
+      const state = !s.known ? t("state.unknown") : s.stale ? t("vote.stale") : t("state.running");
       let vote;
-      if (s.vote && !s.will_count) vote = el("span", { class: "muted", title: s.why_not }, VOTE_DIR[s.vote][0] + "（將失效）");
-      else if (s.vote) vote = el("span", { class: "rg " + VOTE_DIR[s.vote][1] }, VOTE_DIR[s.vote][0]);
-      else if (s.vote_expired) vote = el("span", { class: "muted", title: s.vote_target }, "過期（" + sessionKey(s.vote_target) + "）");
-      else vote = el("span", { class: "muted" }, "無投票");
+      if (s.vote && !s.will_count) vote = el("span", { class: "muted", title: s.why_not }, t(VOTE_DIR[s.vote][0]) + t("vote.will_expire"));
+      else if (s.vote) vote = el("span", { class: "rg " + VOTE_DIR[s.vote][1] }, t(VOTE_DIR[s.vote][0]));
+      else if (s.vote_expired) vote = el("span", { class: "muted", title: s.vote_target }, t("vote.expired_open") + sessionKey(s.vote_target) + "）");
+      else vote = el("span", { class: "muted" }, t("vote.none"));
       box.append(el("div", { class: "vote-row" },
         el("span", { class: "dot " + cls, title: state }, s.label),
         vote,
         el("span", { class: "sub trunc", title: s.why_not || s.context },
-          (s.stale ? "⚠ 停滯　" : "") + (s.why_not || s.context || "")),
-        el("span", { class: "sub" }, s.last_check ? "最後檢查 " + s.last_check : "")));
+          (s.stale ? t("vote.stale_mark") : "") + (s.why_not || s.context || "")),
+        el("span", { class: "sub" }, s.last_check ? t("vote.last_prefix") + s.last_check : "")));
     }
   } else {
-    box.append(el("div", { class: "sub" }, "找不到投票設定（安裝目錄的 settings.yaml news.regime_vote_path）"));
+    box.append(el("div", { class: "sub" }, t("vote.no_settings")));
   }
   box.append(el("div", { class: "sub" },
-    `上次分類（${sessionKey(v.last_assessed)}）消耗的投票：${v.consumed || "—"}` + (v.consumed_rule ? `（規則 ${v.consumed_rule}）` : "")));
+    t("vote.consumed", {p0: sessionKey(v.last_assessed), p1: v.consumed || "—"}) + (v.consumed_rule ? t("vote.rule", {p0: v.consumed_rule}) : "")));
   if (newsEnabled || v.news_enabled) {
     const b = v.breaker || {};
     const parts = [];
     if (b.signal_suppressed) {
-      parts.push(el("span", { class: "pend" }, "新聞斷路器：已觸發"));
-      const dir = BREAKER_DIR[b.direction] || b.direction || "";
-      const sev = BREAKER_SEV[b.severity] || b.severity || "";
-      parts.push(el("span", null, [dir, sev, b.since ? "自 " + b.since : ""].filter(Boolean).join("・")));
+      parts.push(el("span", { class: "pend" }, t("brk.fired")));
+      const dir = mapLabel(BREAKER_DIR, b.direction) || b.direction || "";
+      const sev = mapLabel(BREAKER_SEV, b.severity) || b.severity || "";
+      parts.push(el("span", null, [dir, sev, b.since ? t("brk.since_prefix") + b.since : ""].filter(Boolean).join("・")));
       parts.push(el("span", { class: b.blocks_active_leg ? "alert" : "sub" },
-        b.blocks_active_leg ? "目前方向暫停交易" : "目前方向不受影響（只擋相反方向）"));
+        b.blocks_active_leg ? t("brk.blocks") : t("brk.other_only")));
       if (b.reason) parts.push(el("span", { class: "sub trunc", title: b.reason }, b.reason));
     } else {
-      parts.push(el("span", { class: "chip s-ok" }, "新聞斷路器：正常"));
+      parts.push(el("span", { class: "chip s-ok" }, t("brk.ok")));
     }
-    if (b.event_suppressed) parts.push(el("span", { class: "pend" }, "事件暫停：" + (b.event_name || "")));
-    if (typeof b.suppressed_bars_24h === "number") parts.push(el("span", { class: "sub" }, `近 24 小時被新聞抑制 ${b.suppressed_bars_24h} 根 K 棒`));
+    if (b.event_suppressed) parts.push(el("span", { class: "pend" }, t("brk.event_prefix") + (b.event_name || "")));
+    if (typeof b.suppressed_bars_24h === "number") parts.push(el("span", { class: "sub" }, t("brk.bars", {p0: b.suppressed_bars_24h})));
     box.append(el("div", { class: "breaker" }, ...parts));
   }
   return box;
@@ -814,8 +1882,8 @@ function scorePill(n) {
   const s = Number(n.score) || 0;
   const cls = s > 0 ? "bull" : s < 0 ? "bear" : "flat";
   const strong = Math.abs(s) >= 0.7 ? " strong" : "";
-  const label = s > 0 ? "偏多" : s < 0 ? "偏空" : "中性";
-  const title = `${label}・信心 ${Number(n.confidence).toFixed(2)}` + (n.reason ? `\n${n.reason}` : "");
+  const label = s > 0 ? t("bias.bull") : s < 0 ? t("bias.bear") : t("bias.flat");
+  const title = t("news.conf", {p0: label, p1: Number(n.confidence).toFixed(2)}) + (n.reason ? `\n${n.reason}` : "");
   return el("span", { class: "sc " + cls + strong, title }, `${s > 0 ? "+" : ""}${s.toFixed(2)} ${label}`);
 }
 function newsTitle(n) {
@@ -825,7 +1893,7 @@ function newsTitle(n) {
     : el("span", { class: "name" }, n.title);
   return el("div", null, head,
     n.summary ? el("span", { class: "sub", title: n.summary }, n.summary) : null,
-    n.reason && n.reason !== "(truncated)" ? el("span", { class: "reason" }, "Gemini：" + n.reason) : null);
+    n.reason && n.reason !== "(truncated)" ? el("span", { class: "reason" }, t("news.gemini_prefix") + n.reason) : null);
 }
 const signedText = (v, digits = 2) => `${v > 0 ? "+" : ""}${Number(v || 0).toFixed(digits)}`;
 // 情緒走勢 axis compression: signed log1p, so one -90 crash run does not flatten
@@ -836,14 +1904,14 @@ const sentiInv = (y, on) => (on ? Math.sign(y) * Math.expm1(Math.abs(y)) : y);
 function signedSpan(v, digits = 2) {
   return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, signedText(v, digits));
 }
-// Remembered per browser so "新" marks articles scored since the last visit.
+// Remembered per browser so t("news.new") marks articles scored since the last visit.
 const NEWS_SEEN_KEY = "newsSeenScoredAt";
 function readSeen() { try { return localStorage.getItem(NEWS_SEEN_KEY) || ""; } catch (e) { return ""; } }
 function writeSeen(v) { try { localStorage.setItem(NEWS_SEEN_KEY, v); } catch (e) { /* private mode */ } }
 function readShowNeutral() { try { return localStorage.getItem("newsShowNeutral") === "1"; } catch (e) { return false; } }
 function writeShowNeutral(v) { try { localStorage.setItem("newsShowNeutral", v ? "1" : "0"); } catch (e) { /* ignore */ } }
-const W_LABEL = { W2: "W2 跨市場", W3: "W3 新聞", W4: "W4 籌碼" };
-const SEV_LABEL = { high: "高", medium: "中", low: "低" };
+const W_LABEL = { W2: "w.w2", W3: "w.w3", W4: "w.w4" };
+const SEV_LABEL = { high: "sev.high", medium: "sev.mid", low: "sev.low" };
 function tpeShort(iso) { return iso ? iso.slice(5, 16).replace("T", " ") : "—"; }
 function isoAgo(iso) { const t = Date.parse(iso || ""); return Number.isNaN(t) ? null : (Date.now() - t) / 1000; }
 
@@ -851,11 +1919,11 @@ const WF_CLS = { ok: "s-ok", warn: "s-warn", stale: "s-warn", bad: "s-bad", off:
 function fmtSigned(v) { return v === null || v === undefined ? "—" : (v > 0 ? "+" : "") + fmtInt(Math.round(v)); }
 // 外資籌碼走勢 verdict words (chips_trend.flow_verdict): [tag, tail, tag class].
 const CHIPS_VERDICT = {
-  agree_in: ["期現同向流入", "偏多", "up"], agree_out: ["期現同向流出", "偏空", "down"],
-  diverge: ["期現背離", "多半是避險", "warn"],
-  fut_in: ["只有期貨流入", "現貨沒跟", "none"], fut_out: ["只有期貨流出", "現貨沒跟", "none"],
-  eq_in: ["只有現貨買超", "期貨沒跟", "none"], eq_out: ["只有現貨賣超", "期貨沒跟", "none"],
-  quiet: ["沒有明顯進出", "", "none"],
+  agree_in: ["chips.agree_in", "bias.bull", "up"], agree_out: ["chips.agree_out", "bias.bear", "down"],
+  diverge: ["chips.diverge", "chips.hedge_tail", "warn"],
+  fut_in: ["chips.fut_in", "chips.spot_quiet", "none"], fut_out: ["chips.fut_out", "chips.spot_quiet", "none"],
+  eq_in: ["chips.eq_in", "chips.fut_quiet", "none"], eq_out: ["chips.eq_out", "chips.fut_quiet", "none"],
+  quiet: ["chips.quiet", "", "none"],
 };
 // NT$ → signed 億 (one decimal under 100 億).
 function yiText(ntd) {
@@ -866,9 +1934,9 @@ function yiText(ntd) {
 // average stays inside W4's own threshold (chips_trend.flow_verdict).
 function chipsAmount(sum, avg, threshold, kind) {
   if (sum === null || sum === undefined) return el("b", { class: "muted" }, "—");
-  const num = kind === "fut" ? `${fmtSigned(sum)} 口` : `${yiText(sum)} 億`;
-  if (avg === null || avg === undefined || Math.abs(avg) < threshold) return el("span", { class: "muted" }, `持平（${num}）`);
-  const word = kind === "fut" ? (sum > 0 ? "流入" : "流出") : (sum > 0 ? "買超" : "賣超");
+  const num = kind === "fut" ? t("chips.lots", {p0: fmtSigned(sum)}) : t("chips.yi", {p0: yiText(sum)});
+  if (avg === null || avg === undefined || Math.abs(avg) < threshold) return el("span", { class: "muted" }, t("chips.flat", {p0: num}));
+  const word = kind === "fut" ? (sum > 0 ? t("chips.inflow") : t("chips.outflow")) : (sum > 0 ? t("chips.buy") : t("chips.sell"));
   return el("b", { class: sum > 0 ? "up" : "down" }, `${word} ${num}`);
 }
 function chipsDate(t) { return new Date(t * 1000).toISOString().slice(5, 10).replace("-", "/"); }
@@ -899,12 +1967,12 @@ function signedInt(v) {
   return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, fmtSigned(v));
 }
 function fmtUntil(iso) {
-  const t = Date.parse(iso || "");
-  if (Number.isNaN(t)) return "—";
-  const m = Math.round((t - Date.now()) / 60000);
+  const at = Date.parse(iso || "");
+  if (Number.isNaN(at)) return "—";
+  const m = Math.round((at - Date.now()) / 60000);
   const when = iso.slice(11, 16);
-  if (m <= 0) return when + "（即將）";
-  return when + (m < 60 ? `（${m} 分後）` : m < 1440 ? `（${Math.floor(m / 60)} 小時後）` : "（明天）");
+  if (m <= 0) return when + t("until.soon");
+  return when + (m < 60 ? t("until.min", {p0: m}) : m < 1440 ? t("until.hour", {p0: Math.floor(m / 60)}) : t("until.tmr"));
 }
 // One horizontal bar per symbol: fill from 0 to the move, solid ticks at the
 // alert thresholds, dotted at the vote thresholds.
@@ -912,7 +1980,7 @@ function pctBar(r, css) {
   const ths = [r.down, r.up, r.vote_down, r.vote_up].filter((v) => typeof v === "number").map(Math.abs);
   const span = Math.max(3, ...ths.map((v) => v * 1.5), Math.abs(r.pct || 0) * 1.1);
   const pos = (v) => Math.max(0, Math.min(100, 50 + (v / span) * 50));
-  const bar = el("div", { class: "pbar", title: `警報 ${r.down}% / +${r.up}%・投票 ${r.vote_down}% / +${r.vote_up}%` });
+  const bar = el("div", { class: "pbar", title: t("w2.bar_title", {p0: r.down, p1: r.up, p2: r.vote_down, p3: r.vote_up}) });
   if (typeof r.pct === "number") {
     const f = el("div", { class: "fill" });
     f.style.left = (r.pct >= 0 ? 50 : pos(r.pct)) + "%";
@@ -943,7 +2011,7 @@ function sparkline(points) {
   const [lx, ly] = xy[xy.length - 1];
   dot.setAttribute("class", "dot"); dot.setAttribute("cx", lx); dot.setAttribute("cy", ly); dot.setAttribute("r", 3);
   const title = document.createElementNS(NS, "title");
-  title.textContent = `${points[0].date} ${fmtInt(vals[0])} → ${points[points.length - 1].date} ${fmtInt(vals[vals.length - 1])}（最低 ${fmtInt(lo)}，最高 ${fmtInt(hi)}）`;
+  title.textContent = t("w4.spark", {p0: points[0].date, p1: fmtInt(vals[0]), p2: points[points.length - 1].date, p3: fmtInt(vals[vals.length - 1]), p4: fmtInt(lo), p5: fmtInt(hi)});
   svg.append(title, line, dot);
   return svg;
 }
@@ -1004,41 +2072,41 @@ const App = {
     const body = [];
     let check = () => true;
     if (action === "stop") {
-      $("dlg-title").textContent = `停止 ${b.bot_name}？`;
-      body.push(el("p", null, "機器人會在數秒內正常停止。停止後不會自動重啟，需要重新部署。"));
+      $("dlg-title").textContent = t("dlg.stop_title", {p0: b.bot_name});
+      body.push(el("p", null, t("dlg.stop_body")));
       if (real && b.position) body.push(el("p", { class: "warn" },
-        `這是實單機器人且持有 ${SIDE[b.position.side] || b.position.side} ${b.position.size} 口：停止時會以市價送出實單平倉。`));
-      body.push(el("p", null, "請輸入機器人名稱以確認："));
+        t("dlg.stop_real", {p0: mapLabel(SIDE, b.position.side) || b.position.side, p1: b.position.size})));
+      body.push(el("p", null, t("dlg.type_name")));
       const input = el("input", { id: "dlg-input", autocomplete: "off", placeholder: b.bot_name });
       body.push(input);
       check = () => input.value.trim() === b.bot_name;
       input.addEventListener("input", () => { $("dlg-ok").disabled = !check(); });
-      $("dlg-ok").textContent = "停止"; $("dlg-ok").className = "danger";
+      $("dlg-ok").textContent = t("dlg.stop_ok"); $("dlg-ok").className = "danger";
     } else if (action === "auto") {
-      $("dlg-title").textContent = `將 ${b.bot_name} 改為實單（全自動）？`;
-      body.push(el("p", { class: "warn" }, "改為實單後，機器人會用真實帳戶自動下單，可能造成實際虧損。"));
-      body.push(el("p", null, "機器人會先查詢帳戶持倉：帳戶已有任何未平倉部位、帳戶淨損益（券商權益數回報）已超過下方的每日虧損上限、查詢失敗或逾時、等待成交中或重播歷史時，都會拒絕切換。結果會顯示在頁面上。"));
-      body.push(el("p", { class: "sub" }, "重新啟動後會回到命令列指定的模式（--mode），這次切換與虧損上限都不會保留。"));
-      body.push(el("p", null, "每日虧損上限（新台幣）："));
-      const limit = el("input", { id: "dlg-limit", type: "number", min: "1", step: "1", inputmode: "numeric", placeholder: "例如 20000" });
+      $("dlg-title").textContent = t("dlg.auto_title", {p0: b.bot_name});
+      body.push(el("p", { class: "warn" }, t("dlg.auto_warn")));
+      body.push(el("p", null, t("dlg.auto_checks")));
+      body.push(el("p", { class: "sub" }, t("dlg.auto_restart")));
+      body.push(el("p", null, t("dlg.loss_label")));
+      const limit = el("input", { id: "dlg-limit", type: "number", min: "1", step: "1", inputmode: "numeric", placeholder: t("dlg.loss_ph") });
       body.push(limit);
-      body.push(el("p", null, "請輸入機器人名稱："));
+      body.push(el("p", null, t("dlg.type_name_short")));
       const name = el("input", { id: "dlg-input", autocomplete: "off", placeholder: b.bot_name });
       body.push(name);
-      body.push(el("p", null, "並輸入「實單」："));
-      const ack = el("input", { id: "dlg-ack", autocomplete: "off", placeholder: "實單" });
+      body.push(el("p", null, t("dlg.type_ack")));
+      const ack = el("input", { id: "dlg-ack", autocomplete: "off", placeholder: t("dlg.ack_ph") });
       body.push(ack);
       check = () => name.value.trim() === b.bot_name && ack.value.trim() === "實單"
         && /^[0-9]+$/.test(limit.value.trim()) && Number(limit.value) >= 1;
       for (const i of [limit, name, ack]) i.addEventListener("input", () => { $("dlg-ok").disabled = !check(); });
-      $("dlg-ok").textContent = "改為實單"; $("dlg-ok").className = "danger";
+      $("dlg-ok").textContent = t("ctrl.auto"); $("dlg-ok").className = "danger";
     } else {
-      $("dlg-title").textContent = `將 ${b.bot_name} 改為模擬？`;
-      body.push(el("p", null, "改為模擬後不再送出實單。" + (b.supports_mode_request ? "數秒內套用。"
-        : "會在下一根策略 K 棒時套用" + (b.interval_s ? `（最長約 ${b.interval_s / 60} 分鐘）` : "") + "。")));
-      body.push(el("p", null, "有持倉、等待成交或重播歷史時，機器人會拒絕切換。"));
-      body.push(el("p", { class: "sub" }, "重新啟動後會回到命令列指定的模式（--mode），儀表板的切換不會保留。"));
-      $("dlg-ok").textContent = "改為模擬"; $("dlg-ok").className = "primary";
+      $("dlg-title").textContent = t("dlg.paper_title", {p0: b.bot_name});
+      body.push(el("p", null, t("dlg.paper_lead") + (b.supports_mode_request ? t("dlg.paper_soon")
+        : t("dlg.paper_bar", {p0: b.interval_s ? t("dlg.paper_extra", {p0: b.interval_s / 60}) : ""}))));
+      body.push(el("p", null, t("dlg.paper_block")));
+      body.push(el("p", { class: "sub" }, t("dlg.paper_restart")));
+      $("dlg-ok").textContent = t("ctrl.paper"); $("dlg-ok").className = "primary";
     }
     $("dlg-body").replaceChildren(...body);
     $("dlg-ok").disabled = !check();
@@ -1061,10 +2129,10 @@ const App = {
       const r = await fetch("/api/control", { method: "POST", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Dashboard-Control": "1" },
         body: JSON.stringify({ id, action, confirm, position_ack: positionAck, ...(extra || {}) }) });
-      const j = await r.json().catch(() => ({ ok: false, message: "伺服器回應無法解析" }));
-      this.toast(j.message || (j.ok ? "已送出" : "操作失敗"), !j.ok);
+      const j = await r.json().catch(() => ({ ok: false, message: t("toast.bad_json") }));
+      this.toast(j.message || (j.ok ? t("toast.sent") : t("toast.failed")), !j.ok);
     } catch (e) {
-      this.toast("無法連線到監控伺服器", true);
+      this.toast(t("toast.offline"), true);
     }
     this.refreshFleet();
     this.refreshDetail();
@@ -1077,8 +2145,15 @@ const App = {
     this._toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
   },
 
+  // Single hook for the dashboard language. 395b is what attaches it
+  // to the request. 395a returns the URL unchanged, so nothing here is
+  // server-visible.
+  langUrl(url) {
+    return url;
+  },
+
   async getJson(url) {
-    const r = await fetch(url, { cache: "no-store" });
+    const r = await fetch(this.langUrl(url), { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     return r.json();
   },
@@ -1098,19 +2173,19 @@ const App = {
 
   renderHeader() {
     const f = this.fleet;
-    $("host").textContent = f.host ? "主機：" + f.host : "";
+    $("host").textContent = f.host ? t("header.host_prefix") + f.host : "";
     const m = f.market, mk = $("market");
-    if (m.degraded) { mk.className = "chip s-warn"; mk.textContent = "休市判斷不可用（假日曆異常）"; }
-    else if (m.session === "DAY") { mk.className = "chip s-ok"; mk.textContent = `日盤交易中・${m.closes_at} 收盤`; }
-    else if (m.session === "NIGHT") { mk.className = "chip s-ok"; mk.textContent = `夜盤交易中・${m.closes_at} 收盤`; }
-    else { mk.className = "chip s-off"; mk.textContent = "休市中"; }
+    if (m.degraded) { mk.className = "chip s-warn"; mk.textContent = t("mkt.degraded"); }
+    else if (m.session === "DAY") { mk.className = "chip s-ok"; mk.textContent = t("mkt.day", {p0: m.closes_at}); }
+    else if (m.session === "NIGHT") { mk.className = "chip s-ok"; mk.textContent = t("mkt.night", {p0: m.closes_at}); }
+    else { mk.className = "chip s-off"; mk.textContent = t("mkt.closed"); }
   },
 
   renderUpdated() {
     const u = $("updated");
     if (!this.lastOk) { u.textContent = ""; return; }
     const s = (Date.now() - this.lastOk) / 1000;
-    u.textContent = `資料更新：${this.fleet.now.slice(11)}（${ago(s)}）`;
+    u.textContent = t("header.updated", {p0: this.fleet.now.slice(11), p1: ago(s)});
     u.classList.toggle("stale", s > 30);
   },
 
@@ -1124,11 +2199,11 @@ const App = {
       const sel = this.tradeSession;
       const rows = d.trades.filter((t) => t.session === sel);
       const clear = el("span", { class: "filter-chip", onclick: () => this.setTradeSession(null) },
-        `${sel} 交易日（${rows.length} 筆）✕`);
-      return [el("tr", { class: "grp" }, el("td", { colspan: "9" }, "篩選：", clear)),
+        t("trades.filter", {p0: sel, p1: rows.length}));
+      return [el("tr", { class: "grp" }, el("td", { colspan: "9" }, t("trades.filter_prefix"), clear)),
         ...(rows.length ? this.tradeRowsPlain(rows)
           : [el("tr", null, el("td", { colspan: "9", class: "empty" },
-            (this.pnl || []).some((p) => p.session === sel) ? "此交易日的交易不在最近的清單內" : "此交易日沒有平倉交易"))])];
+            (this.pnl || []).some((p) => p.session === sel) ? t("trades.not_in_list") : t("trades.none_closed")))])];
     }
     return this.tradeRows(d);
   },
@@ -1145,24 +2220,24 @@ const App = {
 
   tradeRowsPlain(trades) { return trades.map((t) => this.tradeRow(t)); },
 
-  tradeRow(t) {
+  tradeRow(row) {
     return el("tr", null,
-      el("td", { class: t.side === "LONG" ? "up" : "down" }, SIDE[t.side] || t.side),
-      el("td", null, t.entry_dt.slice(0, 16)),
-      el("td", { class: "num" }, priceCell(t.entry_price, t.real_entry_price)),
-      el("td", null, t.exit_dt.slice(0, 16)),
-      el("td", { class: "num" }, t.exit_price ? priceCell(t.exit_price, t.real_exit_price) : "—"),
-      el("td", { class: "num" }, money(t.pnl)),
-      el("td", { class: "num" }, tradeRealCell(t)),
-      el("td", null, EXIT_TAG[t.exit_tag] || t.exit_tag || "—"),
-      el("td", null, SOURCE[t.source] || t.source || "—"),
+      el("td", { class: row.side === "LONG" ? "up" : "down" }, mapLabel(SIDE, row.side) || row.side),
+      el("td", null, row.entry_dt.slice(0, 16)),
+      el("td", { class: "num" }, priceCell(row.entry_price, row.real_entry_price)),
+      el("td", null, row.exit_dt.slice(0, 16)),
+      el("td", { class: "num" }, row.exit_price ? priceCell(row.exit_price, row.real_exit_price) : "—"),
+      el("td", { class: "num" }, money(row.pnl)),
+      el("td", { class: "num" }, tradeRealCell(row)),
+      el("td", null, mapLabel(EXIT_TAG, row.exit_tag) || row.exit_tag || "—"),
+      el("td", null, mapLabel(SOURCE, row.source) || row.source || "—"),
     );
   },
 
   tradeRows(d) {
     const trades = d.trades;
     if (!trades.length) {
-      return [el("tr", null, el("td", { colspan: "9", class: "empty" }, "尚無交易"))];
+      return [el("tr", null, el("td", { colspan: "9", class: "empty" }, t("trades.empty")))];
     }
     const dayStart = (d.bot && d.bot.trading_day_start) || "";
     // Both are "YYYY-MM-DD HH:MM" in TPE, so a string compare is the date
@@ -1180,11 +2255,11 @@ const App = {
     const row = (t) => this.tradeRow(t);
     if (!n || !older.length) return trades.map(row);
     const sub = r && r.trades_today_real
-      ? el("span", { class: "sub" }, "　實單 ", money(r.pnl_today_real),
-          `（${r.trades_today_real} 筆）`)
-      : el("span", { class: "sub" }, "　本交易日無可信實單");
-    return [head(`本交易日（${n} 筆）`, sub), ...today.map(row),
-      head("先前"), ...older.map(row)];
+      ? el("span", { class: "sub" }, t("trades.real_prefix"), money(r.pnl_today_real),
+          t("trades.n_paren", {p0: r.trades_today_real}))
+      : el("span", { class: "sub" }, t("trades.no_real"));
+    return [head(t("trades.today_n", {p0: n}), sub), ...today.map(row),
+      head(t("trades.older")), ...older.map(row)];
   },
 
   // Health tier first, then holders above flat bots inside the tier: an open
@@ -1209,48 +2284,48 @@ const App = {
     const sum = (k) => bots.reduce((a, b) => a + (b[k] || 0), 0);
     const unreal = bots.reduce((a, b) => a + ((b.position && b.position.unrealized) || 0), 0);
     $("tiles").replaceChildren(
-      tile("運作中", `${live} / ${bots.length}`),
-      tile("需要注意", el("span", { class: problems ? "alert" : "" }, String(problems))),
-      tile("持倉中", String(holding)),
-      tile("實單機器人", String(bots.filter((b) => b.trading_mode && b.trading_mode !== "paper").length)),
-      tile("未實現損益", money(unreal)),
-      tile("本交易日", money(sum("pnl_today"))),
-      tile("模擬累計損益", money(sum("pnl_total"))),
+      tile(t("state.running"), `${live} / ${bots.length}`),
+      tile(t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
+      tile(t("tile.holding"), String(holding)),
+      tile(t("tile.real_bots"), String(bots.filter((b) => b.trading_mode && b.trading_mode !== "paper").length)),
+      tile(t("tile.unreal_pnl"), money(unreal)),
+      tile(t("col.day"), money(sum("pnl_today"))),
+      tile(t("tile.sim_pnl"), money(sum("pnl_total"))),
       ...(bots.some((b) => b.real && b.real.trades)
-        ? [tile("實單累計損益", el("div", null,
+        ? [tile(t("tile.real_pnl"), el("div", null,
             money(bots.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0)),
-            el("div", { class: "sub" }, "未扣手續費及期交稅")))]
+            el("div", { class: "sub" }, t("real.fees"))))]
         : []),
     );
     const body = $("fleet").tBodies[0];
     if (!bots.length) {
-      body.replaceChildren(el("tr", null, el("td", { colspan: "13", class: "empty" }, "目前沒有機器人")));
+      body.replaceChildren(el("tr", null, el("td", { colspan: "13", class: "empty" }, t("fleet.empty"))));
       return;
     }
     body.replaceChildren(...bots.map((b) => {
       const d = b.last_decision;
       const hb = b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s)
-        : (b.state === "STOPPED" ? "最後活動 " + ago(b.last_activity_age_s) : "—");
+        : (b.state === "STOPPED" ? t("hb.last_prefix") + ago(b.last_activity_age_s) : "—");
       const rg = b.regime;
       const name = el("div", null, el("div", { class: "name" }, b.bot_name),
         el("div", { class: "sub trunc", title: b.strategy }, `${b.symbol}・${b.strategy || "—"}`),
-        rg ? el("div", { class: "rg-line" }, "盤勢", rgChip(rg.effective),
-          LEG[rg.active_leg] || "空手", rg.pause ? el("span", { title: pauseInfo(rg.pause).title }, "🔒 方向鎖定") : null,
-          rg.news_suppressed ? el("span", { class: "pend" }, "新聞抑制中") : null) : null);
+        rg ? el("div", { class: "rg-line" }, t("fleet.regime"), rgChip(rg.effective),
+          mapLabel(LEG, rg.active_leg) || t("pos.flat"), rg.pause ? el("span", { title: pauseInfo(rg.pause).title }, t("regime.lock")) : null,
+          rg.news_suppressed ? el("span", { class: "pend" }, t("fleet.news_on")) : null) : null);
       const tr = el("tr", { onclick: () => this.open(b.id) },
         td("", el("span", null, chip(b.state), pendingChip(b.pending)), "first"),
-        td("機器人", name, "first"),
-        td("模式", el("div", null, modeBadge(b.trading_mode), lossBadge(b.loss), lossText(b.loss))),
-        td("持倉", positionText(b.position)),
-        td("未實現", money(b.position ? b.position.unrealized : null), "num"),
-        td("本交易日", money(b.pnl_today), "num"),
-        td("模擬累計", money(b.pnl_total), "num"),
-        td("實單累計", realCell(b.real), "num"),
-        td("本交易日實單", realDayCell(b.real), "num"),
-        td("交易數", fmtInt(b.trades), "num"),
-        td("勝率", b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%", "num"),
-        td("最後決策", d ? el("span", { title: d.reason }, `${d.bar_dt.slice(5)} ${ACTION[d.action] || d.action}`) : "—"),
-        td("心跳", b.error ? el("span", { class: "alert", title: b.error }, "資料讀取失敗") : hb + (b.inflight_call ? `（等待 ${b.inflight_call}）` : "")),
+        td(t("col.bot"), name, "first"),
+        td(t("col.mode"), el("div", null, modeBadge(b.trading_mode), lossBadge(b.loss), lossText(b.loss))),
+        td(t("col.position"), positionText(b.position)),
+        td(t("col.unreal"), money(b.position ? b.position.unrealized : null), "num"),
+        td(t("col.day"), money(b.pnl_today), "num"),
+        td(t("col.sim"), money(b.pnl_total), "num"),
+        td(t("col.real"), realCell(b.real), "num"),
+        td(t("col.day_real"), realDayCell(b.real), "num"),
+        td(t("col.trades"), fmtInt(b.trades), "num"),
+        td(t("col.win"), b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%", "num"),
+        td(t("col.decision"), d ? el("span", { title: d.reason }, `${d.bar_dt.slice(5)} ${mapLabel(ACTION, d.action) || d.action}`) : "—"),
+        td(t("col.heartbeat"), b.error ? el("span", { class: "alert", title: b.error }, t("fleet.read_fail")) : hb + (b.inflight_call ? t("hb.wait", {p0: b.inflight_call}) : "")),
       );
       return tr;
     }));
@@ -1289,7 +2364,7 @@ const App = {
   // Keep the current choice even when a refresh no longer lists it.
   fillSelect(sel, values) {
     const cur = sel.value;
-    const opts = [el("option", { value: "" }, "全部"),
+    const opts = [el("option", { value: "" }, t("filter.all")),
       ...values.map(([v, label]) => el("option", { value: v }, label))];
     if (cur && !values.some(([v]) => v === cur)) opts.push(el("option", { value: cur }, cur));
     sel.replaceChildren(...opts);
@@ -1299,25 +2374,25 @@ const App = {
   renderNews() {
     const n = this.news;
     this.fillSelect($("n-session"), n.sessions.map((s) => [s, sessionKey(s)]));
-    this.fillSelect($("n-source"), n.sources.map((s) => [s.name, `${s.name}（${s.count}）`]));
+    this.fillSelect($("n-source"), n.sources.map((s) => [s.name, t("news.src_n", {p0: s.name, p1: s.count})]));
     const sm = n.summary || {};
     const latest = n.latest;
     $("n-tiles").replaceChildren(
-      tile("新聞則數", n.matched === n.total ? fmtInt(n.total) : `${fmtInt(n.matched)} / ${fmtInt(n.total)}`),
-      tile("偏多 / 偏空 / 中性", el("span", null, el("span", { class: "up" }, fmtInt(sm.bullish || 0)), " / ",
+      tile(t("news.tile_count"), n.matched === n.total ? fmtInt(n.total) : `${fmtInt(n.matched)} / ${fmtInt(n.total)}`),
+      tile(t("news.tile_bias"), el("span", null, el("span", { class: "up" }, fmtInt(sm.bullish || 0)), " / ",
         el("span", { class: "down" }, fmtInt(sm.bearish || 0)), " / ", el("span", { class: "muted" }, fmtInt(sm.neutral || 0)))),
-      tile("計票分數合計", el("div", null, signedSpan(sm.net_clipped),
-        el("div", { class: "sub", title: "原始分數加總 " + signedText(sm.net) }, "每則先限縮至 ±0.5，再乘該輪 run_scale（與投票相同），未含衰減"))),
-      tile("最後評分", latest ? el("div", null, ago(isoAgo(latest.scored_at)),
+      tile(t("news.tile_net"), el("div", null, signedSpan(sm.net_clipped),
+        el("div", { class: "sub", title: t("news.net_prefix") + signedText(sm.net) }, t("news.net_sub")))),
+      tile(t("news.tile_last"), latest ? el("div", null, ago(isoAgo(latest.scored_at)),
         el("div", { class: "sub" }, tpeShort(latest.scored_at))) : "—"),
     );
     const body = $("news").tBodies[0];
     const empty = (text) => body.replaceChildren(el("tr", null, el("td", { colspan: "5", class: "empty" }, text)));
-    if (!n.available) return empty("找不到新聞紀錄的位置：請確認 settings.yaml 的 news 區段，或以 --news-log 指定");
-    if (!n.total) return empty("尚無新聞紀錄。W3 評分器更新到新版後，每次評分都會累積在這裡");
+    if (!n.available) return empty(t("news.missing_log"));
+    if (!n.total) return empty(t("news.empty"));
     const showNeutral = $("n-neutral").checked || $("n-score").value === "0:0";
     const rows = n.items.filter((x) => showNeutral || x.direction !== "neutral");
-    if (!rows.length) return empty(n.items.length ? "只有中性新聞，勾選「顯示中性」查看" : "沒有符合篩選條件的新聞");
+    if (!rows.length) return empty(n.items.length ? t("news.only_neutral") : t("news.no_match"));
     // One group per scoring run (all its rows share scored_at / run_net / session_net).
     rows.sort((a, b) => (b.scored_at.localeCompare(a.scored_at)) || b.published_at.localeCompare(a.published_at));
     const hidden = {};
@@ -1328,21 +2403,21 @@ const App = {
     for (const x of rows) {
       if (x.scored_at !== group) {
         group = x.scored_at;
-        const extra = !showNeutral && hidden[group] ? `・另 ${hidden[group]} 則中性` : "";
+        const extra = !showNeutral && hidden[group] ? t("news.extra_neutral", {p0: hidden[group]}) : "";
         out.push(el("tr", { class: "grp" }, el("td", { colspan: "5" },
-          `${tpeShort(group)} 評分・${sessionKey(x.session)}・本輪 ${signedText(x.run_net)} → 累計 ${signedText(x.session_net)}${extra}`)));
+          t("news.group", {p0: tpeShort(group), p1: sessionKey(x.session), p2: signedText(x.run_net), p3: signedText(x.session_net), p4: extra}))));
       }
       const fresh = seen && x.scored_at > seen;
       out.push(el("tr", { class: Math.abs(x.score) < 0.3 ? "faded" : "" },
-        td("時間", el("span", { title: "評分於 " + tpeShort(x.scored_at) }, tpeShort(x.published_at))),
-        td("來源", el("span", { class: "trunc", title: x.source }, x.source)),
-        td("", el("div", null, fresh ? el("span", { class: "new-badge" }, "新") : null, newsTitle(x)), "news"),
-        td("分數", scorePill(x), "num"),
-        td("盤別", sessionKey(x.session)),
+        td(t("th.time"), el("span", { title: t("news.scored_prefix") + tpeShort(x.scored_at) }, tpeShort(x.published_at))),
+        td(t("th.source"), el("span", { class: "trunc", title: x.source }, x.source)),
+        td("", el("div", null, fresh ? el("span", { class: "new-badge" }, t("news.new")) : null, newsTitle(x)), "news"),
+        td(t("th.score"), scorePill(x), "num"),
+        td(t("th.session"), sessionKey(x.session)),
       ));
     }
     body.replaceChildren(...out);
-    // Only what was on screen counts as seen; "新" = scored since you last looked.
+    // Only what was on screen counts as seen; t("news.new") = scored since you last looked.
     if (latest && document.visibilityState === "visible" && latest.scored_at > (readSeen() || "")) {
       writeSeen(latest.scored_at);
     }
@@ -1354,7 +2429,7 @@ const App = {
     const alert = $("n-alert");
     if (!p || !p.available) {
       alert.hidden = true;
-      $("n-gauge").replaceChildren(el("div", { class: "sub" }, p ? "找不到 news 設定（settings.yaml 的 news 區段）" : "市場脈動無法讀取"));
+      $("n-gauge").replaceChildren(el("div", { class: "sub" }, p ? t("pulse.no_settings") : t("pulse.unavailable")));
       for (const id of ["n-votes", "n-meta", "n-events", "n-drivers"]) $(id).replaceChildren();
       return;
     }
@@ -1364,11 +2439,11 @@ const App = {
     const w3vote = (p.votes || []).find((v) => v.source === "W3") || {};
     if (w.failing) {
       alert.hidden = false;
-      alert.textContent = `⚠ W3 新聞評分失敗（連續 ${w.error_streak} 輪）：${w.last_error}` +
-        `。最後成功 ${w.last_success_at ? tpeShort(w.last_success_at) : "—"}；投票已停止更新。`;
+      alert.textContent = t("pulse.w3_fail_a", {p0: w.error_streak, p1: w.last_error}) +
+        t("pulse.w3_fail_b", {p0: w.last_success_at ? tpeShort(w.last_success_at) : "—"});
     } else if (w3vote.stale) {
       alert.hidden = false;
-      alert.textContent = `⚠ W3 新聞評分器已停滯（最後檢查 ${w3vote.last_check || "—"}）：排程可能沒有執行。`;
+      alert.textContent = t("pulse.w3_stale", {p0: w3vote.last_check || "—"});
     } else {
       alert.hidden = true;
     }
@@ -1382,22 +2457,22 @@ const App = {
     fill.style.left = net >= 0 ? "50%" : pos(net);
     fill.style.right = net >= 0 ? `${100 - (50 + (net / span) * 50)}%` : "50%";
     fill.style.background = net > 0 ? this.css("--up") : this.css("--down");
-    const bar = el("div", { class: "gbar", title: `門檻 ±${T}` }, fill, el("div", { class: "zero" }));
+    const bar = el("div", { class: "gbar", title: t("pulse.threshold", {p0: T}) }, fill, el("div", { class: "zero" }));
     bar.lastChild.style.left = "50%";
     for (const v of [-T, T]) { const t = el("div", { class: "tick" }); t.style.left = pos(v); bar.append(t); }
-    if (peak) { const k = el("div", { class: "peak", title: "本盤峰值 " + signedText(peak) }); k.style.left = pos(peak); bar.append(k); }
+    if (peak) { const k = el("div", { class: "peak", title: t("pulse.peak_prefix") + signedText(peak) }); k.style.left = pos(peak); bar.append(k); }
     let state;
-    if (!w.known) state = el("span", { class: "chip s-off" }, "W3 狀態檔不存在");
-    else if (p.vote_hold) state = el("span", { class: "chip s-off" }, "休市・評分中、投票暫緩");
+    if (!w.known) state = el("span", { class: "chip s-off" }, t("pulse.no_file"));
+    else if (p.vote_hold) state = el("span", { class: "chip s-off" }, t("pulse.hold"));
     else if (w.direction) state = el("span", { class: "rg " + (w.direction === "trending-up" ? "up" : "down") },
-      w.direction === "trending-up" ? "已達門檻・偏多投票" : "已達門檻・偏空投票");
-    else state = el("span", { class: "muted" }, `中性・距門檻 ${Math.max(0, w.to_threshold).toFixed(2)}`);
+      w.direction === "trending-up" ? t("pulse.hit_bull") : t("pulse.hit_bear"));
+    else state = el("span", { class: "muted" }, t("pulse.neutral_gap", {p0: Math.max(0, w.to_threshold).toFixed(2)}));
     $("n-gauge").replaceChildren(
-      el("div", { class: "sub" }, `W3 新聞情緒・${sessionKey(p.session)}` + (w.known && !w.current ? "（今晚尚未評分）" : "")),
+      el("div", { class: "sub" }, t("pulse.gauge_head", {p0: sessionKey(p.session)}) + (w.known && !w.current ? t("pulse.not_scored") : "")),
       el("div", { class: "num" }, signedSpan(net)),
       el("div", { class: "state" }, state,
-        w.eroding ? el("span", { class: "pend" }, `回落：峰值 ${signedText(peak)}`) : null,
-        (w.partial || []).length ? el("span", { class: "chip s-off" }, `部分權重 ${w.partial.length} 則`) : null),
+        w.eroding ? el("span", { class: "pend" }, t("pulse.erode", {p0: signedText(peak)})) : null,
+        (w.partial || []).length ? el("span", { class: "chip s-off" }, t("pulse.partial", {p0: w.partial.length})) : null),
       bar,
       el("div", { class: "gscale" }, el("span", null, (-span).toFixed(1)), el("span", null, `−${T} ｜ 0 ｜ +${T}`),
         el("span", null, "+" + span.toFixed(1))));
@@ -1405,41 +2480,41 @@ const App = {
     // Tonight's votes from every bridge, with liveness.
     const votes = (p.votes || []).map((v) => {
       const cls = !v.known ? "off" : v.failing ? "bad" : v.stale ? "stale" : "ok";
-      const health = !v.known ? "狀態不明" : v.failing ? "評分失敗" : v.stale ? "停滯" : "運作中";
+      const health = !v.known ? t("state.unknown") : v.failing ? t("pulse.health_fail") : v.stale ? t("vote.stale") : t("state.running");
       const vote = v.vote ? el("span", { class: "rg " + (v.vote === "trending-up" ? "up" : "down") },
-        VOTE_DIR[v.vote][0]) : el("span", { class: "muted" }, v.vote_expired ? "過期" : "無投票");
+        t(VOTE_DIR[v.vote][0])) : el("span", { class: "muted" }, v.vote_expired ? t("pulse.expired") : t("vote.none"));
       return el("div", { class: "vchip" },
-        el("span", { class: "dot " + cls, title: health + (v.context ? "\n" + v.context : "") }, W_LABEL[v.source] || v.source),
-        el("span", { class: "sub trunc", title: v.context }, v.last_check ? "檢查 " + v.last_check.slice(5) : health),
+        el("span", { class: "dot " + cls, title: health + (v.context ? "\n" + v.context : "") }, mapLabel(W_LABEL, v.source) || v.source),
+        el("span", { class: "sub trunc", title: v.context }, v.last_check ? t("pulse.check_prefix") + v.last_check.slice(5) : health),
         vote);
     });
     $("n-votes").replaceChildren(
-      el("div", { class: "sub" }, p.tonight ? `外部投票（${sessionKey(p.tonight)} 分類使用）` : "外部投票"),
-      ...(votes.length ? votes : [el("div", { class: "sub" }, "找不到投票設定")]));
+      el("div", { class: "sub" }, p.tonight ? t("pulse.votes_for", {p0: sessionKey(p.tonight)}) : t("pulse.votes")),
+      ...(votes.length ? votes : [el("div", { class: "sub" }, t("pulse.no_vote_settings"))]));
 
     const meta = [];
     if (w.known) {
       if (w.recent_runs && w.recent_runs.length) {
-        meta.push(el("span", null, `近 ${w.recent_runs.length} 輪動能 `, el("b", null, signedSpan(w.momentum)),
+        meta.push(el("span", null, t("pulse.momentum", {p0: w.recent_runs.length}), el("b", null, signedSpan(w.momentum)),
           w.momentum > 0.5 ? " ↑" : w.momentum < -0.5 ? " ↓" : " →"));
       }
-      if (peak) meta.push(el("span", null, "本盤峰值 ", el("b", null, signedText(peak))));
-      meta.push(el("span", null, "最後檢查 ", el("b", null, w.last_check ? ago(isoAgo(w.last_check)) : "—")));
+      if (peak) meta.push(el("span", null, t("pulse.peak_prefix"), el("b", null, signedText(peak))));
+      meta.push(el("span", null, t("vote.last_prefix"), el("b", null, w.last_check ? ago(isoAgo(w.last_check)) : "—")));
       if (w.last_fetched !== null && w.last_fetched !== undefined) {
-        meta.push(el("span", null, `上輪 抓取 ${w.last_fetched}・新 ${w.last_new ?? "—"}・評分 ${w.last_scored ?? "—"}` +
-          (w.last_skipped ? `・略過 ${w.last_skipped}` : "")));
+        meta.push(el("span", null, t("pulse.round", {p0: w.last_fetched, p1: w.last_new ?? "—", p2: w.last_scored ?? "—"}) +
+          (w.last_skipped ? t("pulse.skipped", {p0: w.last_skipped}) : "")));
       }
     }
     $("n-meta").replaceChildren(...meta);
 
     const ev = p.events || {};
     const evs = (ev.items || []).map((e) => el("span", { class: "ev" },
-      el("span", { class: "sev " + e.severity }, SEV_LABEL[e.severity] || e.severity),
-      `${e.date.slice(5)} ${(e.sessions || []).map((x) => SLOT[x] || x).join("/")} ${e.name}`));
+      el("span", { class: "sev " + e.severity }, mapLabel(SEV_LABEL, e.severity) || e.severity),
+      `${e.date.slice(5)} ${(e.sessions || []).map((x) => mapLabel(SLOT, x) || x).join("/")} ${e.name}`));
     $("n-events").replaceChildren(
-      el("span", { class: "sub" }, "行事曆"),
+      el("span", { class: "sub" }, t("news.calendar")),
       ...(evs.length ? evs : [el("span", { class: "muted" },
-        !ev.configured ? "未設定 news.events_path" : ev.error ? ev.error : "近期無事件")]));
+        !ev.configured ? t("news.no_events_path") : ev.error ? ev.error : t("news.no_events"))]));
 
     this.renderStrip(p.w2 || {});
     this.renderChips(p.w4 || {});
@@ -1450,77 +2525,77 @@ const App = {
 
   renderStrip(w) {
     const box = $("w2-body");
-    if (!w.configured) return box.replaceChildren(el("div", { class: "sub" }, "未設定 news.signal_path"));
+    if (!w.configured) return box.replaceChildren(el("div", { class: "sub" }, t("w2.not_set")));
     if (!w.known) {
       return box.replaceChildren(
-        el("div", { class: "sub" }, "W2 尚未寫出報價檔（crossmarket_quotes.json）：橋接主機上的程式更新後才會出現逐檔報價。"),
-        w.last_result ? el("div", { class: "qline" }, el("span", null, "最後一輪 ",
+        el("div", { class: "sub" }, t("w2.no_file")),
+        w.last_result ? el("div", { class: "qline" }, el("span", null, t("w2.last_prefix"),
           el("b", null, w.last_check ? ago(isoAgo(w.last_check)) : "—")), el("span", null, w.last_result)) : null);
     }
     const css = (n) => this.css(n);
     const q = w.quorum || {};
     const head = el("div", { class: "qline" },
       el("span", { class: w.stale ? "chip s-warn" : w.idle ? "chip s-off" : "chip s-ok" },
-        w.stale ? "停滯" : w.idle ? "閒置（05:00–08:00）" : "運作中"),
-      el("span", null, "更新 ", el("b", null, w.age_s !== null ? ago(w.age_s) : "—")),
-      el("span", null, `票數（需 ${q.min_symbols} 檔同向）`,
-        el("b", null, el("span", { class: "up" }, `漲 ${(q.up || []).length}`), " / ",
-          el("span", { class: "down" }, `跌 ${(q.down || []).length}`)),
+        w.stale ? t("vote.stale") : w.idle ? t("w2.idle") : t("state.running")),
+      el("span", null, t("w2.updated_prefix"), el("b", null, w.age_s !== null ? ago(w.age_s) : "—")),
+      el("span", null, t("w2.quorum", {p0: q.min_symbols}),
+        el("b", null, el("span", { class: "up" }, t("w2.up_n", {p0: (q.up || []).length})), " / ",
+          el("span", { class: "down" }, t("w2.down_n", {p0: (q.down || []).length}))),
         q.direction ? el("span", { class: "rg " + (q.direction === "trending-up" ? "up" : "down"), style: "margin-left:6px" },
-          q.direction === "trending-up" ? "達票數・偏多" : "達票數・偏空") : null),
-      el("span", null, "最後觸發 ", el("b", null, w.last_fired
-        ? `${tpeShort(w.last_fired.at)} ${w.last_fired.labels.join("、")}` : "—")),
-      w.fetch_failed ? el("span", { class: "alert" }, `抓取失敗 ${w.fetch_failed} 檔`) : null);
+          q.direction === "trending-up" ? t("w2.quorum_bull") : t("w2.quorum_bear")) : null),
+      el("span", null, t("w2.fired_prefix"), el("b", null, w.last_fired
+        ? `${tpeShort(w.last_fired.at)} ${w.last_fired.labels.join(t("sep.list"))}` : "—")),
+      w.fetch_failed ? el("span", { class: "alert" }, t("w2.fetch_fail", {p0: w.fetch_failed})) : null);
     const groups = (w.groups || []).map((g) => el("div", { class: "tgrp" },
       el("h4", null, g.label, el("span", { class: "legend" }, g.hint)),
       ...(g.rows.length ? g.rows.map((r) => el("div", {
           class: "trow" + (r.fresh ? "" : " stale"),
-          title: `${r.symbol}・${r.price !== null ? "價 " + r.price.toLocaleString("zh-TW", { maximumFractionDigits: 2 }) + " / 前收 " + r.prev_close.toLocaleString("zh-TW", { maximumFractionDigits: 2 }) : "無報價"}` +
-            (r.age_s !== null ? `・報價 ${ago(r.age_s)}` : "") + (r.stale_reason ? `\n${r.stale_label}：${r.stale_reason}` : "") },
+          title: `${r.symbol}・${r.price !== null ? t("w2.px_prefix") + r.price.toLocaleString("zh-TW", { maximumFractionDigits: 2 }) + t("w2.prev_prefix") + r.prev_close.toLocaleString("zh-TW", { maximumFractionDigits: 2 }) : t("w2.no_px")}` +
+            (r.age_s !== null ? t("w2.age", {p0: ago(r.age_s)}) : "") + (r.stale_reason ? t("w2.why", {p0: r.stale_label, p1: r.stale_reason}) : "") },
         el("span", { class: "sym" }, el("b", null, r.name), " ", el("span", { class: "sub" }, r.symbol),
-          r.breach ? el("span", { class: "brk " + r.breach }, r.breach === "up" ? "破上" : "破下") : null),
+          r.breach ? el("span", { class: "brk " + r.breach }, r.breach === "up" ? t("w2.brk_up") : t("w2.brk_down")) : null),
         el("span", { class: "pct " + (r.fresh && r.pct > 0 ? "up" : r.fresh && r.pct < 0 ? "down" : "muted") },
           r.pct === null ? "—" : (r.pct > 0 ? "+" : "") + r.pct.toFixed(2) + "%"),
         pctBar(r, css),
-        el("span", { class: "th" }, r.fresh ? `±${Math.abs(r.up)}・票 ±${Math.abs(r.vote_up)}` : r.stale_label)))
+        el("span", { class: "th" }, r.fresh ? t("w2.th_fresh", {p0: Math.abs(r.up), p1: Math.abs(r.vote_up)}) : r.stale_label)))
         : [el("div", { class: "sub" }, "—")])));
     box.replaceChildren(head, ...groups);
   },
 
   renderChips(c) {
     const box = $("w4-body");
-    if (!c.configured) return box.replaceChildren(el("div", { class: "sub" }, "未設定 news.regime_vote_path"));
-    if (!c.known) return box.replaceChildren(el("div", { class: "sub" }, "找不到 W4 狀態檔（.chips_state.json）"));
+    if (!c.configured) return box.replaceChildren(el("div", { class: "sub" }, t("w4.not_set")));
+    if (!c.known) return box.replaceChildren(el("div", { class: "sub" }, t("w4.no_file")));
     const L = c.latest || {};
     const head = el("div", { class: "chips-head" },
-      el("div", null, el("div", { class: "sub" }, `淨未平倉（${L.date || "—"}）`),
+      el("div", null, el("div", { class: "sub" }, t("w4.net", {p0: L.date || "—"})),
         el("div", { class: "num" }, L.net_oi !== undefined && L.net_oi !== null ? fmtInt(Math.round(L.net_oi)) : "—")),
-      el("div", null, el("div", { class: "sub" }, "單日變化 ΔOI"),
+      el("div", null, el("div", { class: "sub" }, t("w4.delta")),
         el("div", { class: "num" }, signedInt(L.delta_oi))),
-      el("div", { class: "sub" }, `口數・最後檢查 ${c.last_check ? ago(isoAgo(c.last_check)) : "—"}`));
+      el("div", { class: "sub" }, t("w4.lots_check", {p0: c.last_check ? ago(isoAgo(c.last_check)) : "—"})));
     const kids = [head, c.spark && c.spark.length > 1 ? sparkline(c.spark) : null];
     const d = (c.days || [])[0];
     if (d) {
       kids.push(el("div", { class: "decision" },
-        el("span", { class: "sub" }, `W4 決策（${d.date} 資料 → ${sessionKey(d.session)}）`),
+        el("span", { class: "sub" }, t("w4.decision", {p0: d.date, p1: sessionKey(d.session)})),
         d.decision ? el("span", { class: "rg " + (d.decision === "trending-up" ? "up" : "down") }, d.decision_label)
           : el("span", { class: "rg none" }, d.decision_label),
-        d.final ? null : el("span", { class: "pend" }, "待重試"),
+        d.final ? null : el("span", { class: "pend" }, t("w4.retry")),
         el("span", null, d.reason_zh)));
       const rows = c.days.map((x) => el("tr", null,
-        td("日期", x.date),
-        td("淨未平倉", x.net_oi === null ? "—" : fmtInt(Math.round(x.net_oi)), "num"),
+        td(t("th.date"), x.date),
+        td(t("th.net_oi"), x.net_oi === null ? "—" : fmtInt(Math.round(x.net_oi)), "num"),
         td("ΔOI", signedInt(x.delta_oi), "num"),
-        td("外資現貨", x.equity_net === null ? "—" : signedText(x.equity_net / 1e8, 1) + " 億", "num"),
-        td("決策", x.decision ? el("span", { class: x.decision === "trending-up" ? "up" : "down" }, x.decision_label)
+        td(t("th.eq"), x.equity_net === null ? "—" : signedText(x.equity_net / 1e8, 1) + t("w4.yi_suffix"), "num"),
+        td(t("th.decision"), x.decision ? el("span", { class: x.decision === "trending-up" ? "up" : "down" }, x.decision_label)
           : el("span", { class: "muted" }, x.decision_label)),
         td("", el("span", { class: "sub" }, x.reason_zh), "why")));
       kids.push(el("div", { class: "scroll-x" }, el("table", { class: "mini", id: "chips-days" },
-        el("thead", null, el("tr", null, el("th", null, "日期"), el("th", { class: "num" }, "淨未平倉"),
-          el("th", { class: "num" }, "ΔOI"), el("th", { class: "num" }, "外資現貨"), el("th", null, "決策"), el("th", null, "原因"))),
+        el("thead", null, el("tr", null, el("th", null, t("th.date")), el("th", { class: "num" }, t("th.net_oi")),
+          el("th", { class: "num" }, "ΔOI"), el("th", { class: "num" }, t("th.eq")), el("th", null, t("th.decision")), el("th", null, t("th.reason")))),
         el("tbody", null, ...rows))));
     } else {
-      kids.push(el("div", { class: "sub" }, "逐日決策紀錄要等 W4 更新到新版才會出現。"),
+      kids.push(el("div", { class: "sub" }, t("w4.no_days")),
         c.last_result ? el("div", { class: "qline" }, el("span", null, c.last_result)) : null);
     }
     box.replaceChildren(...kids);
@@ -1548,38 +2623,38 @@ const App = {
       alert.hidden = true;
       $("wf-head").replaceChildren();
       return body.replaceChildren(el("tr", null, el("td", { colspan: "8", class: "empty" },
-        "找不到 news 設定（settings.yaml 的 news 區段），無法定位橋接目錄")));
+        t("wf.no_settings"))));
     }
     const hosts = w.data_hosts || [];
     $("wf-head").replaceChildren(
-      el("span", { class: "sub" }, "本機 " + (w.host || "—")),
+      el("span", { class: "sub" }, t("wf.host_prefix") + (w.host || "—")),
       hosts.length
         ? el("span", { class: "hostb" + (w.foreign_host ? "" : " same"),
-            title: "寫入 runs/*.jsonl 的主機" },
-            w.foreign_host ? `資料主機：${hosts.join("、")}（不是本機）` : "資料主機＝本機")
-        : el("span", { class: "hostb same", title: "舊版橋接不記錄主機" }, "資料主機：未記錄"));
+            title: t("wf.host_title") },
+            w.foreign_host ? t("wf.host_foreign", {p0: hosts.join(t("sep.list"))}) : t("wf.host_same"))
+        : el("span", { class: "hostb same", title: t("wf.host_old_title") }, t("wf.host_unknown")));
     if (w.all_stale) {
       alert.hidden = false;
-      alert.textContent = "⚠ 所有橋接資料都已停滯：這台主機的橋接目錄可能已凍結，排程在另一台主機執行。請改看橋接主機上的儀表板。";
+      alert.textContent = t("wf.all_stale");
     } else {
       alert.hidden = true;
     }
     body.replaceChildren(...w.rows.map((r) => el("tr", null,
       td("", el("span", { class: "chip " + (WF_CLS[r.status] || "s-off") }, r.status_label), "first"),
-      td("工作流程", el("div", null, el("span", { class: "wid" }, r.id), r.name,
+      td(t("wf.name"), el("div", null, el("span", { class: "wid" }, r.id), r.name,
         el("div", { class: "sub" }, r.desc))),
-      td("排程", r.schedule),
-      td("最後執行", r.last_run ? el("span", { title: r.last_run }, ago(r.age_s),
+      td(t("wf.sched"), r.schedule),
+      td(t("wf.last"), r.last_run ? el("span", { title: r.last_run }, ago(r.age_s),
         el("div", { class: "sub" }, tpeShort(r.last_run))) : "—"),
-      td("下次", r.next_due ? fmtUntil(r.next_due) : "—"),
-      td("24 小時", r.source === "runs" ? el("span", null, fmtInt(r.runs_24h),
-        r.fails_24h ? el("span", { class: "alert" }, `（失敗 ${r.fails_24h}）`) : null)
-        : el("span", { class: "muted", title: "舊版橋接不記錄每次執行" }, "—"), "num"),
+      td(t("wf.next"), r.next_due ? fmtUntil(r.next_due) : "—"),
+      td(t("wf.h24"), r.source === "runs" ? el("span", null, fmtInt(r.runs_24h),
+        r.fails_24h ? el("span", { class: "alert" }, t("wf.fail_n", {p0: r.fails_24h})) : null)
+        : el("span", { class: "muted", title: t("wf.no_runs_title") }, "—"), "num"),
       td("", el("div", null, r.error ? el("span", { class: "err" }, r.error) : null,
         r.warning ? el("div", { class: "warnline" }, "⚠ " + r.warning) : null,
         r.result || (r.error || r.warning || r.note ? "" : "—"),
         r.note ? el("div", { class: "sub" }, r.note) : null), "res"),
-      td("主機", r.host || el("span", { class: "muted" }, "—")),
+      td(t("wf.host"), r.host || el("span", { class: "muted" }, "—")),
     )));
   },
 
@@ -1590,20 +2665,20 @@ const App = {
       el("span", null, /^https?:\/\//i.test(x.link || "")
         ? el("a", { href: x.link, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title),
       el("span", { class: "sub why" },
-        el("span", { class: "wbar", title: `剩餘權重 ${Math.round(x.weight * 100)}%` },
+        el("span", { class: "wbar", title: t("drv.weight", {p0: Math.round(x.weight * 100)}) },
           (() => { const i = el("i"); i.style.width = Math.round(x.weight * 100) + "%"; return i; })()),
-        ` ${x.source}・${tpeShort(x.scored_at)}・原始 ${signedText(x.score)}`),
+        t("drv.meta", {p0: x.source, p1: tpeShort(x.scored_at), p2: signedText(x.score)})),
       x.reason ? el("span", { class: "reason why" }, x.reason) : null);
     const up = d.up || [], down = d.down || [];
     if (!up.length && !down.length) {
-      $("n-drivers").replaceChildren(el("div", { class: "empty" }, "今晚尚無偏多或偏空的新聞"));
+      $("n-drivers").replaceChildren(el("div", { class: "empty" }, t("drv.empty")));
       return;
     }
     $("n-drivers").replaceChildren(
-      el("div", { class: "sub" }, `推手合計 ≈ ${signedText(d.total)}（${d.runs} 輪評分）`),
-      up.length ? el("h4", null, "撐多") : null, ...up.map(item),
-      down.length ? el("h4", null, "壓空") : null, ...down.map(item),
-      d.rest_count ? el("div", { class: "sub" }, `其餘 ${d.rest_count} 則合計 ${signedText(d.rest)}`) : null);
+      el("div", { class: "sub" }, t("drv.total", {p0: signedText(d.total), p1: d.runs})),
+      up.length ? el("h4", null, t("drv.up")) : null, ...up.map(item),
+      down.length ? el("h4", null, t("drv.down")) : null, ...down.map(item),
+      d.rest_count ? el("div", { class: "sub" }, t("drv.rest", {p0: d.rest_count, p1: signedText(d.rest)})) : null);
   },
 
   // 情緒走勢 vs 價格: the whole W3 run history plus 30-min price candles.
@@ -1682,8 +2757,8 @@ const App = {
     for (const l of this.newsLines) this.newsLine.removePriceLine(l);
     const T = this.pulse.threshold;
     this.newsLines = [
-      this.newsLine.createPriceLine({ price: f(T), color: up, lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: "偏多門檻" }),
-      this.newsLine.createPriceLine({ price: f(-T), color: down, lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: "偏空門檻" }),
+      this.newsLine.createPriceLine({ price: f(T), color: up, lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: t("news.th_bull") }),
+      this.newsLine.createPriceLine({ price: f(-T), color: down, lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: t("news.th_bear") }),
     ];
     const first = Math.min(runs.length ? runs[0].t : Infinity, bars.length ? bars[0].time : Infinity);
     const last = Math.max(runs.length ? runs[runs.length - 1].t : -Infinity, bars.length ? bars[bars.length - 1].time : -Infinity);
@@ -1694,8 +2769,8 @@ const App = {
     }
     const day = (t) => new Date(t * 1000).toISOString().slice(0, 10);
     $("n-trend-note").textContent = Number.isFinite(first)
-      ? `${runs.length} 輪評分・${bars.length} 根 K 線（${tr.symbol || "無價格資料"}）・${day(first)} 起`
-      : "尚無評分紀錄";
+      ? t("news.trend_note", {p0: runs.length, p1: bars.length, p2: tr.symbol || t("news.no_symbol"), p3: day(first)})
+      : t("news.no_runs");
   },
 
   // 外資籌碼走勢 vs 台指: W4's daily foreign flow history (small: one row per
@@ -1724,18 +2799,18 @@ const App = {
   renderChipsVerdict() {
     const c = this.chips || {};
     const box = $("c-verdict");
-    if (!c.available) return box.replaceChildren(el("span", { class: "sub" }, "未設定 news.regime_vote_path"));
+    if (!c.available) return box.replaceChildren(el("span", { class: "sub" }, t("w4.not_set")));
     const s = c.summary;
-    if (!s) return box.replaceChildren(el("span", { class: "sub" }, "尚無 W4 逐日紀錄"));
+    if (!s) return box.replaceChildren(el("span", { class: "sub" }, t("chips.no_rows")));
     const T = c.thresholds || {};
-    const [label, tail, cls] = CHIPS_VERDICT[s.verdict] || ["資料不足", "", "none"];
+    const [label, tail, cls] = CHIPS_VERDICT[s.verdict] || ["chips.unknown", "", "none"];
     box.replaceChildren(...[
-      el("span", { class: "k" }, `近 ${s.flow_days} 日累計（到 ${s.date.slice(5).replace("-", "/")}）`),
-      el("span", null, "外資期貨 ", chipsAmount(s.flow, s.flow_avg, T.hysteresis, "fut")),
-      el("span", null, "現貨 ", chipsAmount(s.equity_flow, s.equity_avg, T.equity_ntd, "eq")),
+      el("span", { class: "k" }, t("chips.window", {p0: s.flow_days, p1: s.date.slice(5).replace("-", "/")})),
+      el("span", null, t("chips.fut_prefix"), chipsAmount(s.flow, s.flow_avg, T.hysteresis, "fut")),
+      el("span", null, t("chips.eq_prefix"), chipsAmount(s.equity_flow, s.equity_avg, T.equity_ntd, "eq")),
       el("span", { class: "arrow" }, "→"),
-      el("span", { class: "tag " + cls }, label),
-      tail ? el("span", null, tail) : null].filter(Boolean));
+      el("span", { class: "tag " + cls }, t(label)),
+      tail ? el("span", null, t(tail)) : null].filter(Boolean));
   },
 
   drawChipsChart() {
@@ -1746,10 +2821,10 @@ const App = {
     this.renderChipsTable(c, ix);
     this.renderChipsHover(null);
     const days = c.days || [], price = c.price || [];
-    const src = Object.entries(c.sources || {}).map(([k, n]) => `${{ live: "即時", state: "狀態檔", log: "日誌回補", backfill: "官網回補" }[k] || k} ${n}`).join("、");
+    const src = Object.entries(c.sources || {}).map(([k, n]) => `${{ live: t("chips.src_live"), state: t("chips.src_state"), log: t("chips.src_log"), backfill: t("chips.src_web") }[k] || k} ${n}`).join(t("sep.list"));
     $("c-trend-note").textContent = days.length
-      ? `${days.length} 個交易日（${src}）・${price.length} 根日 K（${c.symbol || "無價格資料"}）・${days[0].date} 起`
-      : "尚無 W4 逐日紀錄";
+      ? t("chips.trend_note", {p0: days.length, p1: src, p2: price.length, p3: c.symbol || t("news.no_symbol"), p4: days[0].date})
+      : t("chips.no_rows");
   },
 
   // A titled block: question, unit, a readout of the hovered day, an
@@ -1832,9 +2907,9 @@ const App = {
     const ink = this.css("--text"), warn = this.css("--warn");
     if (!this.cCharts) {
       $("c-body").replaceChildren(
-        this.chipsPanel("c-px", "台指：漲還是跌？", "日盤 K 線・點", null, "short"),
-        this.chipsPanel("c-fut", "外資期貨：進場還是出場？", "每日未平倉變化（ΔOI）・口", "c-fut-key"),
-        this.chipsPanel("c-eq", "外資現貨：買超還是賣超？", "每日買賣超・億元", "c-eq-key", "axis"));
+        this.chipsPanel("c-px", t("chips.q_px"), t("chips.u_px"), null, "short"),
+        this.chipsPanel("c-fut", t("chips.q_fut"), t("chips.u_fut"), "c-fut-key"),
+        this.chipsPanel("c-eq", t("chips.q_eq"), t("chips.u_eq"), "c-eq-key", "axis"));
       const px = this.chipsMakeChart("c-px", false), fut = this.chipsMakeChart("c-fut", false),
         eq = this.chipsMakeChart("c-eq", true);
       const ints = { type: "custom", formatter: (v) => fmtSigned(v), minMove: 1 };
@@ -1857,11 +2932,11 @@ const App = {
       const futBars = fut.addHistogramSeries({ priceFormat: ints, priceLineVisible: false,
         lastValueVisible: false, autoscaleInfoProvider: pad(() => (th().strong || 0) * 1.15) });
       const futFlow = fut.addLineSeries({ color: ink, lineWidth: 2, priceFormat: ints, priceLineVisible: false,
-        lastValueVisible: true, title: "5日均", crosshairMarkerVisible: false });
+        lastValueVisible: true, title: t("chips.ma5"), crosshairMarkerVisible: false });
       const eqBars = eq.addHistogramSeries({ priceFormat: ints, priceLineVisible: false,
         lastValueVisible: false, autoscaleInfoProvider: pad(() => (th().equity_ntd || 0) / 1e8 * 2) });
       const eqFlow = eq.addLineSeries({ color: ink, lineWidth: 2, priceFormat: ints, priceLineVisible: false,
-        lastValueVisible: true, title: "5日均", crosshairMarkerVisible: false });
+        lastValueVisible: true, title: t("chips.ma5"), crosshairMarkerVisible: false });
       const futBand = new ChipsBand(this.rgba(muted, 0.16)), eqBand = new ChipsBand(this.rgba(muted, 0.16));
       futBars.attachPrimitive(futBand);
       eqBars.attachPrimitive(eqBand);
@@ -1913,16 +2988,16 @@ const App = {
     const sw = (color) => el("i", { class: "sw", style: `background:${color}` });
     const ln = (color, d) => el("i", { class: "ln" + (d ? " dash" : ""), style: `border-color:${color}` });
     this.chipsKey("c-fut-key", [
-      (kinds.has("up") || kinds.has("down")) && [el("span", null, g("▲", up), g("▼", down)), "W4 投多／空"],
-      kinds.has("hedge") && [g("●", warn), "避險（期現背離，不投）"],
-      kinds.has("settle") && [g("■", muted), "結算日"],
-      kinds.has("pending") && [g("●", muted), "待重試"],
-      [sw(this.rgba(muted, 0.25)), `灰帶＝±${fmtInt(T.hysteresis)} 口內，太弱不投票`],
-      [ln(muted, true), `虛線＝±${fmtInt(T.strong)} 口，強訊號`],
-      [ln(ink), "實線＝近 5 日平均"]]);
+      (kinds.has("up") || kinds.has("down")) && [el("span", null, g("▲", up), g("▼", down)), t("chips.key_vote")],
+      kinds.has("hedge") && [g("●", warn), t("chips.key_hedge")],
+      kinds.has("settle") && [g("■", muted), t("chips.key_settle")],
+      kinds.has("pending") && [g("●", muted), t("w4.retry")],
+      [sw(this.rgba(muted, 0.25)), t("chips.key_band_fut", {p0: fmtInt(T.hysteresis)})],
+      [ln(muted, true), t("chips.key_strong", {p0: fmtInt(T.strong)})],
+      [ln(ink), t("chips.key_ma")]]);
     this.chipsKey("c-eq-key", [
-      [sw(this.rgba(muted, 0.25)), `灰帶＝±${fmtInt(T.equity_ntd / 1e8)} 億內，不算確認`],
-      [ln(ink), "實線＝近 5 日平均"]]);
+      [sw(this.rgba(muted, 0.25)), t("chips.key_band_eq", {p0: fmtInt(T.equity_ntd / 1e8)})],
+      [ln(ink), t("chips.key_ma")]]);
     this.chipsFit(A.charts, ix.times.length);
   },
 
@@ -1932,20 +3007,20 @@ const App = {
     const num = (v, f) => v === null || v === undefined ? el("span", { class: "muted" }, "—") : el("span", { class: cls(v) }, f(v));
     const oi = (v) => num(v, (x) => fmtSigned(x));
     const yi = (v) => num(v, yiText);
-    const rows = ix.times.slice().reverse().map((t) => {
-      const d = ix.day.get(t), p = ix.px.get(t);
+    const rows = ix.times.slice().reverse().map((tm) => {
+      const d = ix.day.get(tm), p = ix.px.get(tm);
       return el("tr", null,
-        td("日期", d ? d.date : chipsDate(t)),
-        td("台指收", p ? fmtInt(Math.round(p.close)) : "—", "num"),
-        td("ΔOI（口）", d ? oi(d.delta_oi) : "—", "num"),
-        td("5日均（口）", d ? oi(d.flow_avg) : "—", "num"),
-        td("現貨（億）", d ? yi(d.equity_net) : "—", "num"),
-        td("5日均（億）", d ? yi(d.equity_avg) : "—", "num"),
-        td("W4", d ? (d.kind === "hedge" ? "避險・不投票" : d.final ? d.decision_label : "待重試") + (d.settlement ? "（結算日）" : "") : "—"),
-        td("原因", d ? el("span", { class: "sub" }, d.reason_zh) : "", "why"));
+        td(t("th.date"), d ? d.date : chipsDate(tm)),
+        td(t("th.tx_close"), p ? fmtInt(Math.round(p.close)) : "—", "num"),
+        td(t("th.doi_lots"), d ? oi(d.delta_oi) : "—", "num"),
+        td(t("th.ma5_lots"), d ? oi(d.flow_avg) : "—", "num"),
+        td(t("th.eq_yi"), d ? yi(d.equity_net) : "—", "num"),
+        td(t("th.ma5_yi"), d ? yi(d.equity_avg) : "—", "num"),
+        td("W4", d ? (d.kind === "hedge" ? t("chips.hedge_novote") : d.final ? d.decision_label : t("w4.retry")) + (d.settlement ? t("chips.settle_mark") : "") : "—"),
+        td(t("th.reason"), d ? el("span", { class: "sub" }, d.reason_zh) : "", "why"));
     });
     $("c-table").replaceChildren(
-      el("thead", null, el("tr", null, ...["日期", "台指收", "ΔOI（口）", "5日均（口）", "現貨（億）", "5日均（億）", "W4", "原因"]
+      el("thead", null, el("tr", null, ...[t("th.date"), t("th.tx_close"), t("th.doi_lots"), t("th.ma5_lots"), t("th.eq_yi"), t("th.ma5_yi"), "W4", t("th.reason")]
         .map((h, i) => el("th", { class: i >= 1 && i <= 5 ? "num" : "" }, h)))),
       el("tbody", null, ...rows));
   },
@@ -1955,30 +3030,30 @@ const App = {
   renderChipsHover(time) {
     const c = this.chips || {};
     const ix = this.chipsIx || this.chipsIndex(c);
-    const t = time || (ix.times.length ? ix.times[ix.times.length - 1] : null);
+    const at = time || (ix.times.length ? ix.times[ix.times.length - 1] : null);
     const set = (id, kids) => { const n = $(id); if (n) n.replaceChildren(...kids.filter(Boolean)); };
-    if (t === null) return set("c-day", []);
-    const d = ix.day.get(t), p = ix.px.get(t);
+    if (at === null) return set("c-day", []);
+    const d = ix.day.get(at), p = ix.px.get(at);
     const cls = (v) => v > 0 ? "up" : v < 0 ? "down" : "muted";
-    const date = chipsDate(t);
-    const price = (c.price || []), i = price.findIndex((x) => x.time === t);
+    const date = chipsDate(at);
+    const price = (c.price || []), i = price.findIndex((x) => x.time === at);
     const chg = p && i > 0 ? p.close - price[i - 1].close : null;
     set("c-px-val", [el("span", { class: "sub" }, date),
-      p ? el("span", null, "收 ", el("b", null, fmtInt(Math.round(p.close)))) : el("span", { class: "muted" }, "無價格"),
+      p ? el("span", null, t("chips.close_prefix"), el("b", null, fmtInt(Math.round(p.close)))) : el("span", { class: "muted" }, t("chips.no_price")),
       chg !== null ? el("b", { class: cls(chg) }, fmtSigned(chg)) : null]);
     const n = (v, unit) => v === null || v === undefined ? el("b", { class: "muted" }, "—")
-      : el("b", { class: cls(v) }, unit === "億" ? `${yiText(v)} 億` : `${fmtSigned(v)} 口`);
+      : el("b", { class: cls(v) }, unit === t("chips.unit_yi") ? t("chips.yi", {p0: yiText(v)}) : t("chips.lots", {p0: fmtSigned(v)}));
     set("c-fut-val", d ? [el("span", { class: "sub" }, date),
-      el("span", null, "ΔOI ", n(d.delta_oi, "口")), el("span", null, "5日均 ", n(d.flow_avg, "口"))] : []);
+      el("span", null, "ΔOI ", n(d.delta_oi, t("chips.unit_lot"))), el("span", null, t("chips.ma_prefix"), n(d.flow_avg, t("chips.unit_lot")))] : []);
     set("c-eq-val", d ? [el("span", { class: "sub" }, date),
-      el("span", null, "當日 ", n(d.equity_net, "億")), el("span", null, "5日均 ", n(d.equity_avg, "億"))] : []);
-    if (!d) return set("c-day", [el("b", null, date), el("span", { class: "muted" }, "這天沒有 W4 紀錄")]);
+      el("span", null, t("chips.day_prefix"), n(d.equity_net, t("chips.unit_yi"))), el("span", null, t("chips.ma_prefix"), n(d.equity_avg, t("chips.unit_yi")))] : []);
+    if (!d) return set("c-day", [el("b", null, date), el("span", { class: "muted" }, t("chips.no_w4_day"))]);
     const tag = d.kind === "vote" ? el("span", { class: "tag " + (d.decision === "trending-up" ? "up" : "down") }, d.decision_label)
-      : d.kind === "hedge" ? el("span", { class: "tag warn" }, "避險・不投票")
-        : el("span", { class: "tag none" }, d.final ? d.decision_label : "待重試");
-    set("c-day", [el("b", null, `${d.date}（${"日一二三四五六"[new Date(t * 1000).getUTCDay()]}）`),
+      : d.kind === "hedge" ? el("span", { class: "tag warn" }, t("chips.hedge_novote"))
+        : el("span", { class: "tag none" }, d.final ? d.decision_label : t("w4.retry"));
+    set("c-day", [el("b", null, t("chips.day_fmt", {p0: d.date, p1: weekday(at)})),
       el("span", null, "W4 ", tag), el("span", null, d.reason_zh),
-      d.settlement ? el("span", { class: "warnline" }, "結算日：到期契約退出，ΔOI 會機械性跳動") : null]);
+      d.settlement ? el("span", { class: "warnline" }, t("chips.settle_note")) : null]);
   },
 
   // ── detail ──
@@ -2072,9 +3147,9 @@ const App = {
 
   renderDetail() {
     const d = this.detail, b = d.bot;
-    $("d-name").textContent = `${b.bot_name}（${b.symbol}）`;
+    $("d-name").textContent = t("detail.name", {p0: b.bot_name, p1: b.symbol});
     $("d-state").replaceChildren(chip(b.state));
-    $("d-strategy").textContent = b.strategy + (b.interval_s ? `・${b.interval_s / 60} 分 K 策略` : "");
+    $("d-strategy").textContent = b.strategy + (b.interval_s ? t("detail.tf", {p0: b.interval_s / 60}) : "");
     $("d-mode").replaceChildren(modeBadge(b.trading_mode));
     $("d-pending").replaceChildren(pendingChip(b.pending) || "", requestChip(b.pending, b.trading_mode) || "");
     const alive = ["RUNNING", "LAGGING", "HUNG", "NO_HEARTBEAT"].includes(b.state);
@@ -2093,13 +3168,13 @@ const App = {
     $("btn-auto").hidden = b.trading_mode === "auto" || !b.supports_mode_request;
     $("btn-auto").disabled = !headless || busy || !!b.position;
     $("d-tiles").replaceChildren(
-      tile("持倉", positionText(b.position)),
-      tile("最新價", b.last_price ? fmtInt(b.last_price) : "—"),
-      tile("未實現", money(b.position ? b.position.unrealized : null)),
-      tile("本交易日", money(b.pnl_today)),
-      tile("模擬累計損益", money(b.pnl_total)),
-      tile("交易數 / 勝率", `${fmtInt(b.trades)} / ${b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%"}`),
-      tile("心跳", b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s) : "—"),
+      tile(t("col.position"), positionText(b.position)),
+      tile(t("tile.last"), b.last_price ? fmtInt(b.last_price) : "—"),
+      tile(t("col.unreal"), money(b.position ? b.position.unrealized : null)),
+      tile(t("col.day"), money(b.pnl_today)),
+      tile(t("tile.sim_pnl"), money(b.pnl_total)),
+      tile(t("tile.trades_win"), `${fmtInt(b.trades)} / ${b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%"}`),
+      tile(t("col.heartbeat"), b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s) : "—"),
       ...realTiles(b.real),
     );
     this.renderRegime(d.regime);
@@ -2112,13 +3187,13 @@ const App = {
 
     $("d-decisions").tBodies[0].replaceChildren(...(d.decisions.length ? d.decisions.map((r) => el("tr", null,
       el("td", null, r.bar_dt),
-      el("td", null, ACTION[r.action] || r.action),
-      el("td", null, SIDE[r.side] || r.side || "—"),
+      el("td", null, mapLabel(ACTION, r.action) || r.action),
+      el("td", null, mapLabel(SIDE, r.side) || r.side || "—"),
       el("td", { class: "num" }, r.price ? fmtInt(r.price) : "—"),
       el("td", { class: "trunc", title: r.reason }, r.reason),
-    )) : [el("tr", null, el("td", { colspan: "5", class: "empty" }, "尚無決策紀錄"))]));
+    )) : [el("tr", null, el("td", { colspan: "5", class: "empty" }, t("dec.empty")))]));
 
-    $("d-logfile").textContent = d.log_file ? "檔案：" + d.log_file + "（最後 " + d.log.length + " 行）" : "沒有日誌";
+    $("d-logfile").textContent = d.log_file ? t("log.file_prefix") + d.log_file + t("log.last_open") + d.log.length + t("log.lines") : t("log.none");
     const pre = $("d-log"), atBottom = pre.parentElement.scrollTop + pre.parentElement.clientHeight >= pre.parentElement.scrollHeight - 20;
     pre.replaceChildren(...d.log.map((l) => el("span", { class: l.sev }, l.text + "\n")));
     if (atBottom) pre.parentElement.scrollTop = pre.parentElement.scrollHeight;
@@ -2132,20 +3207,20 @@ const App = {
     const legStrategy = r.active_leg === "long" ? r.long_strategy : r.active_leg === "short" ? r.short_strategy : "";
     const sub = (text) => el("div", { class: "sub" }, text);
     const tiles = el("div", { class: "tiles" },
-      tile("目前盤勢", el("div", null, rgChip(r.effective), r.since ? sub("自 " + r.since) : null)),
-      tile("執行中", el("div", null, LEG[r.active_leg] || "空手", legStrategy ? sub(legStrategy) : null)),
-      tile(`下一盤計畫${n.date ? "（依 " + n.date + " 夜盤判斷）" : ""}`, el("div", null,
-        RG_ACTION[n.action] || n.action || "—", n.strategy ? sub(n.strategy) : null,
-        sub(n.executed ? "✓ 已套用" + (n.executed_at ? " " + n.executed_at.slice(0, 16) : "") : "尚未套用"))),
-      tile("確認進度", el("div", null, rgChip(r.pending_label || r.raw),
-        sub(`連續 ${r.pending_count} 夜・最近原始判斷：${(REGIME[r.raw] || [r.raw || "—"])[0]}`))),
-      tile("多空切換", r.pause
-        ? el("div", { title: pauseInfo(r.pause).title }, "🔒 方向鎖定",
-            sub(`還鎖定 ${pauseInfo(r.pause).left} 夜（至第 ${r.pause.until_session} 夜，目前第 ${r.pause.session_count} 夜）`),
-            sub("目前部位照常交易"))
-        : "可切換"),
-      tile("最近判斷", el("div", null, sessionKey(r.last_assessed),
-        r.manual_override && r.manual_override !== "auto" ? sub("手動指定：" + r.manual_override) : null)),
+      tile(t("rg.now"), el("div", null, rgChip(r.effective), r.since ? sub(t("brk.since_prefix") + r.since) : null)),
+      tile(t("rg.active"), el("div", null, mapLabel(LEG, r.active_leg) || t("pos.flat"), legStrategy ? sub(legStrategy) : null)),
+      tile(t("rg.next", {p0: n.date ? t("rg.next_extra", {p0: n.date}) : ""}), el("div", null,
+        mapLabel(RG_ACTION, n.action) || n.action || "—", n.strategy ? sub(n.strategy) : null,
+        sub(n.executed ? t("rg.applied_prefix") + (n.executed_at ? " " + n.executed_at.slice(0, 16) : "") : t("rg.not_applied")))),
+      tile(t("rg.confirm"), el("div", null, rgChip(r.pending_label || r.raw),
+        sub(t("rg.streak", {p0: r.pending_count, p1: regimeName(r.raw, "—")})))),
+      tile(t("rg.switch"), r.pause
+        ? el("div", { title: pauseInfo(r.pause).title }, t("regime.lock"),
+            sub(t("rg.lock_left", {p0: pauseInfo(r.pause).left, p1: r.pause.until_session, p2: r.pause.session_count})),
+            sub(t("rg.keeps")))
+        : t("rg.can_switch")),
+      tile(t("rg.latest"), el("div", null, sessionKey(r.last_assessed),
+        r.manual_override && r.manual_override !== "auto" ? sub(t("rg.manual_prefix") + r.manual_override) : null)),
     );
     const f = r.features || {};
     const num = (v, digits) => (typeof v === "number" ? v.toLocaleString("zh-TW", { maximumFractionDigits: digits }) : "—");
@@ -2153,32 +3228,32 @@ const App = {
       el("span", null, "ADX ", el("b", null, num(f.adx, 1))),
       el("span", null, "+DI ", el("b", null, num(f.plus_di, 1))),
       el("span", null, "−DI ", el("b", null, num(f.minus_di, 1))),
-      el("span", null, "ATR 比 ", el("b", null, num(f.atr_ratio, 2))),
-      el("span", null, "EMA 斜率 ", el("b", null, num(f.ema_slope, 1))),
-      el("span", null, "收盤 / EMA50 ", el("b", null, `${num(f.last_close, 0)} / ${num(f.ema_50, 0)}`)),
-      el("span", null, "外部投票 ", el("b", null, r.votes && r.votes.length ? r.votes.join("、") : "無")),
-      el("span", null, "新聞 ", el("b", null, r.news_enabled ? "啟用" : "未啟用")),
+      el("span", null, t("feat.atr"), el("b", null, num(f.atr_ratio, 2))),
+      el("span", null, t("feat.slope"), el("b", null, num(f.ema_slope, 1))),
+      el("span", null, t("feat.close"), el("b", null, `${num(f.last_close, 0)} / ${num(f.ema_50, 0)}`)),
+      el("span", null, t("feat.votes"), el("b", null, r.votes && r.votes.length ? r.votes.join(t("sep.list")) : t("feat.none"))),
+      el("span", null, t("feat.news"), el("b", null, r.news_enabled ? t("feat.on") : t("feat.off"))),
     );
     const flags = r.flags && r.flags.length
       ? el("div", { class: "flags" }, ...r.flags.map((x) => el("div", { class: "flag" },
           el("span", { class: "sev " + x.sev }, x.sev), el("span", null, x.text))))
-      : el("div", { class: "sub" }, "監控檢查：無異常");
+      : el("div", { class: "sub" }, t("rg.flags_ok"));
     const rows = (r.history || []).map((h) => el("tr", null,
-      el("td", null, h.date), el("td", null, SLOT[h.session] || h.session),
+      el("td", null, h.date), el("td", null, mapLabel(SLOT, h.session) || h.session),
       el("td", null, h.effective_regime ? rgChip(h.effective_regime) : "—"),
-      el("td", null, (REGIME[h.raw_regime] || [h.raw_regime || "—"])[0]),
+      el("td", null, regimeName(h.raw_regime, "—")),
       el("td", { class: "num" }, h.confirm_count || "—"),
-      el("td", null, RG_ACTION[h.decision] || h.decision || "—"),
+      el("td", null, mapLabel(RG_ACTION, h.decision) || h.decision || "—"),
       el("td", { class: "trunc", title: h.strategy_active }, h.strategy_active || "—"),
-      el("td", null, h.applied === "true" ? "✓" : h.applied === "false" ? "否" : "—"),
+      el("td", null, h.applied === "true" ? "✓" : h.applied === "false" ? t("rg.no") : "—"),
       el("td", null, h.votes || "—"),
       el("td", { class: "num" }, money(h.pnl)),
       el("td", { class: "num" }, h.trades || "0")));
     const table = el("div", { class: "scroll short wide" }, el("table", null,
-      el("thead", null, el("tr", null, ...["日期", "盤別", "有效盤勢", "原始", "確認", "決策", "執行策略", "已套用", "投票"]
-        .map((h) => el("th", null, h)), el("th", { class: "num" }, "損益"), el("th", { class: "num" }, "交易"))),
-      el("tbody", null, ...(rows.length ? rows : [el("tr", null, el("td", { colspan: "11", class: "empty" }, "尚無紀錄"))]))));
-    $("d-regime-note").textContent = "與每日監控相同的檢查規則";
+      el("thead", null, el("tr", null, ...[t("th.date"), t("th.session"), t("th.eff"), t("th.raw"), t("th.conf"), t("th.decision"), t("th.strat"), t("th.applied"), t("th.votes")]
+        .map((h) => el("th", null, h)), el("th", { class: "num" }, t("th.pnl")), el("th", { class: "num" }, t("th.ntrades")))),
+      el("tbody", null, ...(rows.length ? rows : [el("tr", null, el("td", { colspan: "11", class: "empty" }, t("rg.no_rows")))]))));
+    $("d-regime-note").textContent = t("rg.note");
     $("d-regime-body").replaceChildren(tiles, feat, flags, votesBlock(r.vote_status, r.news_enabled), table);
   },
 
@@ -2272,9 +3347,9 @@ const App = {
     // inBar keeps the dot on the line; the margin the library would reserve
     // for it is capped by the series' autoscaleInfoProvider (makePnlChart).
     if (cur) marks.push({ time: cur.session, position: "inBar", shape: "circle", size: 0.6,
-      color: this.css("--ok"), text: "本交易日" });
+      color: this.css("--ok"), text: t("col.day") });
     if (selected && points.some((p) => p.session === selected)) marks.push({ time: selected,
-      position: "inBar", shape: "square", size: 0.6, color: this.css("--warn"), text: "篩選中" });
+      position: "inBar", shape: "square", size: 0.6, color: this.css("--warn"), text: t("pnl.filtering") });
     marks.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
     (hasRealLine ? box.real : box.sim).setMarkers(marks);
     (hasRealLine ? box.sim : box.real).setMarkers([]);
@@ -2291,29 +3366,29 @@ const App = {
     const p = (key && pts.find((x) => x.session === key)) || pts[pts.length - 1];
     const excluded = pts.reduce((a, x) => a + x.estimated + x.unreliable + x.missing, 0);
     const kids = [
-      el("span", { class: key ? "hover" : "" }, key ? `${p.session} 交易日` : `累計至 ${p.session}`),
-      el("span", { title: "自本次部署起：只含這次部署的 session.json，重新部署後從零開始" }, "自本次部署起"),
-      el("span", null, el("span", { class: "sw sim" }), "模擬 ", signed(p.sim_cumulative),
-        key ? el("span", null, "（該交易日 ", signed(p.sim_pnl), `，${p.trades} 筆）`) : null),
+      el("span", { class: key ? "hover" : "" }, key ? t("pnl.day", {p0: p.session}) : t("pnl.cum_to", {p0: p.session})),
+      el("span", { title: t("pnl.since_title") }, t("pnl.since")),
+      el("span", null, el("span", { class: "sw sim" }), t("pnl.sim"), signed(p.sim_cumulative),
+        key ? el("span", null, t("pnl.day_open"), signed(p.sim_pnl), t("pnl.day_n", {p0: p.trades})) : null),
     ];
     if (box.anyReal) {
-      kids.push(el("span", { title: "只計入進出場皆有實際成交價的交易（real）" },
-        el("span", { class: "sw real" }), "實單 ", signed(p.real_cumulative),
-        key ? el("span", null, "（該交易日 ", signed(p.real_pnl), `，${p.real} 筆）`) : null));
-      kids.push(el("span", { title: "含估算＝缺一邊成交價時以模擬價代替（實單累計磚的算法）" },
-        "含估算 ", signed(p.real_est_cumulative)));
-      if (excluded) kids.push(el("span", { title: "估算、不可信、缺成交價的實單交易不畫在實單線上" },
-        `未計入實單線：估算 ${pts.reduce((a, x) => a + x.estimated, 0)}・不可信 ${pts.reduce((a, x) => a + x.unreliable, 0)}・缺價 ${pts.reduce((a, x) => a + x.missing, 0)}`));
+      kids.push(el("span", { title: t("pnl.real_title") },
+        el("span", { class: "sw real" }), t("pnl.real"), signed(p.real_cumulative),
+        key ? el("span", null, t("pnl.day_open"), signed(p.real_pnl), t("pnl.day_n", {p0: p.real})) : null));
+      kids.push(el("span", { title: t("pnl.est_title") },
+        t("pnl.est"), signed(p.real_est_cumulative)));
+      if (excluded) kids.push(el("span", { title: t("pnl.excluded_title") },
+        t("pnl.excluded", {p0: pts.reduce((a, x) => a + x.estimated, 0), p1: pts.reduce((a, x) => a + x.unreliable, 0), p2: pts.reduce((a, x) => a + x.missing, 0)})));
     } else {
-      kids.push(el("span", null, "無可確認成交價的實單"));
+      kids.push(el("span", null, t("pnl.no_real")));
     }
     if (box.mk) {
       const m = box.mk.days.find((d) => d.session === p.session);
-      const pct = m && m.change_pct != null ? `（${m.change_pct > 0 ? "+" : ""}${m.change_pct.toFixed(2)}%）` : "";
-      kids.push(el("span", { title: "左軸 K 棒：每交易日一根，夜盤 15:00 開盤到隔日日盤 13:45 收盤，與損益同一個交易日。漲跌＝收盤對前一交易日收盤；前一交易日沒有報價時不顯示" },
+      const pct = m && m.change_pct != null ? t("pnl.pct", {p0: (m.change_pct > 0 ? "+" : "") + m.change_pct.toFixed(2)}) : "";
+      kids.push(el("span", { title: t("pnl.mkt_title") },
         el("span", { class: "sw mkt" }), `${box.mk.symbol} `,
-        m ? el("span", null, `收 ${fmtInt(m.close)} `, m.change == null ? "漲跌 —" : signed(m.change), pct,
-          m.is_current ? "（盤中）" : "") : "無報價"));
+        m ? el("span", null, t("pnl.close", {p0: fmtInt(m.close)}), m.change == null ? t("pnl.chg_na") : signed(m.change), pct,
+          m.is_current ? t("pnl.intraday") : "") : t("w2.no_px")));
     }
     $(box.legendId).replaceChildren(...kids);
   },
@@ -2471,9 +3546,9 @@ const App = {
     const up = this.css("--up"), down = this.css("--down");
     this.candles.setMarkers(this.markers.map((m) => m.kind === "entry"
       ? { time: snap(m.time), position: m.long ? "belowBar" : "aboveBar", shape: m.long ? "arrowUp" : "arrowDown",
-          color: m.long ? up : down, text: (m.long ? "多 " : "空 ") + fmtInt(m.price) }
+          color: m.long ? up : down, text: (m.long ? t("mark.long") : t("mark.short")) + fmtInt(m.price) }
       : { time: snap(m.time), position: m.long ? "aboveBar" : "belowBar", shape: m.long ? "arrowDown" : "arrowUp",
-          color: this.css("--muted"), text: "出 " + (m.pnl > 0 ? "+" : "") + fmtInt(m.pnl) }));
+          color: this.css("--muted"), text: t("mark.exit") + (m.pnl > 0 ? "+" : "") + fmtInt(m.pnl) }));
     if (view) ts.setVisibleLogicalRange({ from: view.from + added, to: view.to + added });
     else if (this.fitNext && bars.length) { this.showRecent(bars); this.fitNext = false; }
   },
@@ -2494,12 +3569,47 @@ const App = {
     if (!this.equityFitted) { this.equityChart.timeScale().fitContent(); this.equityFitted = true; }
   },
 
+
+  onLangChange() {
+    if (this.cCharts) {
+      this.cCharts = null;
+      const box = $("c-body");
+      if (box) box.replaceChildren();
+    }
+    if (this.newsChart) {
+      try { this.newsChart.remove(); } catch (e) { /* already detached */ }
+      this.newsChart = null;
+      this.newsFitted = false;
+    }
+    this.renderUpdated();
+    if (this.fleet) this.renderHeader();
+    if (this.newsOpen) {
+      if (this.news) this.renderNews();
+      if (this.pulse) { try { this.renderPulse(); } catch (e) { console.error("renderPulse", e); } }
+      if (this.chips) this.renderChipsVerdict();
+    } else if (this.wfOpen) {
+      if (this.wf) this.renderWorkflows();
+    } else if (this.current && this.detail) {
+      this.renderDetail();
+      if (this.chart) this.drawCharts(true);
+      if (this.pnl) this.drawPnl();
+    } else if (this.fleet) {
+      this.renderFleet();
+      if (this.fleetPnl) this.drawFleetPnl();
+    }
+  },
+
   init() {
     try { $("show-retired").checked = localStorage.getItem("showRetired") === "1"; } catch (e) {}
     $("show-retired").addEventListener("change", (e) => {
       try { localStorage.setItem("showRetired", e.target.checked ? "1" : "0"); } catch (err) {}
       this.renderFleet();
       this.refreshFleetPnl();
+    });
+    for (const btn of $("lang-switch").children) btn.addEventListener("click", () => {
+      try { localStorage.setItem("dashboardLang", btn.dataset.lang); } catch (e) { /* private mode */ }
+      applyLang();
+      this.onLangChange();
     });
     try { this.showMkt = localStorage.getItem("pnlMarket") !== "0"; } catch (e) {}
     for (const id of ["f-pnl-mkt", "d-pnl-mkt"]) {
@@ -2537,7 +3647,7 @@ const App = {
     $("n-logscale").addEventListener("change", () => this.drawNewsChart());
     $("c-sym").addEventListener("change", () => this.refreshChipsTrend(true));
     this.newsSeen = readSeen();
-    // Leaving the tab moves the "新" baseline to what was last shown, so a
+    // Leaving the tab moves the t("news.new") baseline to what was last shown, so a
     // page left open overnight marks only the runs since you looked away.
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") this.newsSeen = readSeen();
@@ -2556,6 +3666,7 @@ const App = {
   },
 };
 window.App = App;
+applyLang();
 App.init();
 </script>
 </body>
