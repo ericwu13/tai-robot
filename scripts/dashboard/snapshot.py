@@ -582,14 +582,21 @@ def read_bars(path: str) -> list[dict]:
     return [by_time[t] for t in sorted(by_time)]
 
 
-def _trade_row(t: dict, point_value: int | None = None) -> dict:
+def _trade_row(t: dict, point_value: int | None = None, *,
+               strategy_label: str = "") -> dict:
     """One trade for the page. With ``point_value`` it also carries the
-    real-order classification (``real_pnl.classify``)."""
+    real-order classification (``real_pnl.classify``).
+
+    ``strategy`` is the trade's own leg (regime bots stamp the leg that
+    opened it). Older session files left it empty; ``strategy_label`` is
+    the bot summary's label for that case.
+    """
     extra = {}
     if point_value is not None:
         c = real_pnl.classify(t, point_value)
         extra = {"real_status": c["status"], "real_pnl": c["real_pnl"],
                  "real_reason": c["reason"]}
+    own = str(t.get("strategy") or "")
     return {**extra, "side": str(t.get("side") or ""), "qty": _to_int(t.get("qty"), 1),
             "entry_dt": str(t.get("entry_dt") or ""),
             "entry_price": _to_int(t.get("entry_price")),
@@ -600,6 +607,7 @@ def _trade_row(t: dict, point_value: int | None = None) -> dict:
             "real_exit_estimated": bool(t.get("real_exit_estimated", False)),
             "pnl": _to_int(t.get("pnl")), "exit_tag": str(t.get("exit_tag") or ""),
             "source": str(t.get("source") or ""),
+            "strategy": own or str(strategy_label or ""),
             "entry_order_seq": str(t.get("entry_order_seq") or ""),
             "exit_order_seq": str(t.get("exit_order_seq") or "")}
 
@@ -991,7 +999,9 @@ def bot_detail(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
     """Everything for the bot page except candles (``bars_window``)."""
     summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
     sess = read_session(bot_dir)
-    trades = [_trade_row(t, summary["point_value"]) for t in _session_trades(bot_dir)]
+    trades = [_trade_row(t, summary["point_value"],
+                         strategy_label=summary["strategy"])
+              for t in _session_trades(bot_dir)]
     # Trading day of each exit, so the 損益走勢 chart can filter this list.
     from scripts.dashboard.pnl_history import _SessionOf
     session_of = _SessionOf()
@@ -1010,3 +1020,42 @@ def bot_detail(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
             "log_file": os.path.basename(log_path) if log_path else "",
             "log": log_lines,
             "regime": regime_detail(now, bot_dir, sess, news_paths)}
+
+
+def fleet_trades(now: datetime, base_dir: str, session: str | None = None,
+                 include_retired: bool = False, *,
+                 pid_alive_fn=pid_alive) -> dict:
+    """Closed trades of one trading day across the fleet.
+
+    ``session`` is the trading-day label (the night-open date,
+    ``YYYY-MM-DD``). None selects the trading day that contains ``now``,
+    the same day as the 本交易日 tile. A trade belongs to the day
+    ``_SessionOf`` names for its exit. Retired bots (``active`` is false)
+    are left out unless ``include_retired``. One broken directory is
+    skipped. Rows are newest exit first. There is no ``MAX_TRADES`` cap,
+    so the header is not cut off before it can match the tile.
+    """
+    from scripts.dashboard.pnl_history import _SessionOf, current_session
+    session_of = _SessionOf()
+    label = session or current_session(now)
+    rows: list[dict] = []
+    for bot_dir in discover_bot_dirs(base_dir):
+        try:
+            summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
+            if not include_retired and not summary.get("active", True):
+                continue
+            fallback = str(summary.get("strategy") or "")
+            for t in _session_trades(bot_dir):
+                owned = session_of(t.get("exit_dt"))
+                if owned != label:
+                    continue
+                row = _trade_row(t, summary["point_value"], strategy_label=fallback)
+                row["bot_id"] = summary["id"]
+                row["trading_mode"] = str(summary.get("trading_mode") or "")
+                row["session"] = owned
+                rows.append(row)
+        except Exception:  # noqa: BLE001 — one broken bot must not blank the list
+            continue
+    rows.sort(key=lambda r: (r["exit_dt"], r["bot_id"]), reverse=True)
+    return {"session": label, "sim_pnl": sum(r["pnl"] for r in rows),
+            "count": len(rows), "trades": rows}
