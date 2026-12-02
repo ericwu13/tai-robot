@@ -610,9 +610,11 @@ def _sorted_ids_under_node(bots):
     if not node:
         pytest.skip("node unavailable — cannot execute the page comparator")
     html = _index_html()
+    # The fleet comparator, not whichever .sort((a, b) appears first.
+    block = html[html.index("\n  visibleBots()"):html.index("\n  renderFleet()")]
     order = re.search(r"const STATE_ORDER = (\[[^\]]*\]);", html)
-    held = re.search(r"const held = (\(b\) => [^;]+);", html)
-    cmp_ = re.search(r"\.sort\((\(a, b\) =>[\s\S]*?)\);", html)
+    held = re.search(r"const held = (\(b\) => [^;]+);", block)
+    cmp_ = re.search(r"\.sort\((\(a, b\) =>[\s\S]*?)\);", block)
     assert order and held and cmp_, "could not extract the fleet comparator"
     prog = (f"const STATE_ORDER = {order.group(1)};\n"
             f"const held = {held.group(1)};\n"

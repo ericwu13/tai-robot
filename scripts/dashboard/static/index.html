@@ -1128,6 +1128,7 @@ const I18N = {
     "news.src_n": "{p0}（{p1}）",
     "pnl.pct": "（{p0}%）",
     "tile.real_split": "實單 {p0} / 估算 {p1}",
+    "tile.real_watch": "{p0} 卡住或無心跳",
     "sheet.close": "關閉",
     "sheet.loading": "讀取中…",
     "sheet.load_fail": "清單讀取失敗",
@@ -1139,10 +1140,10 @@ const I18N = {
     "sheet.flat": "持平 {p0} · {p1}",
     "sheet.strategy_n": "{p0} · {p1} 筆 · {p2}",
     "sheet.no_strategy": "（未標策略）",
-    "sheet.real_bots_rule": "運作中或延遲，且模式不是模擬",
+    "sheet.real_bots_rule": "不是模擬，且不是已停止或已停用",
     "sheet.real_bots_none": "目前沒有可送實單的機器人",
     "sheet.real_bots_aside": "未計入（{p0}）",
-    "sheet.real_bots_aside_note": "已停止、已停用，或沒有可用心跳。這些機器人不算進上面的數字。",
+    "sheet.real_bots_aside_note": "模擬、已停止或已停用。這些不計入上面的數字。",
     "sheet.excluded_n": "未計入 {p0} 筆（不可靠或無成交價）",
     "sheet.real_none": "沒有實單損益",
     "sheet.total": "合計",
@@ -1656,6 +1657,7 @@ const I18N = {
     "news.src_n": "{p0} ({p1})",
     "pnl.pct": " ({p0}%)",
     "tile.real_split": "real {p0} / estimated {p1}",
+    "tile.real_watch": "{p0} hung or no heartbeat",
     "sheet.close": "Close",
     "sheet.loading": "Loading…",
     "sheet.load_fail": "The list could not be loaded",
@@ -1667,10 +1669,10 @@ const I18N = {
     "sheet.flat": "Flat {p0} · {p1}",
     "sheet.strategy_n": "{p0} · {p1} · {p2}",
     "sheet.no_strategy": "(no strategy)",
-    "sheet.real_bots_rule": "Running or lagging, and not paper",
+    "sheet.real_bots_rule": "Not paper, and not stopped or retired",
     "sheet.real_bots_none": "No bot can send a real order right now",
     "sheet.real_bots_aside": "Not counted ({p0})",
-    "sheet.real_bots_aside_note": "Stopped, retired, or no usable heartbeat. These bots are not in the number above.",
+    "sheet.real_bots_aside_note": "Paper, stopped, or retired. These are not in the number above.",
     "sheet.excluded_n": "Excluded {p0} (unreliable or no fill price)",
     "sheet.real_none": "No real-order P&L",
     "sheet.total": "Total",
@@ -2136,17 +2138,29 @@ function fillPnlDays(points, days) {
 }
 function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, (v > 0 ? "+" : "") + fmtInt(v || 0)); }
 
-// Real-order bots use the same state set as the running tile (RUNNING or
-// LAGGING) plus a non-empty mode other than paper. Retired rows
-// (active === false) and every other state, including STOPPED, HUNG and
-// NO_HEARTBEAT, are never counted, even when retired rows are on screen.
-// HUNG and NO_HEARTBEAT are excluded on purpose; confirm with TY.
-const REAL_BOT_STATES = ["RUNNING", "LAGGING"];
+// Retired is the same falsy `active` visibleBots hides when the retired
+// checkbox is off, including a missing field. Stopped is the snapshot's
+// STOPPED state. Every other non-paper bot counts: HUNG, NO_HEARTBEAT,
+// CRASHED, UNKNOWN, and a row with no state. TY's rule. It differs from
+// master, which counts every visible non-paper bot, stopped included.
+function botRetired(b) {
+  return !b || !b.active;
+}
 function countsAsRealBot(b) {
-  if (!b || b.active === false) return false;
-  if (!REAL_BOT_STATES.includes(b.state)) return false;
+  if (botRetired(b)) return false;
+  if (b.state === "STOPPED") return false;
   const mode = b.trading_mode;
   return !!mode && mode !== "paper";
+}
+// Subtitle for the real-bot tile. s-bad is HUNG and CRASHED. s-warn is
+// NO_HEARTBEAT, LAGGING and UNKNOWN. LAGGING stays out: the running tile
+// already counts it. A missing state has no STATE row, so it is counted
+// above and not in this number.
+function realBotUnsettled(b) {
+  if (!countsAsRealBot(b)) return false;
+  const row = STATE[b.state];
+  if (!row || b.state === "LAGGING") return false;
+  return row[1] === "s-bad" || row[1] === "s-warn";
 }
 // One trading day's rows. Duplicates (same strategy, side, entry and exit)
 // are marked and kept, so the count stays equal to the tile. Win / loss /
@@ -2209,10 +2223,7 @@ function realPnlSheetModel(bots) {
       total: Number(r.pnl_total) || 0,
     });
   }
-  function byBotId(a, b) {
-    return String(a.id).localeCompare(String(b.id), "zh-Hant");
-  }
-  rows.sort(byBotId);
+  rows.sort((a, b) => String(a.id).localeCompare(String(b.id), "zh-Hant"));
   const sum = (k) => rows.reduce((a, row) => a + row[k], 0);
   return {
     rows: rows,
@@ -2467,7 +2478,7 @@ const App = {
     const all = this.fleet ? this.fleet.bots : [];
     const showRetired = $("show-retired").checked;
     const held = (b) => (b.position ? 1 : 0);
-    return all.filter((b) => showRetired || b.active)
+    return all.filter((b) => showRetired || !botRetired(b))
       .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)
         || held(b) - held(a)
         || a.id.localeCompare(b.id, "zh-Hant"));
@@ -2475,20 +2486,23 @@ const App = {
 
   renderFleet() {
     const bots = this.visibleBots();
-    const live = bots.filter((b) => REAL_BOT_STATES.includes(b.state)).length;
+    const live = bots.filter((b) => ["RUNNING", "LAGGING"].includes(b.state)).length;
     const problems = bots.filter((b) => ["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN"].includes(b.state)).length;
     const holding = bots.filter((b) => b.position).length;
     const sum = (k) => bots.reduce((a, b) => a + (b[k] || 0), 0);
     const unreal = bots.reduce((a, b) => a + ((b.position && b.position.unrealized) || 0), 0);
     // Full fleet, not visibleBots(): the retired checkbox must not change this count.
     const realBots = (this.fleet ? this.fleet.bots : []).filter(countsAsRealBot);
+    const watch = realBots.filter(realBotUnsettled).length;
     const split = realPnlSheetModel(bots);
     const showReal = bots.some((b) => b.real && b.real.trades);
     $("tiles").replaceChildren(
       fleetTile("running", t("state.running"), `${live} / ${bots.length}`),
       fleetTile("attention", t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
       fleetTile("holding", t("tile.holding"), String(holding)),
-      fleetTile("real_bots", t("tile.real_bots"), String(realBots.length)),
+      fleetTile("real_bots", t("tile.real_bots"), el("div", null,
+        String(realBots.length),
+        el("div", { class: "sub" }, t("tile.real_watch", {p0: watch})))),
       fleetTile("unreal", t("tile.unreal_pnl"), money(unreal)),
       fleetTile("day", t("col.day"), money(sum("pnl_today"))),
       fleetTile("sim", t("tile.sim_pnl"), money(sum("pnl_total"))),
