@@ -2209,7 +2209,10 @@ function realPnlSheetModel(bots) {
       total: Number(r.pnl_total) || 0,
     });
   }
-  rows.sort((a, b) => String(a.id).localeCompare(String(b.id), "zh-Hant"));
+  function byBotId(a, b) {
+    return String(a.id).localeCompare(String(b.id), "zh-Hant");
+  }
+  rows.sort(byBotId);
   const sum = (k) => rows.reduce((a, row) => a + row[k], 0);
   return {
     rows: rows,
