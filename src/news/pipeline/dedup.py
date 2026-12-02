@@ -54,9 +54,8 @@ _MAX_CLUSTER_SIMHASHES = 12
 # to a title tail, and only when that tail is a known wire below.
 _AGGREGATOR_SOURCES = frozenset({"all news"})
 
-# Seeded from the #368 log comment. Merging 經濟日報 with UDN, and the Yahoo
-# titles with each other, is an owner-level call; one family so a reprint
-# cannot inflate breadth. Unknown names are not added here.
+# Seeded from the #368 log comment. Decided: 經濟日報 merges into UDN, and
+# Yahoo股市 / Yahoo財經 merge into Yahoo新聞. Unknown names are not added.
 _OUTLET_ALIASES = {
     "bloomberg markets": "bloomberg",
     "bloomberg": "bloomberg",
@@ -377,10 +376,11 @@ def outlet_key(article: dict) -> str:
 
 
 def _master_outlet_key(article: dict) -> str:
-    """Frozen master key: title tail `` - ([^-]+)$``, else source.
+    """Frozen master ``outlet_key``: title tail `` - ([^-]+)$``, else source.
 
-    A cluster saved by master stores these strings. Remembering the same
-    article must not append a second key beside one master already counted.
+    A trailing ``最新新聞`` mark is removed and the result is lowercased.
+    Do not retune this to the family map. Breadth is the minimum of the
+    family-key count and this key's count, so it cannot rise above master.
     """
     title = str((article or {}).get("title") or "")
     source = str((article or {}).get("source") or "")
@@ -390,41 +390,63 @@ def _master_outlet_key(article: dict) -> str:
     return text.lower()
 
 
-def _saved_outlet_lists(raw: dict) -> tuple[list[str], list[str]]:
-    """Canonical outlets, plus the raw strings master wrote.
+def _cap_append(keys: list[str], key: str) -> None:
+    if key and key not in keys:
+        keys.append(key)
+        del keys[:-_MAX_CLUSTER_URLS]
 
-    Alias lookup is a pure dict get on the saved strings. The raw list is
-    kept so a later article whose master key is already there cannot grow
-    the cluster past what master would have stored.
+
+def breadth_outlet_count(family: list[str], master_keys: list[str]) -> int:
+    """Count used for breadth over one cluster's rows."""
+    return min(len(family), len(master_keys))
+
+
+def record_outlet(family: list[str], master_keys: list[str], article: dict) -> int:
+    """Record one row under both keys and return the breadth count."""
+    _cap_append(family, outlet_key(article))
+    _cap_append(master_keys, _master_outlet_key(article))
+    return breadth_outlet_count(family, master_keys)
+
+
+def _stored_keys(raw_list: object) -> list[str]:
+    """Master's load rule: first ``_MAX_CLUSTER_URLS`` non-empty strings."""
+    if not isinstance(raw_list, list):
+        return []
+    return [str(item) for item in raw_list if str(item)][:_MAX_CLUSTER_URLS]
+
+
+def _alias_keys(keys: list[str]) -> list[str]:
+    out: list[str] = []
+    for text in keys:
+        key = _OUTLET_ALIASES.get(text, text)
+        if key and key not in out:
+            out.append(key)
+        if len(out) >= _MAX_CLUSTER_URLS:
+            break
+    return out
+
+
+def _lists_from_saved(raw: dict) -> tuple[list[str], list[str]]:
+    """Family keys and master-style keys.
+
+    A save from this branch has ``master_outlets``. An older save's
+    ``outlets`` list is already master-style keys; the family side is the
+    alias map of those strings (a dict lookup, no title parse).
     """
     saved = raw.get("outlets")
+    if "master_outlets" in raw:
+        return _alias_keys(_stored_keys(saved)), _stored_keys(raw.get("master_outlets"))
     if isinstance(saved, list) and saved:
-        legacy: list[str] = []
-        out: list[str] = []
-        for item in saved:
-            text = str(item).strip()
-            if not text:
-                continue
-            if text not in legacy:
-                legacy.append(text)
-            key = _OUTLET_ALIASES.get(text, text)
-            if key and key not in out:
-                out.append(key)
-            if len(out) >= _MAX_CLUSTER_URLS:
-                break
-        return out, legacy
-    seeded = outlet_key({"title": "", "source": str(raw.get("representative_source") or "")})
-    return ([seeded] if seeded else []), []
+        master = _stored_keys(saved)
+        return _alias_keys(master), master
+    article = {"title": "", "source": str(raw.get("representative_source") or "")}
+    family = outlet_key(article)
+    master = _master_outlet_key(article)
+    return ([family] if family else []), ([master] if master else [])
 
 
 def _remember_outlet(cluster: "EventCluster", article: dict) -> None:
-    new = outlet_key(article)
-    legacy = _master_outlet_key(article)
-    if legacy and legacy in cluster.legacy_outlets:
-        return
-    if new and new not in cluster.outlets:
-        cluster.outlets.append(new)
-        del cluster.outlets[:-_MAX_CLUSTER_URLS]
+    record_outlet(cluster.outlets, cluster.master_outlets, article)
 
 
 @dataclass
@@ -452,10 +474,11 @@ class EventCluster:
     outlets: list[str] = field(default_factory=list)
     full_weight: float = 0.0
     applied_weight: float = 0.0
-    # Raw outlet strings from a master-era save. Not persisted: the next
-    # load rebuilds it from ``outlets``. compare=False so equality stays
-    # on the published fields.
-    legacy_outlets: list[str] = field(default_factory=list, compare=False, repr=False)
+    # Master-style keys for the same rows. Breadth uses the shorter list.
+    master_outlets: list[str] = field(default_factory=list)
+
+    def breadth_count(self) -> int:
+        return breadth_outlet_count(self.outlets, self.master_outlets)
 
     def to_dict(self, *, archived: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -482,6 +505,7 @@ class EventCluster:
             payload["canonical_urls"] = list(self.canonical_urls[-_MAX_CLUSTER_URLS:])
             payload["norm_keys"] = list(self.norm_keys[-_MAX_CLUSTER_KEYS:])
             payload["outlets"] = list(self.outlets[-_MAX_CLUSTER_URLS:])
+            payload["master_outlets"] = list(self.master_outlets[-_MAX_CLUSTER_URLS:])
             payload["full_weight"] = self.full_weight
             payload["applied_weight"] = self.applied_weight
         return payload
@@ -490,7 +514,7 @@ class EventCluster:
     def from_dict(cls, raw: dict[str, Any]) -> "EventCluster | None":
         if not isinstance(raw, dict) or not raw.get("cluster_id"):
             return None
-        outlets, legacy = _saved_outlet_lists(raw)
+        family, master = _lists_from_saved(raw)
         return cls(
             cluster_id=str(raw["cluster_id"]),
             first_seen_at=str(raw.get("first_seen_at") or ""),
@@ -512,10 +536,10 @@ class EventCluster:
             classified_direction=str(raw.get("classified_direction") or ""),
             classified_materiality=int(raw.get("classified_materiality", 0)),
             routed=bool(raw.get("routed", False)),
-            outlets=outlets,
+            outlets=family,
             full_weight=float(raw.get("full_weight") or 0.0),
             applied_weight=float(raw.get("applied_weight") or 0.0),
-            legacy_outlets=legacy,
+            master_outlets=master,
         )
 
 
@@ -877,8 +901,8 @@ class IncrementalEventClusterer:
                 simhashes=[sh] if sh else [],
                 canonical_urls=[pf.canonical_url] if pf.canonical_url else [],
                 norm_keys=[nkey] if nkey else [],
-                outlets=[key] if (key := outlet_key(art)) else [],
             )
+            _remember_outlet(cluster, art)
             self.active.append(cluster)
             if len(self.active) > self._cfg.max_active_clusters:
                 self.active = self.active[-self._cfg.max_active_clusters :]

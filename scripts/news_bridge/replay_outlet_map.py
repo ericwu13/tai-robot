@@ -8,7 +8,9 @@ file imports the standard library and ``src.news.pipeline`` only. It does
 not load a model or write a vote. ``POLICY_VERSION`` is not read and is
 not bumped.
 
-The master key is frozen here so a later edit cannot rewrite the left-hand side.
+The new side calls ``dedup.record_outlet`` (family key and frozen master-style
+key; breadth is the minimum). The master-style key is ``dedup._master_outlet_key``,
+imported, not copied.
 
 Reads JSONL only. Writes nothing.
 
@@ -18,8 +20,9 @@ Reads JSONL only. Writes nothing.
 
 A shell glob works too (``--raw raw_news_*.jsonl --log news_log_*.jsonl``).
 ``--since 2026-11-25T05:00+08:00`` limits the gate-1 check to runs at or
-after that time. A logged ``run_net`` or ``session_net`` that disagrees
-with the old key inside the window prints ``GATE1 FAIL`` and exits non-zero.
+after that time. Stderr prints ``gate1 compared N runs``. A logged
+``run_net`` or ``session_net`` that disagrees with the old key inside the
+window also prints ``GATE1 FAIL`` and the process exits non-zero.
 
 The JSON report lists, per run, old and new outlet counts of routed
 clusters, ``run_net``, ``session_net`` and ``vote``. ``new_vote_without_old``
@@ -31,12 +34,17 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from src.news.pipeline.dedup import _OUTLET_ALIASES, outlet_key
+from src.news.pipeline.dedup import (
+    _OUTLET_ALIASES,
+    _master_outlet_key as master_outlet_key,
+    breadth_outlet_count,
+    outlet_key,
+    record_outlet,
+)
 from src.news.pipeline.router import (
     RouterConfig,
     SignalRouter,
@@ -45,21 +53,10 @@ from src.news.pipeline.router import (
 )
 
 _TZ = timezone(timedelta(hours=8))
-_LATEST = re.compile(r"\s*-\s*最新新聞$")
 
 # The live key and the live alias table. Not copies.
 mapped_outlet_key = outlet_key
 outlet_aliases = _OUTLET_ALIASES
-
-
-def master_outlet_key(article: dict) -> str:
-    """Frozen master rule: title tail `` - ([^-]+)$``, else source."""
-    title = str((article or {}).get("title") or "")
-    source = str((article or {}).get("source") or "")
-    matched = re.search(r" - ([^-]+)$", title or "")
-    text = (matched.group(1) if matched else source or "").strip()
-    text = _LATEST.sub("", text)
-    return text.lower()
 
 
 def session_key_of(scored_at: str) -> str:
@@ -144,7 +141,9 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
             logged_session.setdefault(stamp, float(row["session_net"]))
 
     sides = ("old", "new")
-    outlets = {side: {} for side in sides}
+    old_outlets: dict[str, list[str]] = {}
+    # New side: family keys and master-style keys, scored by dedup's min.
+    new_keys: dict[str, tuple[list[str], list[str]]] = {}
     applied = {side: {} for side in sides}
     full_of = {side: {} for side in sides}
     routed = {side: set() for side in sides}
@@ -153,13 +152,20 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
     session = {side: "" for side in sides}
     runs = []
     log_mismatch = []
+    gate1_compared: list[str] = []
 
-    def _add(side: str, cluster: str, key: str) -> None:
-        if not key:
-            return
-        bucket = outlets[side].setdefault(cluster, [])
-        if key not in bucket:
-            bucket.append(key)
+    def _count(side: str, cluster: str) -> int:
+        if side == "old":
+            return len(old_outlets.get(cluster) or [])
+        pair = new_keys.get(cluster)
+        if not pair:
+            return 0
+        return breadth_outlet_count(pair[0], pair[1])
+
+    def _clusters(side: str):
+        if side == "old":
+            return list(old_outlets)
+        return list(new_keys)
 
     for stamp in sorted(set(by_time) | set(classified)):
         for row in by_time.get(stamp, []):
@@ -167,8 +173,12 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
             if not cluster:
                 continue
             article = {"title": row.get("title") or "", "source": row.get("source") or ""}
-            _add("old", cluster, master_outlet_key(article))
-            _add("new", cluster, mapped_outlet_key(article))
+            bucket = old_outlets.setdefault(cluster, [])
+            key = master_outlet_key(article)
+            if key and key not in bucket:
+                bucket.append(key)
+            pair = new_keys.setdefault(cluster, ([], []))
+            record_outlet(pair[0], pair[1], article)
         new_ids = {str(event.get("event_id") or "") for event in classified.get(stamp, [])}
         new_ids.discard("")
         key = session_key_of(stamp) if stamp else ""
@@ -179,11 +189,12 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
                 session_net[side] = 0.0
                 active[side] = ""
             reweight = 0.0
-            for cluster, keys in outlets[side].items():
+            for cluster in _clusters(side):
                 if (cluster not in routed[side] or cluster in new_ids
                         or cluster not in full_of[side]):
                     continue
-                target = round(full_of[side][cluster] * router.breadth_multiplier(len(keys)), 4)
+                seen = _count(side, cluster)
+                target = round(full_of[side][cluster] * router.breadth_multiplier(seen), 4)
                 reweight = round(reweight + target - applied[side].get(cluster, 0.0), 4)
                 applied[side][cluster] = target
             run_net = 0.0
@@ -194,7 +205,7 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
                 full = _full(router, str(event.get("direction") or ""),
                              int(event.get("materiality") or 0),
                              int(event.get("source_tier") or 3))
-                count = len(outlets[side].get(cluster) or []) or 1
+                count = _count(side, cluster) or 1
                 weighted = round(full * router.breadth_multiplier(count), 4)
                 run_net = round(run_net + weighted, 4)
                 full_of[side][cluster] = full
@@ -209,10 +220,10 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
                 "run_net": run_net,
                 "session_net": session_net[side],
                 "vote": vote,
-                "outlets": {
-                    cid: len(outlets[side].get(cid) or []) for cid in sorted(routed[side])
-                },
+                "outlets": {cid: _count(side, cid) for cid in sorted(routed[side])},
             }
+        if stamp in logged_run or stamp in logged_session:
+            gate1_compared.append(stamp)
         mismatch: dict = {}
         if stamp in logged_run and abs(result["old"]["run_net"] - logged_run[stamp]) > 0.001:
             mismatch["logged_run_net"] = logged_run[stamp]
@@ -227,10 +238,10 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
 
     changes = []
     increased = []
-    clusters = set(outlets["old"]) | set(outlets["new"])
+    clusters = set(old_outlets) | set(new_keys)
     for cluster in sorted(clusters):
-        old_n = len(outlets["old"].get(cluster) or [])
-        new_n = len(outlets["new"].get(cluster) or [])
+        old_n = _count("old", cluster)
+        new_n = _count("new", cluster)
         if old_n != new_n:
             item = {"cluster_id": cluster, "old": old_n, "new": new_n}
             changes.append(item)
@@ -251,6 +262,7 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
         "vote_diffs": vote_diffs,
         "new_vote_without_old": unsafe,
         "log_mismatch": log_mismatch,
+        "gate1_compared": gate1_compared,
     }
 
 
@@ -271,13 +283,20 @@ def _aware(text: str) -> datetime:
     return when.astimezone(_TZ)
 
 
+def _in_window(stamp: str, since: str) -> bool:
+    if not since:
+        return True
+    return _aware(stamp) >= _aware(since)
+
+
+def gate1_compared_stamps(report: dict, since: str = "") -> list[str]:
+    return [stamp for stamp in (report.get("gate1_compared") or []) if _in_window(str(stamp), since)]
+
+
 def gate1_failures(report: dict, since: str = "") -> list[dict]:
     """Logged run_net/session_net mismatches at or after ``since`` (or all)."""
     rows = report.get("log_mismatch") or []
-    if not since:
-        return list(rows)
-    cutoff = _aware(since)
-    return [row for row in rows if _aware(str(row.get("scored_at") or "")) >= cutoff]
+    return [row for row in rows if _in_window(str(row.get("scored_at") or ""), since)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -292,6 +311,8 @@ def main(argv: list[str] | None = None) -> int:
     report = replay_rows(_load_jsonl(args.raw), _load_jsonl(args.log))
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
+    compared = gate1_compared_stamps(report, args.since)
+    sys.stderr.write(f"gate1 compared {len(compared)} runs\n")
     if gate1_failures(report, args.since):
         sys.stderr.write("GATE1 FAIL\n")
         return 1

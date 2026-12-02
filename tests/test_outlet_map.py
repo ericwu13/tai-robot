@@ -178,6 +178,29 @@ def _router():
     ))
 
 
+def _fresh_cluster(name: str):
+    from src.news.pipeline.dedup import EventCluster
+
+    return EventCluster(
+        cluster_id=name, first_seen_at="", last_seen_at="",
+        representative_title="", representative_summary="",
+        representative_source="", representative_url="", source_tier=1,
+    )
+
+
+def test_all_news_cnbc_plus_direct_cnbc_matches_master():
+    """All News '... - CNBC' plus a direct CNBC row is one outlet on master."""
+    from src.news.pipeline.dedup import EventCluster, _remember_outlet
+
+    cluster = _fresh_cluster("cnbc")
+    _remember_outlet(cluster, {"title": "Chip controls tighten - CNBC", "source": "All News"})
+    _remember_outlet(cluster, {"title": "Chip controls tighten", "source": "CNBC"})
+    assert cluster.breadth_count() == 1
+    assert cluster.master_outlets == ["cnbc"]
+    again = EventCluster.from_dict(cluster.to_dict())
+    assert again is not None and again.breadth_count() == 1
+
+
 def test_reloaded_anue_headline_does_not_gain_an_outlet():
     """Master stored the flash headline. Reloading that article must not add a family key."""
     from src.news.pipeline.dedup import EventCluster, _remember_outlet
@@ -193,59 +216,82 @@ def test_reloaded_anue_headline_does_not_gain_an_outlet():
     })
     assert loaded is not None
     router = _router()
-    before = router.breadth_multiplier(len(loaded.outlets))
+    before = router.breadth_multiplier(loaded.breadth_count())
     assert before == pytest.approx(0.6667, abs=5e-5)
     _remember_outlet(loaded, article)
-    after = router.breadth_multiplier(len(loaded.outlets))
-    # Master already has '台積電法說會' and stays at 2. 3 outlets would move
-    # 0.6667 -> 0.8333, and 0.85 * that gap is +0.1416 on the applied weight.
-    assert len(loaded.outlets) <= 2
+    after = router.breadth_multiplier(loaded.breadth_count())
+    # Master already has '台積電法說會' and stays at 2. A family-only count of
+    # 3 would move 0.6667 -> 0.8333, and 0.85 * that gap is +0.1416.
+    assert loaded.breadth_count() <= 2
     assert after == pytest.approx(before)
     delta = round(loaded.full_weight * after - loaded.applied_weight, 4)
     assert delta <= 0
 
 
-def test_reloaded_legacy_count_never_exceeds_master():
-    """Random saved master-keys, then the same articles again: branch count <= master."""
+def _random_articles(seed: int) -> list[dict]:
+    """Unrealistic source/tail pairs on purpose: the two fields are independent."""
     import random
 
-    from scripts.news_bridge.replay_outlet_map import master_outlet_key
-    from src.news.pipeline.dedup import EventCluster, _MAX_CLUSTER_URLS, _remember_outlet
-
-    rng = random.Random(368)
+    rng = random.Random(seed)
     sources = [
-        "Anue鉅亨", "Bloomberg Markets", "Bloomberg", "Yahoo股市", "Yahoo新聞",
-        "UDN", "經濟日報", "CNBC", "Reuters", "All News", "ETtoday", "",
+        "Anue鉅亨", "鉅亨網", "Bloomberg Markets", "Bloomberg", "Bloomberg TV",
+        "Yahoo股市", "Yahoo新聞", "Yahoo 財經", "UDN", "經濟日報", "udn房地產",
+        "CNBC", "Reuters", "Reuters Poll", "All News", "ETtoday", "FT", "AP",
+        "", "Some New Wire",
     ]
     tails = [
-        "台積電法說會", "聯發科上修展望", "report", "Bloomberg", "CNBC",
-        "Reuters", "FT", "AP", "",
+        "台積電法說會", "聯發科上修展望", "report", "what's moving markets",
+        "Bloomberg", "CNBC", "Reuters", "Reuters Poll", "FT", "AP",
+        "經濟日報", "Yahoo股市", "a cloud software name", "not a publisher", "",
     ]
-
-    def article() -> dict:
+    articles = []
+    for _ in range(36):
         tail = rng.choice(tails)
         title = f"headline - {tail}" if tail else "no separator here"
-        return {"title": title, "source": rng.choice(sources)}
+        articles.append({"title": title, "source": rng.choice(sources)})
+    return articles
 
-    articles = [article() for _ in range(40)]
-    saved: list[str] = []
-    for art in articles[:16]:
+
+def _master_sim(articles: list[dict], saved: list[str] | None = None) -> list[str]:
+    from scripts.news_bridge.replay_outlet_map import master_outlet_key
+    from src.news.pipeline.dedup import _MAX_CLUSTER_URLS
+
+    keys = [str(item) for item in (saved or []) if str(item)][:_MAX_CLUSTER_URLS]
+    for art in articles:
         key = master_outlet_key(art)
-        if key and key not in saved:
-            saved.append(key)
-    saved = saved[:_MAX_CLUSTER_URLS]
+        if key and key not in keys:
+            keys.append(key)
+            del keys[:-_MAX_CLUSTER_URLS]
+    return keys
+
+
+def _assert_seed_never_exceeds_master(seed: int) -> None:
+    from src.news.pipeline.dedup import EventCluster, _remember_outlet
+
+    articles = _random_articles(seed)
+    fresh = _fresh_cluster(f"fresh-{seed}")
+    for end in range(1, len(articles) + 1):
+        _remember_outlet(fresh, articles[end - 1])
+        assert fresh.breadth_count() <= len(_master_sim(articles[:end])), seed
+    reloaded = EventCluster.from_dict(fresh.to_dict())
+    assert reloaded is not None and reloaded.breadth_count() == fresh.breadth_count()
+
+    saved = _master_sim(articles[:12])
     loaded = EventCluster.from_dict({
-        "cluster_id": "prop", "source_tier": 2, "outlets": list(saved),
+        "cluster_id": f"legacy-{seed}", "source_tier": 2, "outlets": list(saved),
     })
     assert loaded is not None
     master = list(saved)
     for art in articles:
-        key = master_outlet_key(art)
-        if key and key not in master:
-            master.append(key)
-            del master[:-_MAX_CLUSTER_URLS]
+        master = _master_sim([art], master)
         _remember_outlet(loaded, art)
-        assert len(loaded.outlets) <= len(master)
+        assert loaded.breadth_count() <= len(master), seed
+
+
+def test_reloaded_legacy_count_never_exceeds_master():
+    """Every seed, including mismatched source/tail pairs, stays at or under master."""
+    for seed in range(2000):
+        _assert_seed_never_exceeds_master(seed)
 
 
 def test_empty_l1_run_still_decays_the_session_net():
@@ -306,6 +352,9 @@ def test_log_mismatch_checks_session_net_and_since_limits_the_gate(tmp_path, cap
     err = capsys.readouterr().err
     assert code == 1
     assert "GATE1 FAIL" in err
+    assert "gate1 compared 1 runs" in err
     # Both mismatches are before this instant, so the window is clean.
-    assert main(["--raw", str(raw_path), "--log", str(log_path),
-                 "--since", "2026-11-27T05:00+08:00"]) == 0
+    code_late = main(["--raw", str(raw_path), "--log", str(log_path),
+                      "--since", "2026-11-27T05:00+08:00"])
+    assert code_late == 0
+    assert "gate1 compared 0 runs" in capsys.readouterr().err
