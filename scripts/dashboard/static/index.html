@@ -598,7 +598,10 @@ function loadCdnCharts() {
 
 const DEFAULT_LANG = "en";
 let LANG = DEFAULT_LANG;
+// Set when localStorage.setItem throws, so a 中文 click still switches.
+let LANG_MEM = null;
 function readLang() {
+  if (LANG_MEM === "zh" || LANG_MEM === "en") return LANG_MEM;
   try {
     const v = localStorage.getItem("dashboardLang");
     if (v === "zh" || v === "en") return v;
@@ -1081,7 +1084,7 @@ const I18N = {
     "th.news": "新聞",
     "wf.h24_title": "近 24 小時的執行次數（失敗次數）",
     "wf.result": "最後結果",
-    "wf.note": "資料來源：橋接目錄的 runs/<W>.jsonl（新版橋接每次執行都會記錄），沒有時改讀各橋接自己的狀態檔。停滯＝錯過排程；W2 只在 08:00–05:00 執行。僅供顯示，不影響投票。",
+    "wf.note": "資料來源：橋接目錄的 runs/<W>.jsonl（新版橋接每次執行都會記錄），沒有時改讀各橋接自己的狀態檔。 停滯＝錯過排程；W2 只在 08:00–05:00 執行。僅供顯示，不影響投票。",
     "detail.back": "← 返回總覽",
     "ctrl.gui": "GUI 機器人，請在程式中操作",
     "ctrl.stop": "停止機器人",
@@ -1271,7 +1274,7 @@ const I18N = {
     "dlg.type_ack": "And type 實單 (those exact characters):",
     "dlg.ack_ph": "實單",
     "ctrl.auto": "Switch to real",
-    "dlg.paper_lead": "After switching to paper, no more real orders are sent.",
+    "dlg.paper_lead": "After switching to paper, no more real orders are sent. ",
     "dlg.paper_soon": "It applies within a few seconds.",
     "dlg.paper_block": "The bot refuses the switch while it holds a position, is waiting for a fill, or is replaying history.",
     "dlg.paper_restart": "A restart returns to the mode on the command line (--mode). A switch made here is not kept.",
@@ -1690,6 +1693,13 @@ function applyLang() {
   const sw = document.getElementById("lang-switch");
   if (sw) for (const b of sw.children) b.classList.toggle("on", b.dataset.lang === LANG);
   document.body.hidden = false;
+}
+function chooseLang(lang) {
+  try {
+    localStorage.setItem("dashboardLang", lang);
+    LANG_MEM = null;
+  } catch (e) { LANG_MEM = (lang === "zh" || lang === "en") ? lang : null; }
+  applyLang();
 }
 function mapLabel(table, key) {
   const v = key ? table[key] : undefined;
@@ -3974,8 +3984,7 @@ const App = {
     const sheet = $("sheet");
     if (sheet) sheet.addEventListener("close", () => { this.fleetSheet = null; });
     for (const btn of $("lang-switch").children) btn.addEventListener("click", () => {
-      try { localStorage.setItem("dashboardLang", btn.dataset.lang); } catch (e) { /* private mode */ }
-      applyLang();
+      chooseLang(btn.dataset.lang);
       this.onLangChange();
     });
     try { this.showMkt = localStorage.getItem("pnlMarket") !== "0"; } catch (e) {}
@@ -4033,7 +4042,13 @@ const App = {
   },
 };
 window.App = App;
-applyLang();
+try {
+  applyLang();
+} catch (e) {
+  console.error(e);
+} finally {
+  document.body.hidden = false;
+}
 App.init();
 </script>
 </body>
