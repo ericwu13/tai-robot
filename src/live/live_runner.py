@@ -2436,7 +2436,8 @@ class LiveRunner:
         """
         try:
             from ..daily_report.report_generator import generate_session_report
-            from ..regime.switch_logic import current_session, session_slot
+            from ..regime.switch_logic import (
+                current_session, last_completed_session)
 
             session = current_session()
             if session:
@@ -2445,13 +2446,20 @@ class LiveRunner:
                 open_dt_str = session.open_dt.strftime("%Y-%m-%d %H:%M")
                 close_dt_str = session.close_dt.strftime("%Y-%m-%d %H:%M")
             else:
-                # Gap/weekend/holiday — session_slot() always returns a
-                # value so the dedup key is never empty (review issue #95).
-                fallback_date, fallback_slot = session_slot()
-                session_date = fallback_date
-                session_type = fallback_slot
-                open_dt_str = ""
-                close_dt_str = ""
+                # Gap/weekend/holiday. Key the session that closed most
+                # recently — session_slot()'s calendar date would latch
+                # tonight's NIGHT key (issue #284).
+                completed = last_completed_session()
+                if completed is not None:
+                    session_date = completed.open_date
+                    session_type = completed.slot
+                    open_dt_str = completed.open_dt.strftime("%Y-%m-%d %H:%M")
+                    close_dt_str = completed.close_dt.strftime("%Y-%m-%d %H:%M")
+                else:
+                    session_date = ""
+                    session_type = ""
+                    open_dt_str = ""
+                    close_dt_str = ""
 
             report_key = f"{session_date}_{session_type}"
             if report_key == self._last_report_key:
