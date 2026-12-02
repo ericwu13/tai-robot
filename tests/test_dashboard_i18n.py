@@ -2,8 +2,8 @@
 
 The page has no JS runner, so these tests read ``index.html`` the same way
 the other dashboard source tests do: the ``I18N`` table, ``t()`` call sites,
-and ``applyLang`` / ``readLang``. Server ``lang`` is PR-395b and must not
-appear on the request yet.
+and ``applyLang`` / ``readLang``. ``langUrl`` and the control POST attach
+the page language for the server (PR-395b).
 """
 
 import re
@@ -285,8 +285,8 @@ def test_first_visit_defaults_to_english_and_zh_is_one_toggle():
     assert en["lang.en"] == "EN"
 
 
-def test_getjson_lang_hook_appends_nothing_server_visible():
-    """395a owns the hook. 395b is what adds ``lang`` to the request."""
+def test_getjson_and_control_send_lang():
+    """One hook on GET. The control POST carries lang in the JSON body."""
     html = page_html()
     get = re.search(r"async getJson\(url\) \{([\s\S]*?)\n  \},", html)
     assert get, "getJson missing"
@@ -294,10 +294,16 @@ def test_getjson_lang_hook_appends_nothing_server_visible():
     assert "lang=" not in get.group(1)
     hook = re.search(r"langUrl\(url\) \{([\s\S]*?)\n  \},", html)
     assert hook, "langUrl hook missing"
-    assert "return url;" in hook.group(1)
-    assert "lang=" not in hook.group(1)
+    body = hook.group(1)
+    assert "return url;" not in body
+    assert "lang=" in body
+    assert 'LANG === "zh" ? "zh" : "en"' in body
     send = html[html.index("async sendControl"):html.index("toast(msg")]
-    assert "lang" not in send
+    assert "lang: LANG" in send
+    change = html[html.index("onLangChange() {"):html.index("\n  init()")]
+    for call in ("this.refreshFleet()", "this.refreshDetail()", "this.refreshNews()",
+                 "this.refreshWorkflows()", "this.refreshChipsTrend(false)"):
+        assert call in change, call
 
 
 def test_real_ack_token_unchanged_and_en_dialog_names_it():
