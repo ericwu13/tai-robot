@@ -14,6 +14,10 @@ Serves one page plus two JSON endpoints built from ``snapshot``:
     GET /pnl-history/<bot_id>    cumulative P&L per trading session (sim / real)
     GET /pnl-history/fleet[?retired=1]
                                  the same summed over the fleet
+    GET /api/trades[?session=YYYY-MM-DD][&retired=1]
+                                 closed trades of one trading day (default:
+                                 the day containing now). Retired bots only
+                                 with retired=1
     GET /api/pnl-market?since=YYYY-MM-DD[&symbol=]
                                  index futures, one candle per trading day
                                  (損益走勢 overlay, same session labels)
@@ -305,6 +309,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
                 body = self.cache.get(f"bars:{bot_id}:{before}:{after}:{days}", lambda: _json(
                     snapshot.bars_window(bot_dir, before or None, days, after or None)))
+                self._send(200, body, "application/json; charset=utf-8")
+            elif url.path == "/api/trades":
+                session = (query.get("session") or [""])[0]
+                if session and not _PNL_SINCE_RE.fullmatch(session):
+                    self._send(400, _json({"error": "session must be YYYY-MM-DD"}),
+                               "application/json; charset=utf-8")
+                    return
+                retired = (query.get("retired") or ["0"])[0] == "1"
+                body = self.cache.get(f"trades:{session}:{int(retired)}", lambda: _json(
+                    snapshot.fleet_trades(now_tpe(), self.base_dir,
+                                          session=session or None,
+                                          include_retired=retired)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/pnl-history/fleet":
                 retired = (query.get("retired") or ["0"])[0] == "1"
