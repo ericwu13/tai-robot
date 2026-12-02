@@ -29,7 +29,6 @@ from datetime import datetime, timedelta, timezone
 from scripts.dashboard.bridge_panels import (
     CHIPS_STATE_NAME, QUOTES_NAME, W2_STATE_NAME, _beside, _str, _ts, w2_stale,
     w2_window_start)
-from scripts.dashboard.i18n import lang_code, pick
 from src.news.vote_status import SourceStatus, _apply_w3_fetch, _apply_w4_fetch
 
 _TZ_TPE = timezone(timedelta(hours=8))
@@ -143,7 +142,7 @@ def _files(paths: dict) -> dict:
             "w4_state": _beside(vote, CHIPS_STATE_NAME)}
 
 
-def _stamp(workflow: str, files: dict, read_json, now: datetime, lang: str = "zh") -> dict:
+def _stamp(workflow: str, files: dict, read_json, now: datetime) -> dict:
     """Liveness and fetch health from the bridge's own files:
     ``{last, result, error, failing, warning}``."""
     out = {"last": None, "result": "", "error": "", "failing": False,
@@ -159,17 +158,13 @@ def _stamp(workflow: str, files: dict, read_json, now: datetime, lang: str = "zh
                 dated = [e for e in events if isinstance(e, dict) and e.get("date")]
                 upcoming = [e for e in dated if str(e["date"]) >= today_iso]
                 if dated:
-                    out["result"] = pick(lang, "wf.upcoming", f"{len(upcoming)} 筆即將事件",
-                                         n=len(upcoming))
+                    out["result"] = f"{len(upcoming)} 筆即將事件"
                     if not upcoming:
-                        out["warning"] = pick(
-                            lang, "wf.calendar_all_past",
-                            f"日曆 {len(dated)} 筆事件皆已過期（0 筆未來事件）", n=len(dated))
+                        out["warning"] = f"日曆 {len(dated)} 筆事件皆已過期（0 筆未來事件）"
                 else:
-                    out["result"] = pick(lang, "wf.event_count", f"{len(events)} 筆事件",
-                                         n=len(events))
+                    out["result"] = f"{len(events)} 筆事件"
         if files.get("w1_state"):
-            _w1_fetch_health(out, read_json(files["w1_state"]), lang)
+            _w1_fetch_health(out, read_json(files["w1_state"]))
     elif workflow in ("W2", "W4"):
         path = files["w2_state" if workflow == "W2" else "w4_state"]
         data = read_json(path) if path else None
@@ -178,9 +173,9 @@ def _stamp(workflow: str, files: dict, read_json, now: datetime, lang: str = "zh
             out["last"] = _ts(data.get("last_check"))
             out["result"] = _str(data.get("last_result"))
             if workflow == "W4":
-                _w4_fetch_health(out, data, lang)
+                _w4_fetch_health(out, data)
         if workflow == "W2" and files["w2_quotes"]:
-            _w2_fetch_health(out, read_json(files["w2_quotes"]), lang)
+            _w2_fetch_health(out, read_json(files["w2_quotes"]))
     elif workflow == "W3" and files["w3_state"]:
         data = read_json(files["w3_state"])
         if isinstance(data, dict):
@@ -189,19 +184,16 @@ def _stamp(workflow: str, files: dict, read_json, now: datetime, lang: str = "zh
             streak = data.get("error_streak")
             if isinstance(streak, int) and not isinstance(streak, bool) and streak > 0:
                 out["failing"] = True
-                err = _str(data.get("last_error"), 200)
-                out["error"] = pick(lang, "wf.score_fail", f"連續 {streak} 輪評分失敗：{err}",
-                                    n=streak, err=err)
+                out["error"] = f"連續 {streak} 輪評分失敗：{_str(data.get('last_error'), 200)}"
             n = data.get("last_articles_scored")
             net = data.get("session_net")
             bits = []
             if isinstance(n, int):
-                bits.append(pick(lang, "wf.scored_n", f"評分 {n} 則", n=n))
+                bits.append(f"評分 {n} 則")
             if isinstance(net, (int, float)) and not isinstance(net, bool):
-                shown = f"{net:+.2f}"
-                bits.append(pick(lang, "wf.session_net", f"盤別累計 {shown}", net=shown))
-            out["result"] = (" · " if lang_code(lang) == "en" else "・").join(bits)
-            _w3_fetch_health(out, data, lang)
+                bits.append(f"盤別累計 {net:+.2f}")
+            out["result"] = "・".join(bits)
+            _w3_fetch_health(out, data)
     return out
 
 
@@ -210,7 +202,7 @@ def _fail(out: dict, message: str) -> None:
     out["error"] = f"{out['error']}；{message}" if out["error"] else message
 
 
-def _w1_fetch_health(out: dict, state, lang: str = "zh") -> None:
+def _w1_fetch_health(out: dict, state) -> None:
     if not isinstance(state, dict):
         return
     status = _str(state.get("fetch_status"), 20)
@@ -219,42 +211,32 @@ def _w1_fetch_health(out: dict, state, lang: str = "zh") -> None:
     failed = [s for s in (state.get("sources_failed") or []) if isinstance(s, str)]
     if status == "failed" or streak > 0:
         err = _str(state.get("last_error"), 200) or "、".join(failed)
-        n = max(1, streak)
-        _fail(out, pick(lang, "wf.w1_fetch_fail", f"行事曆來源抓取失敗（連續 {n} 次）：{err}",
-                        n=n, err=err))
+        _fail(out, f"行事曆來源抓取失敗（連續 {max(1, streak)} 次）：{err}")
     elif status == "degraded" and failed:
         names = "、".join(failed[:4])
-        msg = pick(lang, "wf.w1_partial", f"部分行事曆來源失敗（沿用快取）：{names}", names=names)
+        msg = f"部分行事曆來源失敗（沿用快取）：{names}"
         out["warning"] = f"{out['warning']}；{msg}" if out["warning"] else msg
 
 
-def _w3_fetch_health(out: dict, state: dict, lang: str = "zh") -> None:
+def _w3_fetch_health(out: dict, state: dict) -> None:
     st = SourceStatus("W3")
     _apply_w3_fetch(st, state)
     if st.fetch_failing:
-        err = _str(st.error, 200)
-        _fail(out, pick(lang, "wf.w3_fetch_fail",
-                        f"所有新聞來源抓取失敗（連續 {st.fetch_error_streak} 輪）：{err}",
-                        n=st.fetch_error_streak, err=err))
+        _fail(out, f"所有新聞來源抓取失敗（連續 {st.fetch_error_streak} 輪）：{_str(st.error, 200)}")
     elif st.degraded:
         total = st.feeds_ok + st.feeds_failed
         hosts = f"：{st.hosts}" if st.hosts else ""
-        out["warning"] = pick(lang, "wf.w3_partial",
-                              f"{st.feeds_failed}/{total} 個新聞來源抓取失敗{hosts}",
-                              failed=st.feeds_failed, total=total, hosts=hosts)
+        out["warning"] = f"{st.feeds_failed}/{total} 個新聞來源抓取失敗{hosts}"
 
 
-def _w4_fetch_health(out: dict, state: dict, lang: str = "zh") -> None:
+def _w4_fetch_health(out: dict, state: dict) -> None:
     st = SourceStatus("W4")
     _apply_w4_fetch(st, state)
     if st.fetch_failing:
-        err = _str(st.error, 200)
-        _fail(out, pick(lang, "wf.w4_fetch_fail",
-                        f"TAIFEX／TWSE 抓取失敗（連續 {st.fetch_error_streak} 次）：{err}",
-                        n=st.fetch_error_streak, err=err))
+        _fail(out, f"TAIFEX／TWSE 抓取失敗（連續 {st.fetch_error_streak} 次）：{_str(st.error, 200)}")
 
 
-def _w2_fetch_health(out: dict, data, lang: str = "zh") -> None:
+def _w2_fetch_health(out: dict, data) -> None:
     """``crossmarket_quotes.json`` ``fetch_failed``: symbols the last pass
     could not fetch at all (a closed market is not a fetch failure)."""
     if not isinstance(data, dict):
@@ -265,8 +247,7 @@ def _w2_fetch_health(out: dict, data, lang: str = "zh") -> None:
     quotes = data.get("quotes") if isinstance(data.get("quotes"), dict) else {}
     total = len(set(quotes) | set(failed))
     names = "、".join(failed[:6]) + ("…" if len(failed) > 6 else "")
-    text = pick(lang, "wf.w2_fetch", f"{len(failed)}/{total} 個報價抓取失敗：{names}",
-                failed=len(failed), total=total, names=names)
+    text = f"{len(failed)}/{total} 個報價抓取失敗：{names}"
     if len(failed) >= total:
         _fail(out, text)
     else:
@@ -285,9 +266,9 @@ def _runs(workflow: str, files: dict, read_runs) -> list[dict]:
 
 
 def _row(workflow: str, name: str, schedule: str, desc: str, now: datetime,
-         files: dict, read_json, read_runs, redact, lang: str = "zh") -> dict:
+         files: dict, read_json, read_runs, redact) -> dict:
     runs = _runs(workflow, files, read_runs)
-    stamp = _stamp(workflow, files, read_json, now, lang)
+    stamp = _stamp(workflow, files, read_json, now)
     last_run = runs[-1] if runs else None
     run_at = _ts(last_run.get("finished_at")) if last_run else None
     last = max((t for t in (run_at, stamp["last"]) if t), default=None)
@@ -308,9 +289,8 @@ def _row(workflow: str, name: str, schedule: str, desc: str, now: datetime,
         row["host"] = _str(last_run.get("host"), 64)
         row["result"] = redact(_str(last_run.get("result")))
         if not last_run.get("ok"):
-            code = last_run.get("exit_code")
-            row["error"] = redact(_str(last_run.get("error")) or pick(
-                lang, "wf.exit_code", f"結束代碼 {code}", code=code))
+            row["error"] = redact(_str(last_run.get("error")) or
+                                  f"結束代碼 {last_run.get('exit_code')}")
     if stamp["result"] and (not row["result"] or (stamp["last"] and run_at
                                                   and stamp["last"] > run_at)):
         row["result"] = redact(stamp["result"])
@@ -319,13 +299,12 @@ def _row(workflow: str, name: str, schedule: str, desc: str, now: datetime,
     if stamp["warning"]:
         row["warning"] = redact(stamp["warning"])
     if workflow == "W1" and files["events_guess"] and stamp["found"]:
-        row["note"] = pick(lang, "wf.w1_note", "未設定 news.events_path，讀取橋接目錄的 events.json")
+        row["note"] = "未設定 news.events_path，讀取橋接目錄的 events.json"
 
     if workflow == "W5":
         row["status"] = "ok" if runs else "off"
         if not runs:
-            row["note"] = pick(lang, "wf.w5_note",
-                               "此主機沒有 n8n，手動訊號未部署；需要時在橋接主機執行 --force-fire")
+            row["note"] = "此主機沒有 n8n，手動訊號未部署；需要時在橋接主機執行 --force-fire"
     elif not runs and not stamp["found"]:
         row["status"] = "unknown"
     else:
@@ -340,12 +319,12 @@ def _row(workflow: str, name: str, schedule: str, desc: str, now: datetime,
             row["status"] = "warn"
         else:
             row["status"] = "ok"
-    row["status_label"] = pick(lang, f"wf.status.{row['status']}", STATUS_LABELS[row["status"]])
+    row["status_label"] = STATUS_LABELS[row["status"]]
     return row
 
 
 def workflows(now: datetime, paths: dict | None, read_json, read_runs=None,
-              host: str = "", redact=lambda s: s, lang: str = "zh") -> dict:
+              host: str = "", redact=lambda s: s) -> dict:
     paths = paths or {}
     if not any(paths.get(k) for k in ("signal_path", "regime_vote_path",
                                       "rss_state_file", "events_path")):
@@ -354,14 +333,8 @@ def workflows(now: datetime, paths: dict | None, read_json, read_runs=None,
                 "all_stale": False}
     files = _files(paths)
     clean = lambda text: scrub_paths(redact(text))  # noqa: E731
-    rows = []
-    for wid, name, sched, desc in WORKFLOWS:
-        rows.append(_row(
-            wid,
-            pick(lang, f"wf.{wid}.name", name),
-            pick(lang, f"wf.{wid}.sched", sched),
-            pick(lang, f"wf.{wid}.desc", desc),
-            now, files, read_json, read_runs, clean, lang))
+    rows = [_row(w, name, sched, desc, now, files, read_json, read_runs, clean)
+            for w, name, sched, desc in WORKFLOWS]
     data_hosts = sorted({r["host"] for r in rows if r["host"]})
     live = [r for r in rows if r["id"] != "W5" and r["status"] != "unknown"]
     return {

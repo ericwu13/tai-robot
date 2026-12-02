@@ -30,7 +30,6 @@ from scripts.monitor.common import (
     TZ_TPE, discover_bot_dirs, pid_alive, pid_alive_strict, redact,
 )
 from scripts.dashboard import fileio, real_pnl
-from scripts.dashboard.i18n import lang_code, pick
 from src.live.headless import (
     headless_marker_path, parse_headless_marker, process_create_time,
     stop_requested,
@@ -583,15 +582,6 @@ def read_bars(path: str) -> list[dict]:
     return [by_time[t] for t in sorted(by_time)]
 
 
-def is_real_order_bot(summary: dict) -> bool:
-    """Running or lagging, and a non-paper mode. Stopped, hung and
-    no-heartbeat bots are listed apart from this count; an empty mode is
-    not a real-order bot. HUNG / NO_HEARTBEAT stay out until the owner says
-    otherwise."""
-    mode = str((summary or {}).get("trading_mode") or "")
-    return (summary or {}).get("state") in ("RUNNING", "LAGGING") and bool(mode) and mode != "paper"
-
-
 def _trade_row(t: dict, point_value: int | None = None) -> dict:
     """One trade for the page. With ``point_value`` it also carries the
     real-order classification (``real_pnl.classify``)."""
@@ -600,8 +590,7 @@ def _trade_row(t: dict, point_value: int | None = None) -> dict:
         c = real_pnl.classify(t, point_value)
         extra = {"real_status": c["status"], "real_pnl": c["real_pnl"],
                  "real_reason": c["reason"]}
-    return {**extra, "strategy": str(t.get("strategy") or ""),
-            "side": str(t.get("side") or ""), "qty": _to_int(t.get("qty"), 1),
+    return {**extra, "side": str(t.get("side") or ""), "qty": _to_int(t.get("qty"), 1),
             "entry_dt": str(t.get("entry_dt") or ""),
             "entry_price": _to_int(t.get("entry_price")),
             "real_entry_price": _to_int(t.get("real_entry_price")),
@@ -687,48 +676,6 @@ def _session_trades(bot_dir: str) -> list[dict]:
     broker = read_session(bot_dir).get("broker")
     raw = broker.get("trades") if isinstance(broker, dict) else None
     return [t for t in raw if isinstance(t, dict)] if isinstance(raw, list) else []
-
-
-def fleet_trades(now: datetime, base_dir: str, session: str | None = None,
-                 include_retired: bool = False, *, pid_alive_fn=pid_alive) -> dict:
-    """Closed trades for one trading day across bots.
-
-    The day is ``session`` (``YYYY-MM-DD``, the night-open label from
-    ``pnl_history._SessionOf``) or the trading day that contains ``now``.
-    Retired bots follow ``pnl_history.fleet_history``: left out unless
-    ``include_retired``. An empty per-trade ``strategy`` falls back to the
-    bot summary label. ``sim_pnl`` is the same sum as those bots'
-    ``pnl_today`` when ``session`` is the current day.
-    """
-    from scripts.dashboard.pnl_history import _SessionOf, current_session
-
-    day = session or current_session(now)
-    session_of = _SessionOf()
-    rows: list[dict] = []
-    for bot_dir in discover_bot_dirs(base_dir):
-        try:
-            summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
-            if not include_retired and not summary.get("active", True):
-                continue
-            label = str(summary.get("strategy") or "")
-            point_value = summary.get("point_value")
-            for trade in _session_trades(bot_dir):
-                if session_of(trade.get("exit_dt")) != day:
-                    continue
-                row = _trade_row(trade, point_value)
-                if not row["strategy"]:
-                    row["strategy"] = label
-                row["bot_id"] = summary["id"]
-                row["bot_name"] = summary["bot_name"]
-                row["trading_mode"] = summary["trading_mode"]
-                row["session"] = day
-                rows.append(row)
-        except Exception:  # noqa: BLE001 — one broken bot must not blank the list
-            continue
-    real_only = sum(row["real_pnl"] or 0 for row in rows if row.get("real_status") == "real")
-    return {"session": day, "include_retired": bool(include_retired),
-            "count": len(rows), "sim_pnl": sum(row["pnl"] for row in rows),
-            "real_pnl": real_only, "trades": rows}
 
 
 # ── Regime-switching bots ───────────────────────────────────────────────
@@ -898,8 +845,7 @@ def _news_blocks_leg(sess: dict) -> bool:
         return bool(news.get("signal_suppressed") or news.get("event_suppressed"))
 
 
-def _vote_will_count(vote: dict, limits: dict, classify_at: datetime,
-                     lang: str = "zh") -> tuple[bool, str]:
+def _vote_will_count(vote: dict, limits: dict, classify_at: datetime) -> tuple[bool, str]:
     """``(counts, why_not)`` for a pending vote at the coming classification,
     the runner's rule (``_read_regime_vote``): older than its source's
     ``nightly_vote_max_age_h`` at classify time is dropped unless it was
@@ -915,11 +861,7 @@ def _vote_will_count(vote: dict, limits: dict, classify_at: datetime,
         return True, ""
     age_h = (classify_at - fired).total_seconds() / 3600.0
     if age_h > float(limit):
-        shown_limit, shown_age = f"{float(limit):g}", f"{age_h:.1f}"
-        return False, pick(
-            lang, "vote.too_old",
-            f"分類時已超過 {shown_limit} 小時（{shown_age} 小時），將不計入",
-            limit=shown_limit, age=shown_age)
+        return False, f"分類時已超過 {float(limit):g} 小時（{age_h:.1f} 小時），將不計入"
     return True, ""
 
 
@@ -933,16 +875,8 @@ def _zh_consumed(line: str) -> str:
                 .replace(" — 加速確認 accelerated confirm", "（加速確認）"))
 
 
-def _consumed_for(line: str, lang: str = "zh") -> str:
-    """zh keeps the page's Chinese line. en drops the Chinese gloss only."""
-    if lang_code(lang) != "en":
-        return _zh_consumed(line)
-    return (line.replace("無投票 none", "no votes")
-                .replace(" — 加速確認 accelerated confirm", " — accelerated confirm"))
-
-
 def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
-                news_paths: dict | None, lang: str = "zh") -> dict | None:
+                news_paths: dict | None) -> dict | None:
     """External regime votes and the news breaker, as the GUI regime tab
     shows them (``src.news.vote_status``), read without blocking the bot.
 
@@ -977,10 +911,9 @@ def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
             if st.vote:
                 counts, why_not = _vote_will_count(raw_votes.get(st.source) or {},
                                                    paths.get("vote_age_limits_h") or {},
-                                                   classify_at, lang)
+                                                   classify_at)
             sources.append({"source": st.source, "will_count": counts, "why_not": why_not,
-                            "label": (pick(lang, f"vote.{st.source}", _VOTE_LABELS[st.source])
-                                      if st.source in _VOTE_LABELS else redact_line(st.label)),
+                            "label": _VOTE_LABELS.get(st.source, redact_line(st.label)),
                             "vote": st.vote, "vote_expired": st.vote_expired,
                             "vote_target": st.vote_target, "known": st.known,
                             "stale": st.stale, "last_check": st.last_check[:16].replace("T", " "),
@@ -998,7 +931,7 @@ def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
         "consumes_votes": consumes,
         "tonight": tonight,
         "sources": sources,
-        "consumed": redact_line(_consumed_for(consumed_votes_line(feats), lang)),
+        "consumed": redact_line(_zh_consumed(consumed_votes_line(feats))),
         "consumed_rule": redact_line(str(feats.get("_vote_rule") or "")),
         "last_assessed": str(state.get("last_assessed") or ""),
         "news_enabled": bool(sess.get("news_enabled")),
@@ -1017,7 +950,7 @@ def vote_detail(now: datetime, bot_dir: str, sess: dict, state: dict,
 
 
 def regime_detail(now: datetime, bot_dir: str, sess: dict,
-                  news_paths: dict | None = None, lang: str = "zh") -> dict | None:
+                  news_paths: dict | None = None) -> dict | None:
     if not _is_regime_bot(sess):
         return None
     raw_state = read_regime_state(bot_dir)
@@ -1049,12 +982,12 @@ def regime_detail(now: datetime, bot_dir: str, sess: dict,
         "flags": regime_flags(now, bot_dir, raw_state),
         "history": [_history_row(r) for r in reversed(history)],
         "band": regime_band(history),
-        "vote_status": vote_detail(now, bot_dir, sess, state, news_paths, lang),
+        "vote_status": vote_detail(now, bot_dir, sess, state, news_paths),
     }
 
 
 def bot_detail(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
-               news_paths: dict | None = None, lang: str = "zh") -> dict:
+               news_paths: dict | None = None) -> dict:
     """Everything for the bot page except candles (``bars_window``)."""
     summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
     sess = read_session(bot_dir)
@@ -1076,4 +1009,4 @@ def bot_detail(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
             "decisions": list(reversed(read_decisions(bot_dir, MAX_DECISIONS))),
             "log_file": os.path.basename(log_path) if log_path else "",
             "log": log_lines,
-            "regime": regime_detail(now, bot_dir, sess, news_paths, lang)}
+            "regime": regime_detail(now, bot_dir, sess, news_paths)}

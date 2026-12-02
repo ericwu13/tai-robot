@@ -68,7 +68,6 @@ if _REPO not in sys.path:
 from scripts.dashboard import (  # noqa: E402
     chips_trend, control, news_feed, news_pulse, news_trend, pnl_history, position_log_view,
     snapshot, workflows)
-from scripts.dashboard.i18n import lang_code  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
 
@@ -160,15 +159,6 @@ _TREND_AFTER_RE = re.compile(r"[0-9]{0,12}")
 _PNL_SINCE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
-def _ck(lang: str, *parts) -> str:
-    """Cache key. ``lang`` is always the first field so zh and en never share a slot."""
-    return ":".join((lang_code(lang), *(str(part) for part in parts)))
-
-
-def _query_lang(query) -> str:
-    return lang_code((query.get("lang") or [""])[0])
-
-
 def _json(payload) -> bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -252,13 +242,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             reply(400, False, "bad request", log="bad request")
             return
         try:
-            raw_lang = body.get("lang") if isinstance(body.get("lang"), str) else ""
             ok, message = control.handle(
                 now_tpe(), self.base_dir, body["id"], body["action"], body["confirm"],
                 client=client, log_path=self.control_log,
                 position_ack=body.get("position_ack", ""),
                 loss_limit=loss_limit, real_ack=body.get("real_ack", ""),
-                policy=self.live_switch_policy, lang=raw_lang)
+                policy=self.live_switch_policy)
         except Exception as exc:  # noqa: BLE001 — answer, don't drop the socket
             sys.stderr.write(f"dashboard: control failed: {type(exc).__name__}: {exc}\n")
             reply(500, False, "internal error")
@@ -272,7 +261,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         query = parse_qs(url.query)
-        lang = _query_lang(query)
         try:
             if url.path in ("/", "/index.html"):
                 with open(os.path.join(_STATIC_DIR, "index.html"), "rb") as f:
@@ -284,7 +272,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 with open(self.lwc_path, "rb") as f:
                     self._send(200, f.read(), "application/javascript")
             elif url.path == "/api/fleet":
-                body = self.cache.get(_ck(lang, "fleet"), lambda: _json({
+                body = self.cache.get("fleet", lambda: _json({
                     **snapshot.fleet(now_tpe(), self.base_dir, host=self.host_label),
                     "control_enabled": self.control_enabled}))
                 self._send(200, body, "application/json; charset=utf-8")
@@ -295,9 +283,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(404, _json({"error": "no such bot"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(_ck(lang, "bot", bot_id), lambda: _json(
-                    snapshot.bot_detail(now_tpe(), bot_dir, news_paths=self.news_paths,
-                                        lang=lang)))
+                body = self.cache.get(f"bot:{bot_id}", lambda: _json(
+                    snapshot.bot_detail(now_tpe(), bot_dir, news_paths=self.news_paths)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/bars":
                 bot_id = (query.get("id") or [""])[0]
@@ -316,12 +303,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(404, _json({"error": "no such bot"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(_ck(lang, "bars", bot_id, before, after, days), lambda: _json(
+                body = self.cache.get(f"bars:{bot_id}:{before}:{after}:{days}", lambda: _json(
                     snapshot.bars_window(bot_dir, before or None, days, after or None)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/pnl-history/fleet":
                 retired = (query.get("retired") or ["0"])[0] == "1"
-                body = self.cache.get(_ck(lang, "pnl", "fleet", retired), lambda: _json(
+                body = self.cache.get(f"pnl:fleet:{retired}", lambda: _json(
                     pnl_history.fleet_history(now_tpe(), self.base_dir,
                                               include_retired=retired)))
                 self._send(200, body, "application/json; charset=utf-8")
@@ -332,7 +319,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(404, _json({"error": "no such bot"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(_ck(lang, "pnl", bot_id), lambda: _json(
+                body = self.cache.get(f"pnl:{bot_id}", lambda: _json(
                     pnl_history.bot_history(now_tpe(), bot_dir)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/pnl-market":
@@ -342,7 +329,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(400, _json({"error": "bad symbol or since"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(_ck(lang, "pnl-market", symbol, since), lambda: _json(
+                body = self.cache.get(f"pnl-market:{symbol}:{since}", lambda: _json(
                     pnl_history.market(now_tpe(), self.base_dir, symbol, since)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path.startswith("/position-log/"):
@@ -358,7 +345,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                "application/json; charset=utf-8")
                     return
                 limit = position_log_view.clamp_limit(int(text) if text else None)
-                body = self.cache.get(_ck(lang, "poslog", bot_id, limit), lambda: _json(
+                body = self.cache.get(f"poslog:{bot_id}:{limit}", lambda: _json(
                     position_log_view.position_log(bot_dir, bot_id, limit)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/news":
@@ -368,14 +355,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(400, _json({"error": str(exc)}),
                                "application/json; charset=utf-8")
                     return
-                key = json.dumps(filters, sort_keys=True)
-                body = self.cache.get(_ck(lang, "news", key), lambda: _json(
+                key = "news:" + json.dumps(filters, sort_keys=True)
+                body = self.cache.get(key, lambda: _json(
                     news_feed.news_feed(self.news_log_path, filters)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/news/pulse":
-                body = self.cache.get(_ck(lang, "news-pulse"), lambda: _json(news_pulse.pulse(
+                body = self.cache.get("news-pulse", lambda: _json(news_pulse.pulse(
                     now_tpe(), self.news_log_path, self.news_paths,
-                    snapshot._read_json_dict, lang=lang)))
+                    snapshot._read_json_dict)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/news/trend":
                 symbol = (query.get("symbol") or [""])[0]
@@ -384,7 +371,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(400, _json({"error": "bad symbol or after"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(_ck(lang, "news-trend", symbol, after), lambda: _json(
+                body = self.cache.get(f"news-trend:{symbol}:{after}", lambda: _json(
                     news_trend.trend(self.news_log_path, self.base_dir, symbol,
                                      int(after) if after else None)))
                 self._send(200, body, "application/json; charset=utf-8")
@@ -394,26 +381,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send(400, _json({"error": "bad symbol"}),
                                "application/json; charset=utf-8")
                     return
-                body = self.cache.get(_ck(lang, "chips-trend", symbol), lambda: _json(
+                body = self.cache.get(f"chips-trend:{symbol}", lambda: _json(
                     chips_trend.trend(self.news_paths, snapshot._read_json_dict,
-                                      self.base_dir, symbol, lang=lang)))
+                                      self.base_dir, symbol)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/workflows":
-                body = self.cache.get(_ck(lang, "workflows"), lambda: _json(workflows.workflows(
+                body = self.cache.get("workflows", lambda: _json(workflows.workflows(
                     now_tpe(), self.news_paths, snapshot._read_json_dict,
                     snapshot._read_run_lines, host=self.host_label,
-                    redact=snapshot.redact_line, lang=lang)))
-                self._send(200, body, "application/json; charset=utf-8")
-            elif url.path == "/api/trades":
-                session = (query.get("session") or [""])[0]
-                if session and not _PNL_SINCE_RE.fullmatch(session):
-                    self._send(400, _json({"error": "bad session"}),
-                               "application/json; charset=utf-8")
-                    return
-                retired = (query.get("retired") or ["0"])[0] == "1"
-                body = self.cache.get(_ck(lang, "trades", session, int(retired)), lambda: _json(
-                    snapshot.fleet_trades(now_tpe(), self.base_dir, session or None,
-                                          include_retired=retired)))
+                    redact=snapshot.redact_line)))
                 self._send(200, body, "application/json; charset=utf-8")
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")

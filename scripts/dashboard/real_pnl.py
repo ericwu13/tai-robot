@@ -180,8 +180,6 @@ def summarize(trades: list[dict], point_value: int, day_start: datetime) -> dict
     if not rows:
         return None
     counted = [(t, c) for t, c in rows if c["status"] in COUNTED]
-    real_only = [(t, c) for t, c in counted if c["status"] == "real"]
-    estimated_rows = [(t, c) for t, c in counted if c["status"] == "estimated"]
     today = [(t, c) for t, c in counted
              if (dt := _parse(t.get("exit_dt"))) is not None and dt >= day_start]
     # Today's figure is also published real-ONLY. "estimated" substitutes the
@@ -191,8 +189,6 @@ def summarize(trades: list[dict], point_value: int, day_start: datetime) -> dict
     today_real = [(t, c) for t, c in today if c["status"] == "real"]
     return {
         "pnl_total": sum(c["real_pnl"] for _, c in counted),
-        "pnl_real_only": sum(c["real_pnl"] for _, c in real_only),
-        "pnl_estimated": sum(c["real_pnl"] for _, c in estimated_rows),
         "pnl_today": sum(c["real_pnl"] for _, c in today),
         "pnl_today_real": sum(c["real_pnl"] for _, c in today_real),
         "trades_today_real": len(today_real),

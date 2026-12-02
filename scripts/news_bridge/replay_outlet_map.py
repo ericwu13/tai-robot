@@ -1,13 +1,26 @@
 """Offline compare of master's outlet key and the publisher map.
 
-The new key is ``dedup.outlet_key`` (the function the scorer runs). The old
-key is frozen in this file, so a later edit of ``outlet_key`` cannot rewrite
-history's left-hand side. Weights, the breadth multiplier, the session EMA
-and the vote come from ``SignalRouter`` — ``POLICY_VERSION`` is not bumped.
+Scores each raw-news run twice: the frozen master key, and the publisher
+map. Weights, the breadth multiplier, the session EMA and the vote come
+from ``SignalRouter``. This file imports that router and the standard
+library only, so it does not load a model or write a vote. ``POLICY_VERSION``
+is not read and is not bumped.
 
-Reads JSONL only. Writes nothing, calls no model, and does not touch a bot.
+The publisher map below is the same rule as ``dedup.outlet_key``.
+``tests/test_outlet_map.py`` asserts the two stay equal. The master key is
+frozen here so a later edit cannot rewrite the left-hand side.
 
-    python -m scripts.news_bridge.replay_outlet_map --raw raw.jsonl --log news_log.jsonl
+Reads JSONL only. Writes nothing.
+
+    python -m scripts.news_bridge.replay_outlet_map \\
+        --raw raw_news_202611.jsonl \\
+        --log news_log_202611.jsonl
+
+A shell glob works too (``--raw raw_news_*.jsonl --log news_log_*.jsonl``).
+The JSON report lists, per run, old and new outlet counts of routed
+clusters, ``run_net``, ``session_net`` and ``vote``. ``new_vote_without_old``
+is every run where the new map votes and the old key does not.
+``count_increased`` is every cluster whose new outlet count is higher.
 """
 
 from __future__ import annotations
@@ -17,23 +30,67 @@ import json
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
-from src.news.pipeline.config import load_pipeline_config
-from src.news.pipeline.dedup import outlet_key as mapped_outlet_key
-from src.news.pipeline.router import SignalRouter, ema_decay_for
+from src.news.pipeline.router import (
+    RouterConfig,
+    SignalRouter,
+    SourceTierConfig,
+    ema_decay_for,
+)
 
 _TZ = timezone(timedelta(hours=8))
 _LATEST = re.compile(r"\s*-\s*最新新聞$")
+_AGGREGATORS = frozenset({"all news"})
+
+# Same families as dedup._OUTLET_ALIASES. 經濟日報==UDN and the Yahoo titles
+# merging are owner calls; they are seeded here so the replay matches the
+# function the scorer will run.
+_ALIASES = {
+    "bloomberg markets": "bloomberg",
+    "bloomberg": "bloomberg",
+    "bloomberg news": "bloomberg",
+    "bloomberg tv": "bloomberg",
+    "yahoo股市": "yahoo",
+    "yahoo新聞": "yahoo",
+    "yahoo 財經": "yahoo",
+    "anue鉅亨": "anue",
+    "鉅亨網": "anue",
+    "鉅亨號": "anue",
+    "鉅亨買基金": "anue",
+    "udn": "udn",
+    "經濟日報": "udn",
+    "udn房地產": "udn",
+    "reuters": "reuters",
+    "reuters poll": "reuters",
+    "ft": "ft",
+    "ap": "ap",
+}
 
 
 def master_outlet_key(article: dict) -> str:
-    """Frozen #367 rule: title tail `` - ([^-]+)$``, else source."""
+    """Frozen master rule: title tail `` - ([^-]+)$``, else source."""
     title = str((article or {}).get("title") or "")
     source = str((article or {}).get("source") or "")
     matched = re.search(r" - ([^-]+)$", title or "")
     text = (matched.group(1) if matched else source or "").strip()
     text = _LATEST.sub("", text)
     return text.lower()
+
+
+def mapped_outlet_key(article: dict) -> str:
+    """Publisher map. Must stay identical to ``dedup.outlet_key``."""
+    title = str((article or {}).get("title") or "")
+    source = _LATEST.sub("", str((article or {}).get("source") or "")).strip()
+    source_key = source.lower()
+    if source_key and source_key not in _AGGREGATORS:
+        return _ALIASES.get(source_key, source_key)
+    matched = re.search(r" - ([^-]+)$", title)
+    if matched:
+        tail = _LATEST.sub("", matched.group(1)).strip().lower()
+        if tail in _ALIASES:
+            return _ALIASES[tail]
+    return _ALIASES.get(source_key, source_key) if source_key else ""
 
 
 def session_key_of(scored_at: str) -> str:
@@ -53,17 +110,28 @@ def session_key_of(scored_at: str) -> str:
     return f"{day.isoformat()}|NIGHT"
 
 
-def _load_jsonl(path: str) -> list[dict]:
+def _load_jsonl(paths: list[str]) -> list[dict]:
     rows = []
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            item = json.loads(line)
-            if isinstance(item, dict):
-                rows.append(item)
+    for path in paths:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    rows.append(item)
     return rows
+
+
+def _router() -> SignalRouter:
+    """Router defaults are the news_filter.yaml weights. The yaml is not read."""
+    config = SimpleNamespace(
+        router=RouterConfig(),
+        source_tiers=SourceTierConfig(),
+        classifier=SimpleNamespace(min_materiality_pass=4),
+    )
+    return SignalRouter(config)
 
 
 def _full(router: SignalRouter, direction: str, materiality: int, tier: int) -> float:
@@ -81,7 +149,7 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
     enter the run net; a cluster already routed on an earlier run contributes
     only the breadth delta. The session net resets when the 05:00 key changes.
     """
-    router = SignalRouter(load_pipeline_config())
+    router = _router()
     half_life = float(router._rt.ema_half_life_hours)
     logs = [row for row in (log_rows or []) if isinstance(row, dict)]
     by_time: dict[str, list[dict]] = {}
@@ -100,7 +168,7 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
             logged_net.setdefault(stamp, float(row["run_net"]))
 
     sides = ("old", "new")
-    outlets = {side: {} for side in sides}          # cluster -> list of keys, first-seen order
+    outlets = {side: {} for side in sides}
     applied = {side: {} for side in sides}
     full_of = {side: {} for side in sides}
     routed = {side: set() for side in sides}
@@ -125,8 +193,6 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
             article = {"title": row.get("title") or "", "source": row.get("source") or ""}
             _add("old", cluster, master_outlet_key(article))
             _add("new", cluster, mapped_outlet_key(article))
-        # Newly classified this run (the log's passed v2 rows). Already-routed
-        # clusters are a breadth delta only, the same split as the scorer.
         new_ids = {str(event.get("event_id") or "") for event in classified.get(stamp, [])}
         new_ids.discard("")
         key = session_key_of(stamp) if stamp else ""
@@ -167,7 +233,9 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
                 "run_net": run_net,
                 "session_net": session_net[side],
                 "vote": vote,
-                "outlets": {cid: len(keys) for cid, keys in outlets[side].items()},
+                "outlets": {
+                    cid: len(outlets[side].get(cid) or []) for cid in sorted(routed[side])
+                },
             }
         if stamp in logged_net and abs(result["old"]["run_net"] - logged_net[stamp]) > 0.001:
             log_mismatch.append({"scored_at": stamp, "logged": logged_net[stamp],
@@ -205,10 +273,12 @@ def replay_rows(raw_rows: list[dict], log_rows: list[dict] | None = None,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare outlet-key votes offline")
-    parser.add_argument("--raw", required=True, help="raw_news JSONL")
-    parser.add_argument("--log", default="", help="news_log JSONL with v2 dicts")
+    parser.add_argument("--raw", required=True, nargs="+",
+                        help="raw_news JSONL files (a shell glob is fine)")
+    parser.add_argument("--log", nargs="*", default=[],
+                        help="news_log JSONL files with v2 dicts")
     args = parser.parse_args(argv)
-    report = replay_rows(_load_jsonl(args.raw), _load_jsonl(args.log) if args.log else [])
+    report = replay_rows(_load_jsonl(args.raw), _load_jsonl(args.log))
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 0

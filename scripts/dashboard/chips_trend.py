@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 
 from scripts.dashboard import fileio, news_trend
 from scripts.dashboard.bridge_panels import (
-    CHIPS_STATE_NAME, DECISION_LABELS, _beside, _num, _str, decision_label, reason_zh)
+    CHIPS_STATE_NAME, DECISION_LABELS, _beside, _num, _str, reason_zh)
 
 HISTORY_NAME = "chips_history.jsonl"           # chips_monitor.HISTORY_NAME
 HYSTERESIS_CONTRACTS = 1_000                   # chips_monitor.HYSTERESIS_CONTRACTS
@@ -132,7 +132,7 @@ def kind_of(row: dict) -> str:
     return "none"
 
 
-def build_days(rows: dict[str, dict], lang: str = "zh") -> list[dict]:
+def build_days(rows: dict[str, dict]) -> list[dict]:
     out, run, prev = [], [], None
     for key in sorted(rows):
         d = _day(key)
@@ -159,11 +159,11 @@ def build_days(rows: dict[str, dict], lang: str = "zh") -> list[dict]:
             "flow": flow, "equity_flow": equity_flow, "flow_days": len(run),
             "flow_avg": flow_avg, "equity_avg": equity_avg,
             "flow_full": full, "verdict": flow_verdict(flow_avg, equity_avg), "decision": decision,
-            "decision_label": decision_label(decision, lang),
+            "decision_label": DECISION_LABELS.get(decision, "不投票"),
             "kind": kind_of(row), "final": row.get("final") is not False,
             "settlement": _is_settlement(d),
             "session": _str(row.get("session"), 20),
-            "reason_zh": reason_zh(row.get("reason"), lang),
+            "reason_zh": reason_zh(row.get("reason")),
             "src": _str(row.get("src"), 12) or "live",
         })
     return out
@@ -222,8 +222,7 @@ def flow_verdict(flow_avg, equity_avg) -> str:
     return "quiet"
 
 
-def trend(paths: dict | None, read_json, base_dir: str, symbol: str = "",
-          lang: str = "zh") -> dict:
+def trend(paths: dict | None, read_json, base_dir: str, symbol: str = "") -> dict:
     base = (paths or {}).get("regime_vote_path") or ""
     if not base:
         return {"available": False, "reason": "not_configured"}
@@ -231,7 +230,7 @@ def trend(paths: dict | None, read_json, base_dir: str, symbol: str = "",
     lines = read_history(_beside(base, HISTORY_NAME))
     daily = state.get("daily") if isinstance(state, dict) else None
     rows = merge_rows(lines, daily)
-    days = build_days(rows, lang)
+    days = build_days(rows)
     files = news_trend.symbol_files(base_dir) if base_dir else {}
     sym = news_trend.pick_symbol(files, symbol)
     since = (datetime.strptime(min(rows), "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d") \

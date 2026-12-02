@@ -318,13 +318,14 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     status, ctype, body = _get(live_server + "/")
     assert status == 200 and ctype.startswith("text/html")
     page = body.decode("utf-8")
-    # The zh label stays 本交易日. English names the same tile
-    # "Trading day (sim)". The calendar-day word 今日, and the English
-    # word Today, must not name it.
+    # 4 simulated + the real-order tile, + 7 from the 本交易日實單 fleet column
+    # and the trade-list day grouping (header, tooltip, cell title, group
+    # header, empty-day note, and two source comments), + 2 from the 損益走勢
+    # chart (the current-session marker and the trade-table source comment).
+    assert page.count("本交易日") == 14
     assert 'title="自最近一次夜盤開盤（15:00）起">本交易日</th>' in page
-    assert ">本交易日實單</th>" in page
-    assert '"tile.day": "本交易日"' in page
-    assert '"tile.day": "Trading day (sim)"' in page
+    assert 'tile("本交易日實單"' in page
+    assert ">本交易日實單</th>" in page         # the fleet column uses the same window
     assert "本交易日已實現" not in page
     assert "今日" not in page
     assert "Today" not in page
@@ -1610,9 +1611,7 @@ def test_flip_pause_is_labelled_as_a_switch_lock_not_a_trading_halt():
     assert "方向鎖定" in html
     helper = html[html.index("function pauseInfo"):]
     helper = helper[:helper.index("\n}\n")]
-    # The sentence moved into the zh table; it still says the leg keeps trading.
-    zh = html.split("const I18N = {", 1)[1].split("\n  en: {", 1)[0]
-    assert "照常交易" in zh
+    assert "照常交易" in helper                      # says the leg still trades
     assert "until_session - p.session_count" in helper   # nights left, not a raw index
     assert "pauseInfo(rg.pause)" in html and "pauseInfo(r.pause)" in html
 

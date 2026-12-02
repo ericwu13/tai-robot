@@ -17,8 +17,6 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta, timezone
 
-from scripts.dashboard.i18n import pick
-
 _TZ_TPE = timezone(timedelta(hours=8))
 
 QUOTES_NAME = "crossmarket_quotes.json"
@@ -104,19 +102,19 @@ def w2_stale(now: datetime, last: datetime | None) -> tuple[bool, bool]:
     return (now - last).total_seconds() > W2_STALE_S, False
 
 
-def _stale_label(reason: str, lang: str = "zh") -> str:
+def _stale_label(reason: str) -> str:
     if not reason:
         return ""
     if reason == "fetch_failed":
-        return pick(lang, "w2.stale.fetch", "抓取失敗")
+        return "抓取失敗"
     if "allowance" in reason:
-        return pick(lang, "w2.stale.old", "報價過舊")
+        return "報價過舊"
     if "period" in reason or "last bar" in reason:
-        return pick(lang, "w2.stale.closed", "非交易時段")
+        return "非交易時段"
     return reason
 
 
-def _quote_row(sym: str, q: dict, lang: str = "zh") -> dict:
+def _quote_row(sym: str, q: dict) -> dict:
     pct = _num(q.get("pct"))
     down, up = _num(q.get("down")), _num(q.get("up"))
     vdown, vup = _num(q.get("vote_down")), _num(q.get("vote_up"))
@@ -132,18 +130,16 @@ def _quote_row(sym: str, q: dict, lang: str = "zh") -> dict:
         elif vup is not None and pct >= vup:
             vote = "up"
     reason = _str(q.get("stale_reason"), 120)
-    zh_name = SYMBOL_NAMES.get(sym, sym)
-    name = pick(lang, f"sym.{sym}", zh_name) if sym in SYMBOL_NAMES else zh_name
-    return {"symbol": sym, "name": name, "pct": pct,
+    return {"symbol": sym, "name": SYMBOL_NAMES.get(sym, sym), "pct": pct,
             "price": _num(q.get("price")), "prev_close": _num(q.get("prev_close")),
             "age_s": _num(q.get("age_s")), "fresh": fresh,
             "stale_reason": "" if fresh else reason,
-            "stale_label": "" if fresh else _stale_label(reason, lang),
+            "stale_label": "" if fresh else _stale_label(reason),
             "down": down, "up": up, "vote_down": vdown, "vote_up": vup,
             "breach": breach, "vote": vote}
 
 
-def crossmarket(now: datetime, paths: dict | None, read_json, lang: str = "zh") -> dict:
+def crossmarket(now: datetime, paths: dict | None, read_json) -> dict:
     signal_path = (paths or {}).get("signal_path") or ""
     if not signal_path:
         return {"configured": False, "known": False}
@@ -163,7 +159,7 @@ def crossmarket(now: datetime, paths: dict | None, read_json, lang: str = "zh") 
         if not isinstance(q, dict):
             continue
         tier = q.get("tier") if q.get("tier") in groups else "alert"
-        groups[tier].append(_quote_row(str(sym), q, lang))
+        groups[tier].append(_quote_row(str(sym), q))
     quorum = data.get("quorum") if isinstance(data.get("quorum"), dict) else {}
 
     def syms(key):
@@ -184,49 +180,38 @@ def crossmarket(now: datetime, paths: dict | None, read_json, lang: str = "zh") 
                    "min_symbols": min_symbols if isinstance(min_symbols, int) else 2},
         "last_fired": ({"at": _str(last_fired.get("at"), 25),
                         "what": fired_what,
-                        "labels": [pick(lang, f"w2.fired.{x}", FIRED_LABELS[x])
-                                   if x in FIRED_LABELS else x for x in fired_what]}
+                        "labels": [FIRED_LABELS.get(x, x) for x in fired_what]}
                        if last_fired else None),
         "fetch_failed": len([s for s in data.get("fetch_failed") or []
                              if isinstance(s, str)]),
-        "groups": [{"tier": tier,
-                    "label": pick(lang, f"w2.tier.{tier}", label),
-                    "hint": pick(lang, f"w2.tier.{tier}_hint", hint),
-                    "rows": groups[tier]}
+        "groups": [{"tier": tier, "label": label, "hint": hint, "rows": groups[tier]}
                    for tier, label, hint in TIERS],
     }
 
 
 # ── W4 ───────────────────────────────────────────────────────────────────
 
-def reason_zh(reason: str, lang: str = "zh") -> str:
+def reason_zh(reason: str) -> str:
     r = str(reason or "")
     if "hysteresis" in r:
-        return pick(lang, "w4.reason.hysteresis", "ΔOI 未達 1,000 口，訊號太弱，不投票")
+        return "ΔOI 未達 1,000 口，訊號太弱，不投票"
     if "contradiction" in r:
-        return pick(lang, "w4.reason.contradiction", "期貨與現貨方向相反（多半是避險），不投票")
+        return "期貨與現貨方向相反（多半是避險），不投票"
     if r.startswith("strong"):
-        return pick(lang, "w4.reason.strong", "ΔOI 達 5,000 口以上，強訊號")
+        return "ΔOI 達 5,000 口以上，強訊號"
     if "equity flow agrees" in r:
-        return pick(lang, "w4.reason.agrees", "ΔOI 偏弱，但外資現貨買賣超同向確認")
+        return "ΔOI 偏弱，但外資現貨買賣超同向確認"
     if "no confirming equity flow" in r:
-        return pick(lang, "w4.reason.no_equity", "ΔOI 偏弱且現貨沒有同向確認，不投票")
+        return "ΔOI 偏弱且現貨沒有同向確認，不投票"
     if "no recent OI history" in r:
-        return pick(lang, "w4.reason.no_history", "缺少前一交易日未平倉，僅記錄今日水位")
+        return "缺少前一交易日未平倉，僅記錄今日水位"
     if "TWSE equity flow unavailable" in r:
-        return pick(lang, "w4.reason.twse_down", "證交所現貨資料暫時取不到，無法排除避險，不投票（稍後重試）")
+        return "證交所現貨資料暫時取不到，無法排除避險，不投票（稍後重試）"
     if r.startswith("backfill:"):
-        return pick(lang, "w4.reason.backfill", "回補資料：W4 當時尚未記錄，沒有實際決策")
+        return "回補資料：W4 當時尚未記錄，沒有實際決策"
     if "TWSE BFI82U zero rows" in r:
-        return pick(lang, "w4.reason.twse_empty", "證交所現貨資料尚無內容，不投票（稍後重試）")
+        return "證交所現貨資料尚無內容，不投票（稍後重試）"
     return r
-
-
-def decision_label(decision: str, lang: str = "zh") -> str:
-    if decision in DECISION_LABELS:
-        key = "w4.up" if decision == "trending-up" else "w4.down"
-        return pick(lang, key, DECISION_LABELS[decision])
-    return pick(lang, "w4.no_vote", "不投票")
 
 
 def _fmt_date(key: str) -> str:
@@ -241,7 +226,7 @@ def _gap_days(a: str, b: str) -> int | None:
         return None
 
 
-def chips(now: datetime, paths: dict | None, read_json, lang: str = "zh") -> dict:
+def chips(now: datetime, paths: dict | None, read_json) -> dict:
     base = (paths or {}).get("regime_vote_path") or ""
     if not base:
         return {"configured": False, "known": False}
@@ -270,9 +255,9 @@ def chips(now: datetime, paths: dict | None, read_json, lang: str = "zh") -> dic
                      "delta_oi": _num(row.get("delta_oi")),
                      "equity_net": _num(row.get("equity_net")),
                      "decision": decision,
-                     "decision_label": decision_label(decision, lang),
+                     "decision_label": DECISION_LABELS.get(decision, "不投票"),
                      "reason": _str(row.get("reason")),
-                     "reason_zh": reason_zh(row.get("reason"), lang),
+                     "reason_zh": reason_zh(row.get("reason")),
                      "final": row.get("final") is not False,
                      "session": _str(row.get("session"), 20),
                      "at": _str(row.get("at"), 25)})

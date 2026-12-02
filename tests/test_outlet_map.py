@@ -1,9 +1,29 @@
-"""Outlet-key map (#368). These assertions describe the publisher rule;
-on master the title-tail key still splits syndicated names."""
+"""Outlet-key map (#368). Synthetic rows only; no news logs."""
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
+
+_STDLIB = {"argparse", "json", "re", "sys", "datetime", "types", "__future__"}
+
+
+def test_replay_imports_the_router_only():
+    """The offline replay must not import dedup, the yaml loader, or a model."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "news_bridge" / "replay_outlet_map.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    modules = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.append(node.module)
+    assert modules
+    for name in modules:
+        root = name.split(".", 1)[0]
+        assert root in _STDLIB or name == "src.news.pipeline.router", name
 
 
 def test_policy_version_stays_p3():

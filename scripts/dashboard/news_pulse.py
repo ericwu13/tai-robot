@@ -16,7 +16,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from scripts.dashboard import bridge_panels, news_feed
-from scripts.dashboard.i18n import pick
 
 _TZ_TPE = timezone(timedelta(hours=8))
 
@@ -192,7 +191,7 @@ def _votes(now: datetime, paths: dict, read_json) -> tuple[str, list[dict]]:
     } for st in report.sources]
 
 
-def _events(now: datetime, path: str, read_json, lang: str = "zh") -> dict:
+def _events(now: datetime, path: str, read_json) -> dict:
     if not path:
         return {"configured": False, "items": [], "error": ""}
     try:
@@ -206,8 +205,7 @@ def _events(now: datetime, path: str, read_json, lang: str = "zh") -> dict:
     today = now.astimezone(_TZ_TPE).date().isoformat()
     upcoming = sorted((e for e in events if e.date >= today), key=lambda e: e.date)
     if not err and events and not upcoming:
-        err = pick(lang, "pulse.calendar_past", f"日曆 {len(events)} 筆事件皆已過期",
-                   n=len(events))
+        err = f"日曆 {len(events)} 筆事件皆已過期"
     return {"configured": True, "error": err, "items": [
         {"date": e.date, "name": news_feed._str(e.name, 120),
          "severity": e.severity, "sessions": list(e.sessions)}
@@ -217,7 +215,7 @@ def _events(now: datetime, path: str, read_json, lang: str = "zh") -> dict:
 # ── payload ──────────────────────────────────────────────────────────────
 
 def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
-          read_json, lang: str = "zh") -> dict:
+          read_json) -> dict:
     scorer = _scorer()
     threshold = float(getattr(scorer, "SESSION_VOTE_THRESHOLD", _FALLBACK_THRESHOLD))
     decay = float(getattr(scorer, "EMA_DECAY", _FALLBACK_DECAY))
@@ -243,8 +241,8 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
         "w3": w3,
         "tonight": tonight,
         "votes": votes,
-        "events": _events(now, paths.get("events_path", ""), read_json, lang),
+        "events": _events(now, paths.get("events_path", ""), read_json),
         "drivers": build_drivers(items, session, decay, clip_scores=not v2_live),
-        "w2": bridge_panels.crossmarket(now, paths, read_json, lang),
-        "w4": bridge_panels.chips(now, paths, read_json, lang),
+        "w2": bridge_panels.crossmarket(now, paths, read_json),
+        "w4": bridge_panels.chips(now, paths, read_json),
     }

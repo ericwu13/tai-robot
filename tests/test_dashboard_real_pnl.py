@@ -257,7 +257,7 @@ def test_today_real_column_is_wired_into_the_fleet_row():
     # calendar day, so the column reuses the existing 本交易日 wording.
     assert "今日" not in html
     assert ">本交易日實單</th>" in html, "fleet header is missing the column"
-    assert 'td(t("col.real_day"), realDayCell(b.real), "num")' in html
+    assert 'td("本交易日實單", realDayCell(b.real), "num")' in html
     assert "pnl_today_real" in html and "trades_today_real" in html
 
 
@@ -270,7 +270,8 @@ def test_empty_fleet_colspan_matches_the_header_count():
     thead = html[start:html.index("</thead>", start)]
     columns = len(re.findall(r"<th[\s>]", thead))      # not <thead>
     assert columns == 13, thead
-    assert f'colspan: "{columns}", class: "empty" }}, t("fleet.empty")' in html
+    span = re.search(r'colspan: "(\d+)", class: "empty" \}, "目前沒有機器人"', html)
+    assert span and int(span.group(1)) == columns, (span and span.group(1), columns)
 
 
 def test_trade_list_groups_today_separately():
