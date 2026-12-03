@@ -726,6 +726,10 @@ class LiveRunner:
         # use these. Empty direction flattens any open position.
         self._stream_news_idle_session: str = ""
         self._plain_suppress_direction: str = ""
+        # A sit-out loaded from session.json blocks entries only. Resume
+        # must not flatten: the saved file has no scope, and the dialog
+        # otherwise widens a directional sit-out to "both".
+        self._plain_suppress_from_resume: bool = False
         self.latest_microstructure_event = None
 
         # Daily-report dedupe key: "{date}_{session}" (e.g.
@@ -2200,6 +2204,7 @@ class LiveRunner:
         self._stream_manual_reason = reason
         self._stream_news_idle_session = _stream_session_key(event_ts)
         self._plain_suppress_direction = direction or ""
+        self._plain_suppress_from_resume = False
         self.news_idle = True
         self.news_idle_reason = reason
         self._auto_save_session()
@@ -2210,7 +2215,9 @@ class LiveRunner:
         ``force_close_position`` no-ops until an aggregated bar exists, so
         a resume that stamps the sit-out first must try again later.
         """
-        if not self._stream_manual_suppressed or self.broker.position_size <= 0:
+        if (self._plain_suppress_from_resume
+                or not self._stream_manual_suppressed
+                or self.broker.position_size <= 0):
             return False
         if not self._direction_conflicts_with_open_position(
                 self._plain_suppress_direction):
@@ -2244,6 +2251,7 @@ class LiveRunner:
         self._stream_manual_reason = ""
         self._stream_news_idle_session = ""
         self._plain_suppress_direction = ""
+        self._plain_suppress_from_resume = False
         self.news_idle = False
         self.news_idle_reason = ""
         self._auto_save_session()
@@ -2909,8 +2917,14 @@ class LiveRunner:
         return len(self.broker.trades)
 
     def _restore_plain_suppression(self, raw) -> None:
-        """Put back a plain-runner sit-out only while its session key matches."""
-        if not isinstance(raw, dict):
+        """Put back a plain-runner sit-out only while the breaker is on.
+
+        The session key must still be current. The restored sit-out blocks
+        entries and does not flatten: plain session files do not store
+        ``news_suppress_scope``, so a resume would otherwise treat a
+        directional keep as scope ``both``.
+        """
+        if not getattr(self, "_stream_breaker_enabled", False) or not isinstance(raw, dict):
             return
         reason = str(raw.get("reason") or "")
         key = str(raw.get("session_key") or "")
@@ -2920,6 +2934,7 @@ class LiveRunner:
         self._stream_manual_reason = reason
         self._stream_news_idle_session = key
         self._plain_suppress_direction = str(raw.get("direction") or "")
+        self._plain_suppress_from_resume = True
         self.news_idle = True
         self.news_idle_reason = reason
 
