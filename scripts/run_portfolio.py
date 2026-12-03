@@ -227,6 +227,16 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
     return "again", int(getattr(action, "delay_ms", 0) or 0)
 
 
+def feed_strategy_on_tick(history_done: bool, is_history: bool) -> bool:
+    """After the live transition, a tick still runs the strategy if COM labels it history.
+
+    Issue #105: the is_history flag stays True for a live stream. Age already
+    decided drop vs keep in ``classify_tick``.
+    """
+    del is_history
+    return bool(history_done)
+
+
 def portfolio_live_tick(
     *,
     tick_age_seconds: float,
@@ -275,12 +285,14 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
     tracker.set_on_order_rejected(_reject)
 
 
-def handle_portfolio_new_data(coord, tracker, poller, raw: str) -> None:
+def handle_portfolio_new_data(
+    coord, tracker, poller, raw: str, *, oi_gen: int | None = None,
+) -> None:
     """Seq-matched deal row. Rejects are delivered by the tracker's callback."""
     fill = tracker.on_new_data(raw)
     if fill is None:
         return
-    if not coord.note_seq_fill(fill.seq_no, fill.price):
+    if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen):
         return
     if poller is None or not poller.active:
         return
@@ -476,7 +488,10 @@ def _run_live_single_skcom(
             if coord is None or tracker is None:
                 return super()._on_new_data(raw)
             pending = coord._pending_order is not None
-            handle_portfolio_new_data(coord, tracker, self._portfolio_fill_poller, raw)
+            handle_portfolio_new_data(
+                coord, tracker, self._portfolio_fill_poller, raw,
+                oi_gen=self._account_monitor.oi_query_generation,
+            )
             if release_portfolio_fill_wait(
                 coord, self._portfolio_fill_poller, was_pending=pending,
             ):
@@ -516,6 +531,7 @@ def _run_live_single_skcom(
                 return
             try:
                 if rb._com_available and rb.skO is not None and self._futures_account:
+                    self._account_monitor.begin_oi_query()
                     rb._broker.get_open_interest(
                         self.login_user_var.get().strip(), self._futures_account, 1)
             except Exception as exc:
@@ -566,7 +582,7 @@ def _run_live_single_skcom(
             if px <= 0:
                 return
             tick = Tick(symbol=risk_cfg.symbol, dt=dt, price=px, qty=qty, bid=b_px, ask=a_px, simulate=False)
-            if self._portfolio_history_done and not is_history:
+            if feed_strategy_on_tick(self._portfolio_history_done, is_history):
                 coord.on_tick(px, qty=qty, bid=b_px, ask=a_px, tick_dt=dt.strftime("%Y-%m-%d %H:%M:%S"))
             bar_1m = self._portfolio_bar_builder.on_tick(tick)
             if bar_1m is not None:
