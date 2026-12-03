@@ -8,6 +8,7 @@ from src.regime.switch_logic import (
     current_session,
     latest_night_session,
     last_completed_night,
+    last_completed_session,
     classification_due,
     upcoming_night_session,
     validate_leg_strategies,
@@ -203,6 +204,47 @@ class TestLastCompletedNight:
     def test_after_close_returns_that_night(self):
         sess = last_completed_night(_tpe(2026, 7, 10, 6, 0))
         assert sess.open_date == "2026-07-09"
+
+
+class TestLastCompletedSession:
+    """Closed-gap identity is the session that finished most recently.
+
+    Nights come from ``last_completed_night``. A DAY counts only on a
+    trading day whose 13:45 close is already <= now. 2026-07-06 is Mon,
+    07-07 Tue, 07-10 Fri, 07-11 Sat, 07-13 Mon. No TW holiday in that week.
+    """
+
+    def test_tuesday_morning_is_monday_night(self):
+        sess = last_completed_session(_tpe(2026, 7, 7, 6, 0))
+        assert sess.key == "2026-07-06|NIGHT"
+        assert sess.close_dt == _tpe(2026, 7, 7, 5, 0)
+
+    def test_tuesday_afternoon_gap_is_tuesday_day(self):
+        sess = last_completed_session(_tpe(2026, 7, 7, 14, 0))
+        assert sess.key == "2026-07-07|DAY"
+        assert sess.open_dt == _tpe(2026, 7, 7, 8, 45)
+        assert sess.close_dt == _tpe(2026, 7, 7, 13, 45)
+
+    def test_saturday_morning_is_friday_night(self):
+        sess = last_completed_session(_tpe(2026, 7, 11, 8, 0))
+        assert sess.key == "2026-07-10|NIGHT"
+        assert sess.close_dt == _tpe(2026, 7, 11, 5, 0)
+
+    def test_monday_pre_open_is_friday_night(self):
+        sess = last_completed_session(_tpe(2026, 7, 13, 7, 0))
+        assert sess.key == "2026-07-10|NIGHT"
+
+    def test_day_after_holiday_is_the_prior_session(self):
+        # Tue 2026-09-29 follows Teachers' Day (Mon 09-28) and the
+        # Mid-Autumn close (Fri 09-25). 06:00 is before any new session
+        # has closed, so the prior session is Thu 09-24 night.
+        sess = last_completed_session(_tpe(2026, 9, 29, 6, 0))
+        assert sess.key == "2026-09-24|NIGHT"
+        assert sess.close_dt == _tpe(2026, 9, 25, 5, 0)
+        # After Tuesday's own 13:45 close, that DAY is the latest.
+        sess = last_completed_session(_tpe(2026, 9, 29, 14, 0))
+        assert sess.key == "2026-09-29|DAY"
+        assert sess.close_dt == _tpe(2026, 9, 29, 13, 45)
 
 
 # ── classification_due ──
