@@ -21,12 +21,20 @@ never recorded, so it is reported beside the line, not on it.
 A trade belongs to the trading day it EXITED in, by the dashboard's own
 boundary (``snapshot.trading_day_start``: the most recent night-session
 open, 15:00 TPE, on the TAIFEX calendar).
+
+``GET /api/pnl-market?symbol=&since=YYYY-MM-DD`` (``market_days``) answers
+the index-futures price on the same axis: one candle per trading day,
+labelled the same way, so a P&L point and the market move it rode share
+one key. A trading day runs from its night open to the next one, so its
+close is the day-session close (13:45) TAIFEX reports for it, and
+``change`` is that close minus the previous trading day's close (``None``
+when that day has no bars: a gap is not a one-day move).
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
-from scripts.dashboard import real_pnl, snapshot
+from scripts.dashboard import news_trend, real_pnl, snapshot
 
 _KEYS = ("sim_pnl", "real_pnl", "real_est_pnl", "trades", "real",
          "estimated", "unreliable", "missing")
@@ -42,12 +50,29 @@ class _SessionOf:
         dt = snapshot.parse_tpe(exit_dt)
         if dt is None:
             return None
-        # Exits are inside a session, so (date, before/after the 15:00 open)
-        # decides the trading day; the lookup itself handles weekends/holidays.
+        return self.of(dt)
+
+    def of(self, dt: datetime) -> str:
+        """A TPE time (aware, or naive wall clock) → its trading-day label."""
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=snapshot.TZ_TPE)
+        # Exits and bars are inside a session, so (date, before/after the
+        # 15:00 open) decides the trading day; the lookup itself handles
+        # weekends/holidays.
         key = (dt.date(), dt.hour >= 15)
         if key not in self._memo:
             self._memo[key] = snapshot.trading_day_start(dt).strftime("%Y-%m-%d")
         return self._memo[key]
+
+    def previous(self, label: str) -> str | None:
+        """The trading day before ``label``: the one still open a minute
+        before ``label``'s own 15:00 night open."""
+        try:
+            d = date.fromisoformat(label)
+        except ValueError:
+            return None
+        prev = self.of(datetime(d.year, d.month, d.day, 14, 59, tzinfo=snapshot.TZ_TPE))
+        return prev if prev < label else None   # calendar fallback (midnight) answers itself
 
 
 def _per_session(trades: list[dict], point_value: int, session_of) -> dict[str, dict]:
@@ -123,3 +148,59 @@ def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
     return _cumulate(combined, current_session(now))
+
+
+def market_days(now: datetime, file_list: list[tuple[str, str]], since: str) -> list[dict]:
+    """One candle per trading day from ``since`` (the first P&L session) on.
+
+    ``file_list`` is ``news_trend.symbol_files(...)[symbol]``: every bot's
+    1-min CSVs for one symbol, read through ``news_trend``'s stat-keyed
+    30-min buckets (the 情緒/籌碼 charts share them, so no extra parse).
+    A bucket never straddles the 15:00 night open (``session_align``), so
+    its start time decides its trading day. Files from the day before
+    ``since`` are read too: the previous trading day's close sits there or
+    in ``since``'s own day session, and the first ``change`` needs it.
+    """
+    try:
+        first = date.fromisoformat(since)
+    except ValueError:
+        return []
+    since_file = (first - timedelta(days=1)).strftime("%Y%m%d")
+    session_of = _SessionOf()
+    days: dict[str, list] = {}          # label → [first_t, last_t, open, high, low, close]
+    for day, path in file_list:
+        if day < since_file:
+            continue
+        for b, v in news_trend._file_buckets(path).items():
+            label = session_of.of(news_trend._wall(b))
+            cur = days.get(label)
+            if cur is None:
+                days[label] = list(v)
+                continue
+            if v[0] < cur[0]:
+                cur[0], cur[2] = v[0], v[2]
+            if v[1] >= cur[1]:
+                cur[1], cur[5] = v[1], v[5]
+            cur[3] = max(cur[3], v[3])
+            cur[4] = min(cur[4], v[4])
+    current = current_session(now)
+    out = []
+    for label in sorted(days):
+        if label < since:
+            continue
+        _, _, o, h, lo, c = days[label]
+        base = days.get(session_of.previous(label) or "")
+        change = c - base[5] if base else None
+        out.append({"session": label, "open": o, "high": h, "low": lo, "close": c,
+                    "change": change,
+                    "change_pct": round(change * 100 / base[5], 2) if change is not None and base[5] else None,
+                    "is_current": label == current})
+    return out
+
+
+def market(now: datetime, base_dir: str, symbol: str, since: str) -> dict:
+    """``/api/pnl-market``: ``symbol`` when a bot has bars for it, else the
+    index-futures symbol with the most days (``news_trend.pick_symbol``)."""
+    files = news_trend.symbol_files(base_dir)
+    sym = news_trend.pick_symbol(files, symbol)
+    return {"symbol": sym, "days": market_days(now, files.get(sym, []), since) if sym else []}

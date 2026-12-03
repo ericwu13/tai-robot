@@ -17,6 +17,8 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta, timezone
 
+from scripts.dashboard.i18n import T
+
 _TZ_TPE = timezone(timedelta(hours=8))
 
 QUOTES_NAME = "crossmarket_quotes.json"
@@ -32,24 +34,36 @@ CHIPS_MAX_GAP_DAYS = 5              # chips_monitor.MAX_PREV_GAP_DAYS
 CHIPS_ROWS = 6
 SPARK_DAYS = 40
 
-TIERS = (("signal", "訊號層", "下跌且達票數門檻可觸發 risk_off"),
-         ("alert", "警示層", "只通知、計入票數，不會單獨觸發訊號"))
+_TIER_IDS = ("signal", "alert")
+TIERS = tuple((tier, T("zh", f"w2.tier.{tier}"), T("zh", f"w2.tier.{tier}.hint"))
+              for tier in _TIER_IDS)
 
-SYMBOL_NAMES = {
-    "SOXX": "費半 ETF", "TSM": "台積電 ADR", "QQQ": "那斯達克 100",
-    "ASML.AS": "艾司摩爾", "^STOXX50E": "歐洲 50", "NQ=F": "那指期貨",
-    "^N225": "日經 225", "^KS11": "韓國綜合", "^HSI": "恆生指數",
-    "^TWII": "台灣加權", "000001.SS": "上證指數",
-}
+_SYMBOLS = ("SOXX", "TSM", "QQQ", "ASML.AS", "^STOXX50E", "NQ=F", "^N225",
+            "^KS11", "^HSI", "^TWII", "000001.SS")
+SYMBOL_NAMES = {sym: T("zh", "w2.sym." + sym) for sym in _SYMBOLS}
 
-FIRED_LABELS = {
-    "signal-down": "訊號層下跌（risk_off）",
-    "signal-down(no-quorum)": "訊號層下跌（未達票數，只通知）",
-    "signal-up": "訊號層上漲（只通知）",
-    "alert-down": "警示層下跌", "alert-up": "警示層上漲",
-}
+_FIRED = ("signal-down", "signal-down(no-quorum)", "signal-up", "alert-down", "alert-up")
+FIRED_LABELS = {code: T("zh", "w2.fired." + code) for code in _FIRED}
 
-DECISION_LABELS = {"trending-up": "偏多投票", "trending-down": "偏空投票"}
+DECISION_LABELS = {"trending-up": T("zh", "w4.decision.up"),
+                   "trending-down": T("zh", "w4.decision.down")}
+
+
+def symbol_name(sym: str, lang: str = "zh") -> str:
+    if sym not in SYMBOL_NAMES:
+        return sym
+    return T(lang, "w2.sym." + sym)
+
+
+def fired_label(code: str, lang: str = "zh") -> str:
+    if code not in FIRED_LABELS:
+        return code
+    return T(lang, "w2.fired." + code)
+
+
+def decision_label(decision: str, lang: str = "zh") -> str:
+    key = {"trending-up": "w4.decision.up", "trending-down": "w4.decision.down"}.get(decision or "")
+    return T(lang, key or "w4.decision.none")
 
 
 def _num(value):
@@ -102,19 +116,19 @@ def w2_stale(now: datetime, last: datetime | None) -> tuple[bool, bool]:
     return (now - last).total_seconds() > W2_STALE_S, False
 
 
-def _stale_label(reason: str) -> str:
+def _stale_label(reason: str, lang: str = "zh") -> str:
     if not reason:
         return ""
     if reason == "fetch_failed":
-        return "抓取失敗"
+        return T(lang, "w2.stale.fetch_failed")
     if "allowance" in reason:
-        return "報價過舊"
+        return T(lang, "w2.stale.allowance")
     if "period" in reason or "last bar" in reason:
-        return "非交易時段"
+        return T(lang, "w2.stale.closed")
     return reason
 
 
-def _quote_row(sym: str, q: dict) -> dict:
+def _quote_row(sym: str, q: dict, lang: str = "zh") -> dict:
     pct = _num(q.get("pct"))
     down, up = _num(q.get("down")), _num(q.get("up"))
     vdown, vup = _num(q.get("vote_down")), _num(q.get("vote_up"))
@@ -130,16 +144,16 @@ def _quote_row(sym: str, q: dict) -> dict:
         elif vup is not None and pct >= vup:
             vote = "up"
     reason = _str(q.get("stale_reason"), 120)
-    return {"symbol": sym, "name": SYMBOL_NAMES.get(sym, sym), "pct": pct,
+    return {"symbol": sym, "name": symbol_name(sym, lang), "pct": pct,
             "price": _num(q.get("price")), "prev_close": _num(q.get("prev_close")),
             "age_s": _num(q.get("age_s")), "fresh": fresh,
             "stale_reason": "" if fresh else reason,
-            "stale_label": "" if fresh else _stale_label(reason),
+            "stale_label": "" if fresh else _stale_label(reason, lang),
             "down": down, "up": up, "vote_down": vdown, "vote_up": vup,
             "breach": breach, "vote": vote}
 
 
-def crossmarket(now: datetime, paths: dict | None, read_json) -> dict:
+def crossmarket(now: datetime, paths: dict | None, read_json, lang: str = "zh") -> dict:
     signal_path = (paths or {}).get("signal_path") or ""
     if not signal_path:
         return {"configured": False, "known": False}
@@ -159,7 +173,7 @@ def crossmarket(now: datetime, paths: dict | None, read_json) -> dict:
         if not isinstance(q, dict):
             continue
         tier = q.get("tier") if q.get("tier") in groups else "alert"
-        groups[tier].append(_quote_row(str(sym), q))
+        groups[tier].append(_quote_row(str(sym), q, lang))
     quorum = data.get("quorum") if isinstance(data.get("quorum"), dict) else {}
 
     def syms(key):
@@ -180,37 +194,38 @@ def crossmarket(now: datetime, paths: dict | None, read_json) -> dict:
                    "min_symbols": min_symbols if isinstance(min_symbols, int) else 2},
         "last_fired": ({"at": _str(last_fired.get("at"), 25),
                         "what": fired_what,
-                        "labels": [FIRED_LABELS.get(x, x) for x in fired_what]}
+                        "labels": [fired_label(x, lang) for x in fired_what]}
                        if last_fired else None),
         "fetch_failed": len([s for s in data.get("fetch_failed") or []
                              if isinstance(s, str)]),
-        "groups": [{"tier": tier, "label": label, "hint": hint, "rows": groups[tier]}
-                   for tier, label, hint in TIERS],
+        "groups": [{"tier": tier, "label": T(lang, f"w2.tier.{tier}"),
+                    "hint": T(lang, f"w2.tier.{tier}.hint"), "rows": groups[tier]}
+                   for tier, _, _ in TIERS],
     }
 
 
 # ── W4 ───────────────────────────────────────────────────────────────────
 
-def reason_zh(reason: str) -> str:
+def reason_zh(reason: str, lang: str = "zh") -> str:
     r = str(reason or "")
     if "hysteresis" in r:
-        return "ΔOI 未達 1,000 口，訊號太弱，不投票"
+        return T(lang, "w4.reason.hysteresis")
     if "contradiction" in r:
-        return "期貨與現貨方向相反（多半是避險），不投票"
+        return T(lang, "w4.reason.contradiction")
     if r.startswith("strong"):
-        return "ΔOI 達 5,000 口以上，強訊號"
+        return T(lang, "w4.reason.strong")
     if "equity flow agrees" in r:
-        return "ΔOI 偏弱，但外資現貨買賣超同向確認"
+        return T(lang, "w4.reason.agrees")
     if "no confirming equity flow" in r:
-        return "ΔOI 偏弱且現貨沒有同向確認，不投票"
+        return T(lang, "w4.reason.no_equity")
     if "no recent OI history" in r:
-        return "缺少前一交易日未平倉，僅記錄今日水位"
+        return T(lang, "w4.reason.no_history")
     if "TWSE equity flow unavailable" in r:
-        return "證交所現貨資料暫時取不到，無法排除避險，不投票（稍後重試）"
+        return T(lang, "w4.reason.twse_down")
     if r.startswith("backfill:"):
-        return "回補資料：W4 當時尚未記錄，沒有實際決策"
+        return T(lang, "w4.reason.backfill")
     if "TWSE BFI82U zero rows" in r:
-        return "證交所現貨資料尚無內容，不投票（稍後重試）"
+        return T(lang, "w4.reason.twse_empty")
     return r
 
 
@@ -226,7 +241,7 @@ def _gap_days(a: str, b: str) -> int | None:
         return None
 
 
-def chips(now: datetime, paths: dict | None, read_json) -> dict:
+def chips(now: datetime, paths: dict | None, read_json, lang: str = "zh") -> dict:
     base = (paths or {}).get("regime_vote_path") or ""
     if not base:
         return {"configured": False, "known": False}
@@ -255,9 +270,9 @@ def chips(now: datetime, paths: dict | None, read_json) -> dict:
                      "delta_oi": _num(row.get("delta_oi")),
                      "equity_net": _num(row.get("equity_net")),
                      "decision": decision,
-                     "decision_label": DECISION_LABELS.get(decision, "不投票"),
+                     "decision_label": decision_label(decision, lang),
                      "reason": _str(row.get("reason")),
-                     "reason_zh": reason_zh(row.get("reason")),
+                     "reason_zh": reason_zh(row.get("reason"), lang),
                      "final": row.get("final") is not False,
                      "session": _str(row.get("session"), 20),
                      "at": _str(row.get("at"), 25)})

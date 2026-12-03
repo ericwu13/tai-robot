@@ -74,6 +74,10 @@ class SignalEvent:
             obj = json.loads(text)
             if not isinstance(obj, dict) or not obj.get("event_type"):
                 return None
+            raw_ts = obj.get("ts")
+            # Keep a missing stamp empty. Filling "now" would make a replayed
+            # event with no timestamp look fresh to the consumer.
+            ts = raw_ts if isinstance(raw_ts, str) else ""
             return cls(
                 event_type=str(obj.get("event_type", "")),
                 source=str(obj.get("source", "")),
@@ -81,7 +85,7 @@ class SignalEvent:
                 severity=str(obj.get("severity", "info")),
                 symbol=str(obj.get("symbol", "")),
                 reason=str(obj.get("reason", "")),
-                ts=str(obj.get("ts") or _now_tpe_iso()),
+                ts=ts,
                 event_id=str(obj.get("event_id") or str(uuid.uuid4())),
                 payload=obj.get("payload") if isinstance(obj.get("payload"), dict) else {},
             )

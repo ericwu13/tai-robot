@@ -530,6 +530,17 @@ def loss_limit_for_gui_resume(session: dict | None, default: str) -> str:
     return str(saved)
 
 
+def _evolution_setting_bool(value) -> bool:
+    """Boolean evolution flag, including a quoted YAML ``false``/``true``.
+
+    ``bool("false")`` is True. ``_strict_bool`` accepts real bools and
+    those two strings; anything else (``0``, ``1``) keeps ``bool(value)``.
+    """
+    from src.evolution.history import _strict_bool
+    parsed = _strict_bool(value)
+    return bool(value) if parsed is None else parsed
+
+
 def _load_settings():
     cfg = {"user_id": "", "password": "", "authority_flag": 0}
     # Check user-writable project_root first, then parent dir (for dist/), then bundle
@@ -693,13 +704,13 @@ def _load_settings():
                 except Exception:
                     pass
             # Phase 2-3 & TradingAgents research hooks (default safe / recommend-only)
-            cfg["evolution_backtest_design_fallback"] = bool(
+            cfg["evolution_backtest_design_fallback"] = _evolution_setting_bool(
                 evo.get("backtest_design_fallback", True)
             )
-            cfg["evolution_forward_memory_enabled"] = bool(
+            cfg["evolution_forward_memory_enabled"] = _evolution_setting_bool(
                 evo.get("forward_memory_enabled", True)
             )
-            cfg["evolution_research_team_enabled"] = bool(
+            cfg["evolution_research_team_enabled"] = _evolution_setting_bool(
                 evo.get("research_team_enabled", False)
             )
             # News/event framework (src.news). Paths are written by an
@@ -7140,7 +7151,12 @@ class BacktestApp:
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
                 MIN_TRADES)
+            # cut_idx stays the live design/holdout split (context, watermark,
+            # history). _design_n is only the sample the min-design check and
+            # the plan's sample-size rule measure. A backtest fallback must
+            # not be written back into cut_idx.
             _d12_design_override = None
+            _design_n = cut_idx
             if (
                 min_design > 0
                 and cut_idx < min_design
@@ -7162,8 +7178,7 @@ class BacktestApp:
                     if _bt_origin == "backtest_fallback" and len(_bt_trades) >= min_design:
                         _d12_design_override = _bt_trades
                         sent_lines = review_payload.trade_lines(_bt_trades)
-                        cut_idx = len(_bt_trades)
-                        omitted = 0
+                        _design_n = len(_bt_trades)
                         self._append_chat(
                             "system",
                             f"🧬 EVO (D12): 實盤設計窗樣本不足，改用回測設計窗交易 "
@@ -7172,23 +7187,23 @@ class BacktestApp:
                 except Exception as _d12_exc:
                     _log(f"EVO D12 backtest design fallback skipped: {_d12_exc}")
 
-            if min_design > 0 and cut_idx < min_design:
+            if min_design > 0 and _design_n < min_design:
                 if not auto_run:
                     self._append_chat(
                         "system",
                         "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
-                        f"below min_design_trades ({cut_idx}/{min_design}), "
+                        f"below min_design_trades ({_design_n}/{min_design}), "
                         f"manual override")
                 else:
                     msg = (
-                        f"🧬 EVO: 設計窗只有 {cut_idx} 筆交易，未達 "
+                        f"🧬 EVO: 設計窗只有 {_design_n} 筆交易，未達 "
                         f"min_design_trades={min_design}，本次不呼叫 AI，水位線不變。\n"
-                        f"waiting for sample: {cut_idx}/{min_design}\n"
-                        f"Design window has {cut_idx} trades, below "
+                        f"waiting for sample: {_design_n}/{min_design}\n"
+                        f"Design window has {_design_n} trades, below "
                         f"min_design_trades={min_design}. No AI plan call; "
                         f"watermark unchanged.")
                     self.set_status(
-                        f"🧬 EVO: waiting for sample: {cut_idx}/{min_design}")
+                        f"🧬 EVO: waiting for sample: {_design_n}/{min_design}")
                     self._append_chat("system", msg)
                     if _discord is not None and _discord.enabled:
                         try:
@@ -7237,6 +7252,10 @@ class BacktestApp:
                         else []
                     )
                     if _mem_bars and os.path.isfile(os.path.join(bot_dir, "evolution_history.jsonl")):
+                        # Same holdout_days as this run. Bars at or after the
+                        # holdout start would put holdout P&L into the prompt.
+                        _mem_cut = _mem_bars[-1].dt - timedelta(days=holdout_days)
+                        _mem_bars = [b for b in _mem_bars if b.dt < _mem_cut]
                         _mem_pv = int(getattr(_live_r, "point_value", 10) or 10)
                         _mem_md, _mem_summary, _ = update_bot_evolution_memory(
                             bot_dir, _mem_bars, point_value=_mem_pv
@@ -7270,7 +7289,7 @@ class BacktestApp:
                 f"4. **演化計畫 Evolution plan** — EXACTLY ONE concrete change: one "
                 f"parameter (state old → new value) OR one structural change. MANDATORY: "
                 f"scan the trade list and estimate \"removes ~N losers, ~M winners\". "
-                f"{plan_sample_rule(cut_idx, len(sent_lines))}\n"
+                f"{plan_sample_rule(_design_n, len(sent_lines))}\n"
                 f"5. **驗證與回退 Validation & revert** — how to verify the change "
                 f"(backtest period, which metric must improve by how much) and the "
                 f"condition under which to revert.\n\n"

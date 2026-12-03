@@ -652,19 +652,16 @@ class TestOutletBreadth:
     def test_outlet_key_rules_and_legacy_round_trip(self):
         from src.news.pipeline.dedup import EventCluster, outlet_key
         assert outlet_key({"title": "Ban lifted - Reuters"}) == "reuters"
-        assert outlet_key({"title": "No separator here", "source": "Bloomberg Markets"}) == "bloomberg markets"
-        # The replay regex needs a hyphen-free tail. "Yahoo股市- 最新新聞" has a
-        # hyphen, so the title does not match and the source is used.
-        assert outlet_key({"title": "Story - Yahoo股市- 最新新聞", "source": "Yahoo股市 - 最新新聞"}) == "yahoo股市"
-        # Anue flash prefixes: ` - ([^-]+)$` captures the headline, not 鉅亨速報.
-        # The same headline from 鉅亨速報 and 盤中速報 is one outlet. A different
-        # headline is a different key (the headline itself).
+        # Source wins. Bloomberg Markets and a bare Bloomberg tail are one family.
+        assert outlet_key({"title": "No separator here", "source": "Bloomberg Markets"}) == "bloomberg"
+        # The 最新新聞 mark is stripped, then the Yahoo titles share one family.
+        assert outlet_key({"title": "Story - Yahoo股市- 最新新聞", "source": "Yahoo股市 - 最新新聞"}) == "yahoo"
+        # Anue flash headlines are the Anue family, not a key per headline.
         same = "台積電法說會"
-        assert outlet_key({"title": f"鉅亨速報 - {same}", "source": "Anue鉅亨"}) == same
-        assert outlet_key({"title": f"盤中速報 - {same}", "source": "Anue鉅亨"}) == same
+        assert outlet_key({"title": f"鉅亨速報 - {same}", "source": "Anue鉅亨"}) == "anue"
+        assert outlet_key({"title": f"盤中速報 - {same}", "source": "Anue鉅亨"}) == "anue"
         other = outlet_key({"title": "鉅亨速報 - 聯發科上修展望", "source": "Anue鉅亨"})
-        assert other == "聯發科上修展望"
-        assert other != same
+        assert other == "anue"
         legacy = EventCluster.from_dict({
             "cluster_id": "legacy", "representative_source": "CNBC", "source_tier": 2,
         })
@@ -743,12 +740,14 @@ class TestOutletBreadth:
                 now=moment, market=adverse,
             )
 
-        low = one("經濟日報", "ETtoday", "t3", 0)
+        # Source and title tail match. Yahoo 財經 is tier 3 and Yahoo股市 is
+        # tier 2, and both canon to one family, so the upgrade stays one outlet.
+        low = one("Yahoo 財經", "Yahoo 財經", "t3", 0)
         assert low.passed_count == 0
-        upgraded = one("經濟日報", "經濟日報", "t2", 30)
+        upgraded = one("Yahoo股市", "Yahoo股市", "t2", 30)
         assert upgraded.routing.run_net == pytest.approx(0.425)
         assert pipe.clusterer.active[0].full_weight == pytest.approx(0.85)
-        assert pipe.clusterer.active[0].outlets == ["經濟日報"]
+        assert pipe.clusterer.active[0].outlets == ["yahoo"]
         for i, outlet in enumerate(("CNBC", "MarketWatch", "WSJ")):
             one(outlet, outlet, f"o{i}", 60 + 30 * i)
         assert calls["n"] == 2
