@@ -11,15 +11,21 @@ from datetime import datetime
 
 import pytest
 
+import ast
+from pathlib import Path
+
 from scripts.run_portfolio import (
     advance_portfolio_fill_poll,
     auto_start_block_reason,
     bind_portfolio_rejection,
+    deal_row_floor_gen,
+    feed_strategy_on_tick,
     handle_portfolio_new_data,
     place_portfolio_net_order,
-    feed_strategy_on_tick,
+    portfolio_fill_poll_query,
     portfolio_live_tick,
     portfolio_order_prefix,
+    raise_order_send_floor,
     reconcile_fresh_open_interest,
     release_portfolio_fill_wait,
 )
@@ -328,14 +334,14 @@ def test_start_all_lock_is_released_on_stop(tmp_path):
     assert not os.path.isfile(lock)
 
 
-def test_auto_start_refused_when_product_already_held():
+def test_auto_start_refused_only_when_the_snapshot_is_missing():
     held = AccountMonitor()
     held.begin_oi_query()
     held.add_position({
         "product": "TMFK6", "qty": 1, "side": "B", "market": "TF",
     })
-    reason = auto_start_block_reason(held, "TMF00")
-    assert "already holds" in reason
+    # A held book is resume-or-halt, not a start refuse.
+    assert auto_start_block_reason(held, "TMF00") == ""
 
     flat = AccountMonitor()
     flat.begin_oi_query()
@@ -344,6 +350,144 @@ def test_auto_start_refused_when_product_already_held():
 
     unknown = AccountMonitor()
     assert "not received" in auto_start_block_reason(unknown, "TMF00")
+
+
+def test_late_seq_fill_does_not_clear_halt(tmp_path):
+    def _exec(intent: NetOrderIntent) -> str:
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    assert coord.on_1m_bar(_bar()) is not None
+    seq = coord._pending_order["seq"]
+    assert coord.reconcile_account_net(3, reply_gen=9) is False
+    assert coord.guard.halted is True
+    assert coord.note_seq_fill(seq, 41005, qty=1, oi_gen=9) is True
+    assert coord.guard.halted is True
+    assert coord.guard.halt_reason
+
+
+def test_partial_fill_books_qty_then_exit(tmp_path):
+    sent: list[NetOrderIntent] = []
+
+    def _exec(intent: NetOrderIntent) -> str:
+        sent.append(intent)
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    intent = NetOrderIntent(
+        symbol="TMF00",
+        current_net_qty=0,
+        target_net_qty=2,
+        delta_qty=2,
+        buy_sell="BUY",
+        qty=2,
+        is_risk_reducing=False,
+        price_hint=41005,
+    )
+    coord._arm_pending(SEQ, intent, _bar().dt)
+    assert coord.note_seq_fill(SEQ, 41005, qty=1, oi_gen=4) is True
+    assert coord.current_real_net_qty == 1
+    assert coord._pending_order is not None
+    assert coord._pending_order["filled"] == 1
+    assert coord._last_book_change_gen == 4
+    assert coord.reconcile_account_net(2, reply_gen=4) is None
+    assert coord.current_real_net_qty == 1
+    assert coord.guard.halted is False
+    exit_intent = coord.rebalance(price_hint=41000, now=datetime(2026, 12, 1, 9, 5))
+    assert exit_intent is not None
+    assert exit_intent.buy_sell == "SELL"
+    assert exit_intent.qty == 1
+    assert exit_intent.is_risk_reducing is True
+    assert coord.guard.halted is False
+
+
+def test_fill_poll_begins_a_new_oi_generation():
+    mon = AccountMonitor()
+    mon.begin_oi_query()
+    mon.add_position({
+        "product": "TM0000", "qty": 1, "side": "B", "market": "TF",
+    })
+    before = mon.oi_query_generation
+    seen: dict = {}
+
+    class _Broker:
+        def get_open_interest(self, user, account, flag):
+            seen["snapshot"] = mon.oi_snapshot_received
+            seen["rows"] = len(mon.positions)
+            seen["gen"] = mon.oi_query_generation
+
+    gen = portfolio_fill_poll_query(
+        mon, _Broker(), com_available=True, futures_account="TF123", user_id="u",
+    )
+    assert gen is not None and gen != before
+    assert seen["snapshot"] is False
+    assert seen["rows"] == 0
+    assert seen["gen"] == gen
+
+
+def test_send_and_own_fill_raise_the_book_floor(tmp_path):
+    def _exec(intent: NetOrderIntent) -> str:
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    mon = AccountMonitor()
+    mon.begin_oi_query()
+    send_gen = raise_order_send_floor(coord, mon)
+    assert deal_row_floor_gen(mon) == send_gen
+    assert send_gen == mon.oi_query_generation
+    assert coord.oi_reply_confirms(send_gen) is False
+    assert coord.oi_reply_confirms(send_gen + 1) is True
+
+    assert coord.on_1m_bar(_bar()) is not None
+    assert coord.current_real_net_qty == 0
+    # A reply at the send floor must not confirm the still-pending order.
+    assert coord.reconcile_account_net(1, reply_gen=send_gen) is None
+    assert coord.current_real_net_qty == 0
+
+    fill_gen = send_gen + 3
+    tracker = RealFillTracker()
+    tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B", qty=1)
+    handle_portfolio_new_data(
+        coord, tracker, None, _deal_row(SEQ), oi_gen=fill_gen,
+    )
+    assert coord.current_real_net_qty == 1
+    assert coord._last_book_change_gen == fill_gen
+    assert coord.reconcile_account_net(0, reply_gen=fill_gen) is None
+    assert coord.guard.halted is False
+
+
+def test_live_wiring_passes_is_history_and_floor_helpers():
+    def _calls(path: str):
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        found = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            args = []
+            for arg in node.args:
+                if isinstance(arg, ast.Name):
+                    args.append(arg.id)
+                elif isinstance(arg, ast.Attribute):
+                    args.append(arg.attr)
+            found.append((name, tuple(args)))
+        return found
+
+    run_calls = _calls("scripts/run_portfolio.py")
+    assert any(name == "portfolio_fill_poll_query" for name, _args in run_calls)
+    assert any(name == "raise_order_send_floor" for name, _args in run_calls)
+    assert any(name == "deal_row_floor_gen" for name, _args in run_calls)
+    assert any(name == "note_book_change" for name, _args in run_calls)
+    assert any(
+        name == "feed_strategy_on_tick" and "is_history" in args
+        for name, args in run_calls
+    )
+    coord_calls = _calls("src/portfolio/coordinator.py")
+    assert any(name == "note_book_change" for name, _args in coord_calls)
+    assert any(name == "oi_reply_confirms" for name, _args in coord_calls)
+    # Both compare sites use the one method.
+    assert sum(1 for name, _args in coord_calls if name == "oi_reply_confirms") >= 2
 
 
 class _Order:

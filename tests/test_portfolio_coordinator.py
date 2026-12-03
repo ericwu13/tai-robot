@@ -21,15 +21,24 @@ Covers:
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from scripts.run_portfolio import build_coordinator_from_config, run_replay
-from src.backtest.broker import BrokerContext, OrderSide
+from scripts.run_portfolio import (
+    build_coordinator_from_config,
+    main as portfolio_main,
+    observe_portfolio_broker_loss,
+    real_mode_ack_error,
+    run_replay,
+)
+from src.backtest.broker import BrokerContext, Order, OrderSide
 from src.backtest.strategy import BacktestStrategy
+from src.live.account_monitor import AccountMonitor
 from src.live.live_runner import LiveRunner
+from src.live.loss_baseline import DailyLossBaseline
 from src.market_data.models import Bar
 from src.news.signal_file import SignalLedger
 from src.portfolio.config_loader import load_portfolio_config
@@ -38,6 +47,7 @@ from src.portfolio.coordinator import (
     NET_ORDERS_FILENAME,
     STATE_FILENAME,
     PortfolioCoordinator,
+    PortfolioStartRefused,
 )
 from src.portfolio.models import (
     HARD_ZERO_REGIME_MULTIPLIERS,
@@ -643,8 +653,11 @@ class TestPortfolioYamlAndReplayCLI:
         risk_cfg, specs, reg_cfg, opts = load_portfolio_config("portfolio.example.yaml")
         assert risk_cfg.symbol == "TMF00"
         assert risk_cfg.max_net_lots == 3
-        assert risk_cfg.enable_inv_vol_weights is True
-        assert risk_cfg.dd_throttle_enabled is True
+        assert risk_cfg.enable_inv_vol_weights is False
+        assert risk_cfg.dd_throttle_enabled is False
+        assert risk_cfg.enable_regime_overlay is False
+        assert risk_cfg.enable_streaming_risk_gate is False
+        assert reg_cfg.enabled is False
         assert len(specs) >= 4
         assert opts["stream_enabled"] is False
         assert "stream_port" not in opts
@@ -712,3 +725,279 @@ sleeves:
         # Opposing AlwaysLong1m (+1) and AlwaysShort1m (-1) net to 0 on every bar!
         assert summary["stats"]["net_orders_emitted"] == 0
         assert summary["stats"]["cumulative_netted_lots_saved"] >= 19.0
+
+
+def _rights(net: int) -> dict:
+    return {
+        "realized_pnl": str(net),
+        "realized_cost": "0",
+        "tax": "0",
+        "float_pnl": "0",
+        "valid": True,
+    }
+
+
+class TestMustFixes:
+    def test_one_process_owns_all_sleeves(self, tmp_path):
+        specs = [
+            SleeveSpec("a", "AlwaysLong1m", execution_mode="real"),
+            SleeveSpec("b", "AlwaysShort1m", execution_mode="real"),
+        ]
+        coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+            tmp_path, specs,
+            {"a": _AlwaysLong1m(), "b": _AlwaysShort1m()},
+            mode="paper",
+        )
+        assert set(coord.sleeves) == {"a", "b"}
+        for runner in coord.sleeves.values():
+            assert int(Path(runner._lock_path).read_text()) == os.getpid()
+
+    def test_default_config_sizes_one_lot(self, tmp_path):
+        cfg = tmp_path / "portfolio.yaml"
+        cfg.write_text(
+            "portfolio:\n  symbol: TMF00\n  point_value: 10\n"
+            "sleeves:\n  - id: s\n    strategy: AlwaysLong1m\n    mode: real\n    weight: 1.0\n",
+            encoding="utf-8",
+        )
+        risk, specs, reg, _opts = load_portfolio_config(cfg)
+        assert risk.enable_regime_overlay is False
+        assert risk.enable_inv_vol_weights is False
+        assert risk.dd_throttle_enabled is False
+        assert risk.enable_streaming_risk_gate is False
+        assert reg.enabled is False
+        plan = compute_net_target(
+            {"s": 1}, specs, risk, PortfolioOverlayState(), current_session="DAY",
+        )
+        assert plan.target_net_qty == 1
+        assert plan.contributions[0].effective_weight == pytest.approx(1.0)
+
+    def test_restart_after_15000_then_6000_more_pauses(self, tmp_path):
+        day = "2026-12-03"
+        now = datetime(2026, 12, 3, 10, 0, tzinfo=TZ_TPE)
+
+        def _make():
+            runner = LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(tmp_path / "live"), bot_name="loss",
+            )
+            return PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, daily_loss_limit_ntd=20_000,
+                    enable_regime_overlay=False,
+                ),
+                specs=[SleeveSpec("loss", "AlwaysLong1m", execution_mode="real")],
+                sleeves={"loss": runner},
+                state_dir=tmp_path / "portfolio",
+                execution_mode="paper",
+            )
+
+        c1 = _make()
+        c1.current_real_net_qty = 1
+        c1._avg_real_entry_price = 41000
+        c1._update_simulated_net_pnl(-1, 1, now)
+        assert c1.guard.paused is False
+        mon = AccountMonitor()
+        mon.update_rights(_rights(-15_000))
+        baseline = DailyLossBaseline(str(tmp_path / "lb.json"), "acct")
+        assert observe_portfolio_broker_loss(c1, mon, baseline, now) == -15_000
+        assert c1.guard.paused is False
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["trading_guard"] == c1.guard.to_dict()
+        assert raw["broker_loss_today"] == -15_000
+
+        c2 = _make()
+        assert c2.guard._last_net_pnl == -15_000
+        assert c2.guard.paused is False
+        mon2 = AccountMonitor()
+        mon2.update_rights(_rights(-21_000))
+        assert observe_portfolio_broker_loss(
+            c2, mon2, DailyLossBaseline(str(tmp_path / "lb2.json"), "acct"), now,
+        ) == -21_000
+        assert c2.guard.paused is True
+
+    def test_restart_with_one_lot_resumes_stops_mismatch_halts(self, tmp_path):
+        log_dir = str(tmp_path / "live")
+
+        def _make():
+            runner = LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=log_dir, bot_name="held",
+            )
+            spec = SleeveSpec("held", "AlwaysLong1m", execution_mode="real")
+            coord = PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, enable_regime_overlay=False,
+                ),
+                specs=[spec],
+                sleeves={"held": runner},
+                state_dir=tmp_path / "portfolio",
+                execution_mode="paper",
+            )
+            return coord, runner
+
+        coord, runner = _make()
+        coord.start_all()
+        broker = runner.broker
+        broker.position_size = 1
+        broker.position_side = OrderSide.LONG
+        broker.entry_price = 41000
+        broker.entry_tag = "Long"
+        broker.entry_bar_index = 2
+        broker.queue_exit(Order(
+            tag="SL", side=OrderSide.LONG, qty=0, stop=40900, from_entry="Long",
+        ))
+        coord.current_real_net_qty = 1
+        coord.stop_all(keep_position=True)
+        assert coord.current_real_net_qty == 1
+
+        resumed, runner2 = _make()
+        assert resumed.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert resumed.current_real_net_qty == 1
+        assert resumed.guard.halted is False
+        assert runner2.broker.position_size == 1
+        assert 40900 in [o.stop for o in runner2.broker._pending_exits]
+
+        mismatched, runner3 = _make()
+        calls: list = []
+        mismatched.execution_mode = "auto"
+        mismatched._executor = lambda intent: calls.append(intent) or "SEQ"
+        assert mismatched.start_all(broker_net_qty=0, oi_known=True) == "halted"
+        assert mismatched.guard.halted is True
+        assert "position_unknown" in mismatched.guard.halt_reason
+        assert mismatched.alerts
+        assert runner3.broker.position_size == 0
+        assert calls == []
+        assert mismatched.current_real_net_qty == 0
+
+        resumed.stop_all(keep_position=False)
+        assert resumed.current_real_net_qty == 0
+
+    def test_session_end_0458_sends_flatten(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ-FLATTEN"
+
+        spec = SleeveSpec("s", "AlwaysLong1m", family="pullback_long", execution_mode="real")
+        coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+            tmp_path, [spec], {"s": _AlwaysLong1m()}, executor=_exec,
+        )
+        opened = datetime(2026, 12, 3, 4, 50)
+        coord.on_1m_bar(Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened)
+        assert coord.current_real_net_qty == 1
+        sent.clear()
+        late = datetime(2026, 12, 3, 4, 58)
+        intent = coord.on_1m_bar(Bar("TMF00", late, 41005, 41010, 40990, 41000, 40, 60), now=late)
+        assert intent is not None
+        assert intent.buy_sell == "SELL"
+        assert intent.target_net_qty == 0
+        assert intent.is_risk_reducing is True
+        assert intent.reason == "session_end"
+
+    def test_halt_blocks_risk_increasing_and_allows_flatten(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ"
+
+        spec = SleeveSpec("s", "AlwaysLong1m", family="pullback_long", execution_mode="real")
+        coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+            tmp_path, [spec], {"s": _AlwaysLong1m()}, executor=_exec,
+        )
+        coord.guard.on_position_unknown("book mismatch")
+        moment = datetime(2026, 12, 3, 9, 0)
+        assert coord.on_1m_bar(
+            Bar("TMF00", moment, 41000, 41010, 40990, 41005, 50, 60), now=moment,
+        ) is None
+        assert sent == []
+        assert coord.current_real_net_qty == 0
+
+        runner = coord.sleeves["s"]
+        runner.broker.position_size = 0
+        runner.broker.position_side = None
+        coord.current_real_net_qty = 1
+        intent = coord.rebalance(price_hint=41000, now=moment)
+        assert intent is not None
+        assert intent.is_risk_reducing is True
+        assert intent.target_net_qty == 0
+        assert coord.guard.halted is True
+
+    def test_risk_off_in_gap_survives_1500_until_its_own_age(self, tmp_path):
+        signal = tmp_path / "signal.json"
+        signal.write_text(json.dumps({
+            "version": 1,
+            "signal_id": "gap-ro",
+            "issued_at": "2026-12-03T14:50:00+08:00",
+            "action": "risk_off",
+            "severity": "high",
+            "source": "W2",
+            "reason": "afternoon gap",
+            "direction": "bearish",
+        }), encoding="utf-8")
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="gap",
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+                enable_streaming_risk_gate=True,
+            ),
+            specs=[SleeveSpec("gap", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"gap": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="paper",
+            signal_path=str(signal),
+            max_signal_age_sec=900,
+        )
+        at_gap = datetime(2026, 12, 3, 14, 50, tzinfo=TZ_TPE)
+        coord.on_streaming_poll(now=at_gap)
+        assert coord.overlay.risk_off_direction == "bearish"
+        opened = datetime(2026, 12, 3, 15, 0, tzinfo=TZ_TPE)
+        coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        assert coord.overlay.risk_off_direction == "bearish"
+        later = datetime(2026, 12, 3, 15, 6, tzinfo=TZ_TPE)
+        coord.on_streaming_poll(now=later)
+        assert coord.overlay.risk_off_direction == ""
+
+    def test_start_all_refuses_live_sleeve_lock(self, tmp_path, monkeypatch):
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="locked",
+        )
+        other = tmp_path / "foreign"
+        other.mkdir()
+        spec = SleeveSpec("locked", "AlwaysLong1m", execution_mode="real", bot_dir=str(other))
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(symbol="TMF00", enable_regime_overlay=False),
+            specs=[spec],
+            sleeves={"locked": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="paper",
+        )
+        lock = Path(runner._lock_path)
+        lock.write_text("424242", encoding="utf-8")
+        (other / ".lock").write_text("424242", encoding="utf-8")
+        monkeypatch.setattr(
+            LiveRunner, "_pid_alive", staticmethod(lambda pid: int(pid) == 424242),
+        )
+        with pytest.raises(PortfolioStartRefused):
+            coord.start_all()
+        assert lock.read_text(encoding="utf-8").strip() == "424242"
+        assert (other / ".lock").read_text(encoding="utf-8").strip() == "424242"
+
+    def test_auto_mode_requires_real_ack(self, capsys):
+        from scripts.dashboard.control import REAL_ACK
+
+        assert real_mode_ack_error("paper", "") == ""
+        assert real_mode_ack_error("auto", "") != ""
+        assert real_mode_ack_error("auto", "auto") != ""
+        assert real_mode_ack_error("auto", REAL_ACK) == ""
+        assert REAL_ACK == "實單"
+        assert portfolio_main(["--mode", "auto", "--config", "missing.yaml"]) == 2
+        err = capsys.readouterr().err
+        assert "實單" in err

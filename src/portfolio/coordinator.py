@@ -93,6 +93,59 @@ def _is_risk_reducing(current_net: int, target_net: int) -> bool:
     return False
 
 
+class PortfolioStartRefused(RuntimeError):
+    """A sleeve directory is already locked by another live process."""
+
+
+# Same buffers as BacktestApp._check_session_end_close.
+_SESSION_END_CLOSE_MINUTES = 2
+_SETTLEMENT_END_CLOSE_MINUTES = 5
+
+
+def session_end_flatten_due(now: datetime, symbol: str) -> int | None:
+    """Minutes left when the session-end flatten is due, else None.
+
+    Same clock as ``minutes_until_session_close`` and the same thresholds
+    as ``BacktestApp._check_session_end_close``: 2 minutes before a normal
+    close (04:58 night, 13:43 day) and 5 minutes before the front-month
+    settlement close (~13:25). ``now`` is injectable.
+    """
+    from ..live.live_runner import _AM_OPEN, _PM_OPEN, _am_close_minutes, is_market_open
+    from ..market_data.kline_config import resolve_order_symbol
+
+    moment = _now_tpe(now)
+    if not is_market_open(moment):
+        return None
+    try:
+        order_symbol = resolve_order_symbol(symbol)
+    except Exception:
+        order_symbol = symbol or ""
+    t = moment.hour * 60 + moment.minute
+    am_close = _am_close_minutes(order_symbol, moment)
+    night_close = 5 * 60
+    am_open = _AM_OPEN[0] * 60 + _AM_OPEN[1]
+    pm_open = _PM_OPEN[0] * 60 + _PM_OPEN[1]
+    if am_close > t >= am_open:
+        mins = am_close - t
+    elif t >= pm_open:
+        mins = (24 * 60 - t) + night_close
+    elif t < night_close:
+        mins = night_close - t
+    else:
+        return None
+    try:
+        from ..market_data.holidays import is_front_month_contract, is_settlement_day
+        is_settlement = bool(
+            is_settlement_day(moment) and is_front_month_contract(order_symbol, moment)
+        )
+    except Exception:
+        is_settlement = False
+    limit = _SETTLEMENT_END_CLOSE_MINUTES if is_settlement else _SESSION_END_CLOSE_MINUTES
+    if mins > limit:
+        return None
+    return mins
+
+
 class PortfolioCoordinator:
     """Single-SKCOM multi-sleeve execution & risk coordinator."""
 
@@ -134,9 +187,12 @@ class PortfolioCoordinator:
         self._pending_order: dict[str, Any] | None = None
         # Set by a test executor that stands in for an already-filled order.
         self._accept_as_fill: bool = False
-        # OpenInterest generations at or below this are not newer than our
-        # last own fill (or the snapshot already in hand when we sent).
-        self._oi_trusted_gen: int = -1
+        # Only an OI reply strictly newer than this floor confirms a book change.
+        self._last_book_change_gen: int = -1
+        self._broker_loss_today: int = 0
+        self._broker_loss_day_key: str = ""
+        self._session_end_flattened_key: str = ""
+        self.alerts: list[str] = []
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
         self._last_plan: NetAllocationPlan | None = None
@@ -216,27 +272,67 @@ class PortfolioCoordinator:
             str(k): max(0.0, float(v)) for k, v in (multipliers or {}).items()
         }
 
-    def _restore_drawdown_state(self) -> None:
-        """Restore persisted portfolio drawdown throttle state across restarts."""
+    def _read_state_file(self) -> dict | None:
         st_path = self.state_dir / STATE_FILENAME
         if not st_path.is_file():
-            return
+            return None
         try:
             raw = json.loads(st_path.read_text(encoding="utf-8"))
-            ov = raw.get("overlay") if isinstance(raw, dict) else None
-            if not isinstance(ov, dict):
-                return
-            self.overlay.equity_peak_twd = float(ov.get("equity_peak_twd", 0.0) or 0.0)
-            self.overlay.cumulative_realized_pnl_twd = float(
-                ov.get("cumulative_realized_pnl_twd", 0.0) or 0.0
-            )
-            self.overlay.current_drawdown_twd = float(
-                ov.get("current_drawdown_twd", 0.0) or 0.0
-            )
-            self.overlay.dd_throttle_mult = float(ov.get("dd_throttle_mult", 1.0) or 1.0)
-            update_drawdown_throttle(self.overlay, self.risk_cfg)
+        except (OSError, json.JSONDecodeError, UnicodeError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    def _restore_drawdown_state(self) -> None:
+        """Restore drawdown, the loss figure, and guard.to_dict across restarts."""
+        raw = self._read_state_file()
+        if raw is None:
+            return
+        try:
+            ov = raw.get("overlay")
+            if isinstance(ov, dict):
+                self.overlay.equity_peak_twd = float(ov.get("equity_peak_twd", 0.0) or 0.0)
+                self.overlay.cumulative_realized_pnl_twd = float(
+                    ov.get("cumulative_realized_pnl_twd", 0.0) or 0.0
+                )
+                self.overlay.current_drawdown_twd = float(
+                    ov.get("current_drawdown_twd", 0.0) or 0.0
+                )
+                self.overlay.dd_throttle_mult = float(ov.get("dd_throttle_mult", 1.0) or 1.0)
+                self.overlay.risk_off_direction = str(ov.get("risk_off_direction") or "")
+                self.overlay.risk_off_reason = str(ov.get("risk_off_reason") or "")
+                self.overlay.risk_off_source = str(ov.get("risk_off_source") or "")
+                self.overlay.risk_off_issued_at = str(ov.get("risk_off_issued_at") or "")
+                update_drawdown_throttle(self.overlay, self.risk_cfg)
+            guard_raw = raw.get("trading_guard")
+            if isinstance(guard_raw, dict):
+                self.guard.restore_inflight(guard_raw)
+            loss = raw.get("broker_loss_today")
+            if isinstance(loss, int) and not isinstance(loss, bool):
+                self._broker_loss_today = int(loss)
+                self._broker_loss_day_key = str(raw.get("broker_loss_day_key") or "")
+                self.guard._last_net_pnl = self._broker_loss_today
+                if (
+                    self.guard.daily_loss_limit > 0
+                    and self._broker_loss_today < -self.guard.daily_loss_limit
+                ):
+                    self.guard.paused = True
+                    self.guard._pause_day_key = self._broker_loss_day_key
         except Exception:
-            logger.debug("Could not restore drawdown state from %s", st_path, exc_info=True)
+            logger.debug("Could not restore portfolio state", exc_info=True)
+
+    def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
+        """Feed AccountMonitor ``loss_today`` into the guard.
+
+        Simulated sleeve P&L is not the daily-loss basis. The figure is
+        persisted so a restart keeps the broker loss already observed.
+        """
+        self._broker_loss_today = int(loss_today)
+        self._broker_loss_day_key = str(day_key or "")
+        triggered = self.guard.update_pnl(
+            self._broker_loss_today, day_key=self._broker_loss_day_key,
+        )
+        self.persist_state()
+        return triggered
 
     def refresh_inv_vol_weights(self, *, now: datetime | None = None) -> dict[str, float]:
         """Recompute strictly causal inverse-volatility multipliers for real sleeves."""
@@ -265,14 +361,89 @@ class PortfolioCoordinator:
         self.overlay.inv_vol_multipliers = mults
         return mults
 
-    def start_all(self, *, now: datetime | None = None) -> None:
-        """Mark all sleeves RUNNING and initialize causal Risk Parity weights."""
+    def _sleeve_dirs(self) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        for spec in self.specs:
+            runner = self.sleeves.get(spec.sleeve_id)
+            candidates = [spec.bot_dir]
+            if runner is not None:
+                candidates.append(getattr(runner, "bot_dir", ""))
+            for raw in candidates:
+                text = str(raw or "").strip()
+                if text and text not in seen:
+                    seen.add(text)
+                    out.append(text)
+        return out
+
+    def _live_lock_conflict(self) -> str:
+        """A live lock in any sleeve dir blocks start. Checked before acquire."""
+        for directory in self._sleeve_dirs():
+            locked, pid = LiveRunner.check_lock(directory)
+            if locked and int(pid) != os.getpid():
+                return f"{directory} lock held by live pid {pid}"
+        return ""
+
+    def start_all(
+        self,
+        *,
+        now: datetime | None = None,
+        broker_net_qty: int | None = None,
+        oi_known: bool = False,
+    ) -> str:
+        """One process, every sleeve. Refuse a live foreign lock before acquiring."""
+        conflict = self._live_lock_conflict()
+        if conflict:
+            raise PortfolioStartRefused(conflict)
         for runner in self.sleeves.values():
             if runner.state != LiveState.RUNNING:
                 runner.state = LiveState.RUNNING
             # stop() releases this lock. Acquire here so the two match.
             runner.acquire_lock()
         self.refresh_inv_vol_weights(now=now)
+        if oi_known:
+            return self.resume_real_book(int(broker_net_qty or 0), now=now)
+        return "started"
+
+    def resume_real_book(self, broker_net_qty: int, *, now: datetime | None = None) -> str:
+        """Resume when broker OI matches the persisted net. Otherwise halt.
+
+        A mismatch sends no order and does not flatten. Sleeve sessions and
+        exit levels are restored only on a match.
+        """
+        from ..live.session_store import load_session
+
+        raw = self._read_state_file() or {}
+        try:
+            persisted = int(raw.get("current_real_net_qty", 0) or 0)
+        except (TypeError, ValueError):
+            persisted = 0
+        broker_net = int(broker_net_qty)
+        if broker_net != persisted:
+            msg = (
+                f"position_unknown: broker OI {broker_net:+d} != "
+                f"persisted net {persisted:+d}"
+            )
+            self.guard.on_position_unknown(msg)
+            self.alerts.append(msg)
+            self._emit("on_status", f"[PORTFOLIO HALT] {msg}")
+            self.persist_state(now=now)
+            return "halted"
+        self.current_real_net_qty = persisted
+        for runner in self.sleeves.values():
+            data = load_session(getattr(runner, "_session_path", ""))
+            if not data:
+                continue
+            try:
+                runner.restore_session(data)
+            except Exception as exc:
+                logger.warning(
+                    "[PORTFOLIO] Sleeve %s session restore failed: %s",
+                    getattr(runner, "bot_name", "?"), exc,
+                )
+        self._emit("on_status", f"[PORTFOLIO] resumed net {persisted:+d}")
+        self.persist_state(now=now)
+        return "resumed"
 
     def set_suppress_strategy(self, suppress: bool) -> None:
         """Suppress strategy entries/net orders during SKCOM history tick catchup."""
@@ -309,12 +480,8 @@ class PortfolioCoordinator:
             self.guard.roll_day(day_k)
             self._realized_net_pnl_twd = 0.0
             self.refresh_inv_vol_weights(now=bar_tpe)
-            # Auto-expire previous session's risk_off at session roll
-            if self.overlay.risk_off_direction:
-                self.overlay.risk_off_direction = ""
-                self.overlay.risk_off_reason = ""
-                self.overlay.risk_off_source = ""
         self._last_trading_day = day_k
+        self._expire_risk_off(bar_tpe)
 
         for sid, runner in self.sleeves.items():
             spec = self._spec_by_id.get(sid)
@@ -327,6 +494,8 @@ class PortfolioCoordinator:
 
         if self._suppress_orders:
             return None
+        if session_end_flatten_due(bar_tpe, self.risk_cfg.symbol) is not None:
+            return self.maybe_session_end_flatten(now=bar_tpe)
         return self.rebalance(price_hint=self._last_price, now=bar_tpe, trigger="bar")
 
     def on_tick(
@@ -366,20 +535,60 @@ class PortfolioCoordinator:
 
     # ── File risk gate & regime overlay polls ──
 
-    def _apply_risk_off_event(self, source: str, direction: str, severity: str, reason: str) -> None:
+    def _apply_risk_off_event(
+        self,
+        source: str,
+        direction: str,
+        severity: str,
+        reason: str,
+        *,
+        issued_at: str = "",
+    ) -> None:
         sev = (severity or "").strip().lower()
         d = (direction or "").strip().lower()
         # Critical or directionless risk_off clamps BOTH legs; directional clamps conflicting leg
         eff_dir = "both" if (sev == "critical" or d not in ("bearish", "bullish")) else d
         self.overlay.risk_off_direction = eff_dir
-        self.overlay.risk_off_source = source or "STREAM"
+        self.overlay.risk_off_source = source or "FILE"
         self.overlay.risk_off_reason = reason
+        if issued_at:
+            self.overlay.risk_off_issued_at = issued_at
         self._emit("on_status", f"[PORTFOLIO] risk_off ({eff_dir}) from {source}: {reason}")
+
+    def _clear_risk_off(self) -> None:
+        self.overlay.risk_off_direction = ""
+        self.overlay.risk_off_reason = ""
+        self.overlay.risk_off_source = ""
+        self.overlay.risk_off_issued_at = ""
+
+    def _expire_risk_off(self, now: datetime) -> bool:
+        """Drop risk_off only when it is older than its own max age.
+
+        A 15:00 trading-day roll does not clear it. A signal that arrived
+        in the 13:45-15:00 gap is still in force at the night open until
+        ``max_signal_age_sec`` has passed since ``issued_at``.
+        """
+        if not self.overlay.risk_off_direction or not self.overlay.risk_off_issued_at:
+            return False
+        try:
+            issued = datetime.fromisoformat(self.overlay.risk_off_issued_at)
+        except ValueError:
+            return False
+        if issued.tzinfo is None:
+            issued = issued.replace(tzinfo=_TZ_TPE)
+        age = (
+            now.astimezone(timezone.utc) - issued.astimezone(timezone.utc)
+        ).total_seconds()
+        if age < self._max_signal_age_sec:
+            return False
+        self._clear_risk_off()
+        self._emit("on_status", "[PORTFOLIO] risk_off expired by age")
+        return True
 
     def on_streaming_poll(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Poll signal.json and events.json. There is no push bus."""
         moment = _now_tpe(now)
-        changed = False
+        changed = self._expire_risk_off(moment)
 
         # signal.json + events.json calendar (master's file path)
         mono = time.monotonic()
@@ -397,12 +606,13 @@ class PortfolioCoordinator:
                         if self._signal_ledger is not None:
                             self._signal_ledger.mark_consumed(sig.signal_id)
                         if sig.action == "risk_off":
-                            self._apply_risk_off_event(sig.source, sig.direction, sig.severity, sig.reason)
+                            self._apply_risk_off_event(
+                                sig.source, sig.direction, sig.severity, sig.reason,
+                                issued_at=sig.issued_at.isoformat(),
+                            )
                             changed = True
                         elif sig.action == "clear":
-                            self.overlay.risk_off_direction = ""
-                            self.overlay.risk_off_reason = ""
-                            self.overlay.risk_off_source = ""
+                            self._clear_risk_off()
                             changed = True
 
             if self._events_path:
@@ -462,6 +672,11 @@ class PortfolioCoordinator:
                 except Exception as exc:
                     logger.warning("[PORTFOLIO] Regime sleeve %s poll error: %s", sid, exc)
 
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
+            flat = self.maybe_session_end_flatten(now=moment)
+            if flat is not None:
+                return flat
+            return None
         if changed:
             return self.rebalance(price_hint=self._last_price, now=moment, trigger="regime_poll")
         return None
@@ -484,7 +699,7 @@ class PortfolioCoordinator:
         return pos_map, strat_map
 
     def _update_simulated_net_pnl(self, delta_qty: int, fill_price: int, now: datetime) -> None:
-        """Track realized net P&L on the consolidated real book for daily_loss_limit."""
+        """Track simulated net P&L for the drawdown throttle. Not the loss limit."""
         if fill_price <= 0 or delta_qty == 0:
             return
         cur = self.current_real_net_qty
@@ -497,10 +712,6 @@ class PortfolioCoordinator:
             direction = 1 if cur > 0 else -1
             pnl = (fill_price - self._avg_real_entry_price) * direction * closed * pv - (cost_half * 2 * closed)
             self._realized_net_pnl_twd += pnl
-            self.guard.update_pnl(
-                int(round(self._realized_net_pnl_twd)),
-                day_key=trading_day_key(now),
-            )
             prev_thr = self.overlay.dd_throttle_mult
             self.overlay.cumulative_realized_pnl_twd += pnl
             new_thr = update_drawdown_throttle(self.overlay, self.risk_cfg)
@@ -561,20 +772,24 @@ class PortfolioCoordinator:
             return None
 
         reducing = _is_risk_reducing(self.current_real_net_qty, plan.target_net_qty)
+        partial = (
+            self._pending_order is not None
+            and int(self._pending_order.get("filled") or 0) > 0
+        )
 
-        # Unified TradingGuard checks:
-        # - Halted (unknown position / broker desync) blocks ALL automatic orders.
-        # - fill_pending blocks entries and exits, the same gate TradingGuard.decide
-        #   uses, until the accepted order is confirmed or rejected.
-        # - Paused (daily loss limit) / link_entries_blocked blocks risk-INCREASING
-        #   orders, while ALWAYS allowing risk-REDUCING orders & flattens!
-        if self.guard.halted:
+        # A halt blocks only risk-increasing orders. Exits and flattens
+        # toward 0 still go out. A fill that has booked nothing still
+        # blocks both sides. A partial fill keeps the remainder pending,
+        # and the booked lots may be reduced.
+        if self.guard.halted and not reducing:
             self._stats["blocked_orders"] += 1
             self._emit("on_status", f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}")
             self.persist_state(now=moment)
             return None
 
-        if self._pending_order is not None or self.guard.fill_pending:
+        if (self._pending_order is not None or self.guard.fill_pending) and not (
+            reducing and partial
+        ):
             self._stats["blocked_orders"] += 1
             kind = "risk-increasing" if not reducing else "risk-reducing"
             self._emit(
@@ -607,9 +822,10 @@ class PortfolioCoordinator:
             plan_summary=plan.to_dict(),
         )
 
-        # Dispatch to the single net broker executor when in auto mode.
-        # An accepted seq is not a fill: the net moves in ``_commit_book``
-        # only (paper, a simulated fill, a seq-matched deal, or a fresh OI read).
+        return self._dispatch_intent(intent, moment)
+
+    def _dispatch_intent(self, intent: NetOrderIntent, moment: datetime) -> NetOrderIntent | None:
+        """Send one net order. An accept is not a fill unless the executor says so."""
         seq_no = ""
         if self.execution_mode == "auto" and self._executor is not None:
             self._accept_as_fill = False
@@ -618,16 +834,49 @@ class PortfolioCoordinator:
             self._accept_as_fill = False
             if not res_seq:
                 self._stats["blocked_orders"] += 1
-                self._emit("on_status", f"[PORTFOLIO] Executor declined net order: {intent.buy_sell} {intent.qty}")
+                self._emit(
+                    "on_status",
+                    f"[PORTFOLIO] Executor declined net order: {intent.buy_sell} {intent.qty}",
+                )
                 self.persist_state(now=moment)
                 return None
             seq_no = str(res_seq)
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 return intent
-
         self._commit_book(intent, seq_no, moment)
         return intent
+
+    def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
+        """Flatten the net book on master's session-end clock. One shot per day."""
+        moment = _now_tpe(now)
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
+            return None
+        marker = f"{trading_day_key(moment)}|flatten"
+        if self._session_end_flattened_key == marker:
+            return None
+        if self._pending_order is not None and int(self._pending_order.get("filled") or 0) == 0:
+            return None
+        if self.current_real_net_qty == 0:
+            self._session_end_flattened_key = marker
+            return None
+        delta = -int(self.current_real_net_qty)
+        intent = NetOrderIntent(
+            symbol=self.risk_cfg.symbol,
+            current_net_qty=self.current_real_net_qty,
+            target_net_qty=0,
+            delta_qty=delta,
+            buy_sell="BUY" if delta > 0 else "SELL",
+            qty=abs(delta),
+            is_risk_reducing=True,
+            price_hint=self._last_price,
+            reason="session_end",
+            ts=moment.isoformat(timespec="seconds"),
+        )
+        sent = self._dispatch_intent(intent, moment)
+        if sent is not None:
+            self._session_end_flattened_key = marker
+        return sent
 
     def acknowledge_simulated_fill(self) -> None:
         """The executor represents an order that already filled.
@@ -637,36 +886,72 @@ class PortfolioCoordinator:
         """
         self._accept_as_fill = True
 
-    def note_oi_floor(self, reply_gen: int) -> None:
-        """Ignore OpenInterest replies at or before ``reply_gen``.
+    def note_book_change(self, generation: int) -> None:
+        """Raise ``last_book_change_gen``.
 
-        Called when we send, and again when our own fill lands, so a snapshot
-        that was already in flight cannot halt the book.
+        Only an OpenInterest reply with a generation strictly newer than
+        this floor confirms a book change. Send, an own fill, and a
+        reconcile that consumed a reply all come through here.
         """
-        gen = int(reply_gen)
-        if gen > self._oi_trusted_gen:
-            self._oi_trusted_gen = gen
+        gen = int(generation)
+        if gen > self._last_book_change_gen:
+            self._last_book_change_gen = gen
+
+    def note_oi_floor(self, reply_gen: int) -> None:
+        """Same floor as :meth:`note_book_change`."""
+        self.note_book_change(reply_gen)
+
+    def oi_reply_confirms(self, reply_gen: int | None) -> bool:
+        """True when this OpenInterest reply may confirm the book.
+
+        Only a generation strictly newer than ``last_book_change_gen``
+        confirms. A missing generation is not a stale reply.
+        """
+        if reply_gen is None:
+            return True
+        return int(reply_gen) > self._last_book_change_gen
 
     def note_seq_fill(
         self,
         seq_no: str,
         fill_price: int,
         *,
+        qty: int | None = None,
         oi_gen: int | None = None,
         now: datetime | None = None,
     ) -> bool:
-        """Move the net by the pending order when ``seq_no`` matches it."""
+        """Book ``qty`` of the pending order. The unfilled remainder stays pending."""
         pending = self._pending_order
         seq = str(seq_no or "").strip()
         if pending is None or seq != pending["seq"]:
             return False
+        intent = pending["intent"]
+        original = abs(int(intent.delta_qty))
+        filled = int(pending.get("filled") or 0)
+        remaining = original - filled
+        if remaining <= 0:
+            return False
+        take = remaining if qty is None else min(remaining, max(0, int(qty)))
+        if take <= 0:
+            return False
+        sign = 1 if int(intent.delta_qty) > 0 else -1
         price = int(fill_price or 0)
         if price <= 0:
             price = int(pending["price"] or 0)
-        self._commit_book(pending["intent"], seq, _now_tpe(now), fill_price=price)
-        self._finish_fill_guard(pending["action"])
+        moment = _now_tpe(now)
+        done = filled + take >= original
+        self._commit_book(
+            intent, seq, moment, fill_price=price,
+            book_delta=sign * take, clear_pending=done,
+        )
+        if not done:
+            pending["filled"] = filled + take
+            self._pending_order = pending
+            self.persist_state(now=moment)
+        else:
+            self._finish_fill_guard(pending["action"])
         if oi_gen is not None:
-            self.note_oi_floor(oi_gen)
+            self.note_book_change(oi_gen)
         return True
 
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
@@ -691,6 +976,7 @@ class PortfolioCoordinator:
             "price": int(intent.price_hint or 0),
             "action": action,
             "intent": intent,
+            "filled": 0,
         }
         self.guard.on_fill_pending(action)
         self._emit(
@@ -706,9 +992,7 @@ class PortfolioCoordinator:
             self.guard.on_entry_sent()
         else:
             self.guard.on_exit_sent()
-        # A timeout halt means the fill was unknown. This confirm is the proof.
-        if self.guard.halted:
-            self.guard.clear_halt()
+        # A halt stays until a person calls clear_halt. A late fill is not that.
 
     def _commit_book(
         self,
@@ -717,13 +1001,20 @@ class PortfolioCoordinator:
         moment: datetime,
         *,
         fill_price: int | None = None,
+        book_delta: int | None = None,
+        clear_pending: bool = True,
     ) -> None:
         price = intent.price_hint if fill_price is None else int(fill_price)
-        self._update_simulated_net_pnl(int(intent.delta_qty), int(price or 0), moment)
-        self.current_real_net_qty = int(intent.target_net_qty)
-        self._pending_order = None
+        delta = int(intent.delta_qty if book_delta is None else book_delta)
+        self._update_simulated_net_pnl(delta, int(price or 0), moment)
+        if book_delta is None:
+            self.current_real_net_qty = int(intent.target_net_qty)
+        else:
+            self.current_real_net_qty = int(self.current_real_net_qty) + delta
+        if clear_pending:
+            self._pending_order = None
         self._stats["net_orders_emitted"] += 1
-        self._stats["net_lots_traded"] += int(intent.qty)
+        self._stats["net_lots_traded"] += abs(delta)
         saved_legs = max(0, self._stats["gross_sleeve_transitions"] - self._stats["net_lots_traded"])
         self._stats["estimated_cost_saved_twd"] = round(
             (saved_legs / 2.0) * float(self.risk_cfg.cost_per_rt_twd), 2
@@ -752,23 +1043,25 @@ class PortfolioCoordinator:
         moment = _now_tpe(now)
         pending = self._pending_order
         if pending is not None and broker_net == int(pending["target"]):
-            if reply_gen is not None and int(reply_gen) <= self._oi_trusted_gen:
+            if not self.oi_reply_confirms(reply_gen):
                 return None
+            remainder = int(pending["target"]) - int(self.current_real_net_qty)
             self._commit_book(
                 pending["intent"], pending["seq"], moment,
                 fill_price=int(pending["price"] or 0),
+                book_delta=remainder,
             )
             self._finish_fill_guard(pending["action"])
             if reply_gen is not None:
-                self.note_oi_floor(reply_gen)
+                self.note_book_change(reply_gen)
             return True
-        if reply_gen is not None and int(reply_gen) <= self._oi_trusted_gen:
+        if not self.oi_reply_confirms(reply_gen):
             return None
         if pending is not None and broker_net == self.current_real_net_qty:
             return None
         if broker_net == self.current_real_net_qty:
             if reply_gen is not None:
-                self.note_oi_floor(reply_gen)
+                self.note_book_change(reply_gen)
             return True
         msg = (
             f"Account net OI mismatch: broker={broker_net} vs "
@@ -777,7 +1070,7 @@ class PortfolioCoordinator:
         self.guard.on_position_unknown(msg)
         self._emit("on_status", f"[PORTFOLIO HALT] {msg}")
         if reply_gen is not None:
-            self.note_oi_floor(reply_gen)
+            self.note_book_change(reply_gen)
         self.persist_state(now=moment)
         return False
 
@@ -890,8 +1183,12 @@ class PortfolioCoordinator:
 
     def persist_state(self, *, now: datetime | None = None) -> PortfolioSnapshot:
         snap = self.snapshot(now=now)
+        payload = snap.to_dict()
+        payload["trading_guard"] = self.guard.to_dict()
+        payload["broker_loss_today"] = int(self._broker_loss_today)
+        payload["broker_loss_day_key"] = self._broker_loss_day_key
         try:
-            _atomic_write_json(self.state_dir / STATE_FILENAME, snap.to_dict())
+            _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
         except OSError:
             pass
         return snap
