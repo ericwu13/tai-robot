@@ -45,6 +45,7 @@ from src.evolution.fitness import (
     compute_fitness_from_trades,
     sortino_ratio,
 )
+from src.evolution.forward_ledger import backtest_trades
 from src.evolution.pipeline import (
     run_ab_backtest,
     run_deep_validation,
@@ -276,27 +277,31 @@ class TestAmbiguousBarPolicy:
         with pytest.raises(ValueError, match="ambiguous_bar_policy"):
             SimulatedBroker(ambiguous_bar_policy="coin_flip")
 
-    def test_engine_defaults_to_stop_first_and_evolution_uses_stop_first(self):
+    def test_engine_default_stays_limit_first_callers_pass_stop_first(self):
         bars = [
             _bar(datetime(2026, 6, 1, 9, 0), 20000, 20010, 19990, 20000),
             # Ambiguous bar: open=20000, hits BOTH TP=20100 and SL=19950
             _bar(datetime(2026, 6, 1, 9, 15), 20000, 20150, 19900, 20050),
         ]
-        res_stop = BacktestEngine(
+        # Master's engine default: limit fills when the open is between the levels.
+        res_default = BacktestEngine(
             _EnterWithBracketStrategy(tp=100, sl=50),
             point_value=10, fill_mode="next_open",
         ).run(bars)
-        assert res_stop.trades[0].exit_price == 19950  # SL filled conservatively
+        assert res_default.trades[0].exit_price == 20100
 
-        res_lim = BacktestEngine(
+        res_stop = BacktestEngine(
             _EnterWithBracketStrategy(tp=100, sl=50),
-            point_value=10, fill_mode="next_open", ambiguous_bar_policy="limit_first",
+            point_value=10, fill_mode="next_open", ambiguous_bar_policy="stop_first",
         ).run(bars)
-        assert res_lim.trades[0].exit_price == 20100
+        assert res_stop.trades[0].exit_price == 19950
 
         ab = run_ab_backtest(_EnterWithBracketStrategy, bars, point_value=10, name="t")
         assert ab.error == ""
-        assert ab.result.trades[0].exit_price == 19950  # conservative stop_first
+        assert ab.result.trades[0].exit_price == 19950
+
+        ledger = backtest_trades(_EnterWithBracketStrategy, bars, 10)
+        assert ledger[0].exit_price == 19950
 
     def test_policy_roundtrips_through_to_dict_from_dict(self):
         b = SimulatedBroker(point_value=10, ambiguous_bar_policy="stop_first")

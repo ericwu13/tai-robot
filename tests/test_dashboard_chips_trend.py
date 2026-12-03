@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -125,8 +126,26 @@ def test_page_has_words_for_every_verdict():
                 encoding="utf-8").read()
     table = html[html.index("const CHIPS_VERDICT = {"):]
     table = table[:table.index("};")]
-    for key in ("agree_in", "agree_out", "diverge", "fut_in", "fut_out", "eq_in", "eq_out", "quiet"):
-        assert f"{key}: [" in table, key
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, _en = i18n_tables(html)
+    words = {
+        "agree_in": ("期現同向流入", "偏多"),
+        "agree_out": ("期現同向流出", "偏空"),
+        "diverge": ("期現背離", "多半是避險"),
+        "fut_in": ("只有期貨流入", "現貨沒跟"),
+        "fut_out": ("只有期貨流出", "現貨沒跟"),
+        "eq_in": ("只有現貨買超", "期貨沒跟"),
+        "eq_out": ("只有現貨賣超", "期貨沒跟"),
+        "quiet": ("沒有明顯進出", ""),
+    }
+    for key, (label, tail) in words.items():
+        m = re.search(rf'{key}: \["([^"]*)", "([^"]*)"', table)
+        assert m, key
+        assert zh[m.group(1)] == label
+        if tail:
+            assert zh[m.group(2)] == tail
+        else:
+            assert m.group(2) == ""
 
 
 def test_price_is_one_day_session_candle_per_date(tmp_path):

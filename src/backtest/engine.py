@@ -106,7 +106,7 @@ class BacktestEngine:
         fill_mode: str = "on_close",
         initial_balance: int = 0,
         cost_per_rt_twd: float = 0.0,
-        ambiguous_bar_policy: str = "stop_first",
+        ambiguous_bar_policy: str = "limit_first",
         session_force_close: bool = False,
     ):
         # Starting equity the drawdown PERCENTAGE is measured against.
