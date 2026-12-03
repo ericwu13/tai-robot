@@ -186,6 +186,19 @@ def _stream_session_key(now: datetime) -> str:
     return session_for(nxt) if nxt is not None else ""
 
 
+def _calendar_event_ts(ev, now: datetime) -> datetime:
+    """Session-open timestamp of a calendar event, for the suppression key."""
+    from ..regime.switch_logic import current_session
+    sessions = list(getattr(ev, "sessions", []) or [])
+    live = current_session(now)
+    slot = live.slot if live is not None and live.slot in sessions else (
+        "NIGHT" if "NIGHT" in sessions else "DAY"
+    )
+    year, month, day = (int(part) for part in str(ev.date).split("-"))
+    hour, minute = (15, 0) if slot == "NIGHT" else (8, 45)
+    return datetime(year, month, day, hour, minute, tzinfo=_TZ_TAIPEI)
+
+
 def _push_event_fresh(ts: object, now: datetime, max_age_sec: int) -> bool:
     """True when *ts* is the event's own stamp and still actionable.
 
@@ -707,10 +720,12 @@ class LiveRunner:
         self._stream_last_file_poll_mono: float = 0.0
         self._stream_manual_suppressed: bool = False
         self._stream_manual_reason: str = ""
-        # Session key the stream suppression was stamped for. Blank once
-        # it expires. The regime breaker's file-based news_idle does not
-        # use this.
+        # One plain-runner suppression (stream risk_off or calendar):
+        # reason + session key from the event's own time. Blank once it
+        # expires. The regime breaker's file-based news_idle does not
+        # use these. Empty direction flattens any open position.
         self._stream_news_idle_session: str = ""
+        self._plain_suppress_direction: str = ""
         self.latest_microstructure_event = None
 
         # Daily-report dedupe key: "{date}_{session}" (e.g.
@@ -1600,10 +1615,9 @@ class LiveRunner:
         self._bar_index += 1
 
         # History replay and regime sit-out build bars only. File-based
-        # news_idle (the regime breaker) still returns here — that path
-        # defers the gate while a position is open. Stream risk_off sets
-        # _stream_manual_suppressed so exits keep running; only new
-        # entries are blocked below.
+        # news_idle (the regime breaker) still returns here. A plain-runner
+        # stream or calendar suppression sets _stream_manual_suppressed:
+        # exits keep running and only new entries are blocked below.
         stream_blocks_entries = self._stream_manual_suppressed
         if self.suppress_strategy or self.regime_idle or (
                 self.news_idle and not stream_blocks_entries):
@@ -2173,23 +2187,51 @@ class LiveRunner:
             return True
         return False
 
-    def _apply_stream_risk_off(
-        self, source: str, direction: str, reason: str, now: datetime,
-    ) -> str:
-        """Flatten a conflicting position and block new entries.
+    def _stamp_plain_suppression(
+        self, reason: str, event_ts: datetime, direction: str = "",
+    ) -> None:
+        """One entry block for a stream risk_off or a calendar sit-out.
 
-        ``news_idle`` is stamped with the current session key and expires
-        when that key moves. Exits and stops keep running while it is set.
+        The session key comes from the event's own timestamp, not from
+        when this process received it. Exits keep running; a conflicting
+        open position is flattened again on later polls.
         """
         self._stream_manual_suppressed = True
-        self._stream_manual_reason = f"[{source} risk_off] {reason}"
-        self._stream_news_idle_session = _stream_session_key(now)
+        self._stream_manual_reason = reason
+        self._stream_news_idle_session = _stream_session_key(event_ts)
+        self._plain_suppress_direction = direction or ""
         self.news_idle = True
-        self.news_idle_reason = self._stream_manual_reason
-        flattened = False
-        if self._direction_conflicts_with_open_position(direction):
-            self.force_close_position("news_risk_off", self._stream_manual_reason)
-            flattened = True
+        self.news_idle_reason = reason
+        self._auto_save_session()
+
+    def _retry_plain_flatten(self) -> bool:
+        """Flatten again while the suppression still covers an open position.
+
+        ``force_close_position`` no-ops until an aggregated bar exists, so
+        a resume that stamps the sit-out first must try again later.
+        """
+        if not self._stream_manual_suppressed or self.broker.position_size <= 0:
+            return False
+        if not self._direction_conflicts_with_open_position(
+                self._plain_suppress_direction):
+            return False
+        before = self.broker.position_size
+        tag = ("news_calendar"
+               if self._stream_manual_reason.startswith("[CALENDAR]")
+               else "news_risk_off")
+        self.force_close_position(tag, self._stream_manual_reason)
+        return before > 0 and self.broker.position_size <= 0
+
+    def _apply_stream_risk_off(
+        self, source: str, direction: str, reason: str, event_ts: datetime,
+    ) -> str:
+        """Flatten a conflicting position and block new entries."""
+        self._stamp_plain_suppression(
+            f"[{source} risk_off] {reason}", event_ts, direction=direction or "",
+        )
+        flattened = self._retry_plain_flatten()
+        if flattened:
+            self._auto_save_session()
         note = (
             f"[STREAM] risk_off ({source}): {reason}"
             + (" [FLATTENED]" if flattened else " [SUPPRESSED]")
@@ -2201,34 +2243,32 @@ class LiveRunner:
         self._stream_manual_suppressed = False
         self._stream_manual_reason = ""
         self._stream_news_idle_session = ""
+        self._plain_suppress_direction = ""
         self.news_idle = False
         self.news_idle_reason = ""
+        self._auto_save_session()
 
-    def _expire_stream_news_idle(self, now: datetime) -> bool:
-        """Release a stream suppression whose session key has moved.
+    def _expire_stream_news_idle(self, now: datetime) -> str:
+        """Release a suppression whose session key has moved. '' if kept.
 
         A blank stamp is stale. File-based ``news_idle`` does not set
-        ``_stream_manual_suppressed`` and is left alone. Only clears
-        ``news_idle`` when its reason is still the stream one.
+        ``_stream_manual_suppressed`` and is left alone.
         """
         if not self._stream_manual_suppressed:
-            return False
+            return ""
         key = _stream_session_key(now)
         stamped = self._stream_news_idle_session
         if stamped and key == stamped:
-            return False
+            return ""
         logger.info(
-            "[STREAM] risk_off suppression expired (session %s → %s)",
+            "[STREAM] suppression expired (session %s → %s)",
             stamped or "(none)", key or "(none)",
         )
-        reason = self._stream_manual_reason
-        self._stream_manual_suppressed = False
-        self._stream_manual_reason = ""
-        self._stream_news_idle_session = ""
-        if reason and self.news_idle_reason == reason:
-            self.news_idle = False
-            self.news_idle_reason = ""
-        return True
+        calendar = self._stream_manual_reason.startswith("[CALENDAR]")
+        self._clear_stream_suppression()
+        if calendar:
+            return "[NEWS] Calendar window ended; entries resumed"
+        return "[STREAM] risk_off expired; entries resumed"
 
     def on_streaming_poll(self, now: datetime | None = None) -> list[str]:
         """Non-blocking sub-second drain of push bus + optional file fallback.
@@ -2239,10 +2279,10 @@ class LiveRunner:
         """
         lines: list[str] = []
         moment = now or _taipei_now()
-        if self._expire_stream_news_idle(moment):
-            msg = "[STREAM] risk_off expired; entries resumed"
-            self._emit("on_status", msg)
-            lines.append(msg)
+        expired = self._expire_stream_news_idle(moment)
+        if expired:
+            self._emit("on_status", expired)
+            lines.append(expired)
 
         # 1. Drain sub-second LocalPushClient events (O(1), non-blocking).
         # Age is checked once here, for every event the client delivers
@@ -2270,7 +2310,8 @@ class LiveRunner:
                 elif etype == "risk_off" and self._stream_breaker_enabled:
                     lines.append(
                         self._apply_stream_risk_off(
-                            ev.source or "STREAM", ev.direction, ev.reason, moment,
+                            ev.source or "STREAM", ev.direction, ev.reason,
+                            _as_taipei(datetime.fromisoformat(ev.ts.strip())),
                         )
                     )
                 elif etype == "clear" and self._stream_breaker_enabled:
@@ -2309,31 +2350,33 @@ class LiveRunner:
                                 lines.append(
                                     self._apply_stream_risk_off(
                                         sig.source or "signal_file", sig.direction,
-                                        sig.reason, moment,
+                                        sig.reason, sig.issued_at,
                                     )
                                 )
                             elif sig.action == "clear":
                                 self._clear_stream_suppression()
                                 lines.append(f"[NEWS] clear: {sig.reason}")
 
-                if self._stream_events_path and not self._stream_manual_suppressed:
+                calendar_held = self._stream_manual_reason.startswith("[CALENDAR]")
+                if self._stream_events_path and (
+                        not self._stream_manual_suppressed or calendar_held):
                     from ..news.event_calendar import active_event, load_events
                     ev_list, _err = load_events(self._stream_events_path)
                     active_ev = active_event(
                         ev_list, now=moment, min_severity=self._stream_calendar_min_severity
                     )
-                    if active_ev is not None:
-                        if not self.news_idle:
-                            self.news_idle = True
-                            self.news_idle_reason = f"[CALENDAR] {active_ev.name}"
-                            if self.broker.position_size > 0:
-                                self.force_close_position("news_calendar", self.news_idle_reason)
-                            lines.append(f"[NEWS] Calendar sit-out: {active_ev.name}")
-                    elif self.news_idle and self.news_idle_reason.startswith("[CALENDAR]"):
-                        self.news_idle = False
-                        self.news_idle_reason = ""
+                    if active_ev is not None and not self._stream_manual_suppressed:
+                        self._stamp_plain_suppression(
+                            f"[CALENDAR] {active_ev.name}",
+                            _calendar_event_ts(active_ev, moment),
+                        )
+                        lines.append(f"[NEWS] Calendar sit-out: {active_ev.name}")
+                    elif active_ev is None and calendar_held:
+                        self._clear_stream_suppression()
                         lines.append("[NEWS] Calendar window ended; entries resumed")
 
+        if self._retry_plain_flatten():
+            self._auto_save_session()
         return lines
 
     # ── Session persistence ──
@@ -2722,6 +2765,12 @@ class LiveRunner:
                 snap = None
             if isinstance(snap, dict):
                 fields["trading_guard"] = snap
+        if self._stream_manual_suppressed and self._stream_news_idle_session:
+            fields["plain_suppression"] = {
+                "reason": self._stream_manual_reason,
+                "session_key": self._stream_news_idle_session,
+                "direction": self._plain_suppress_direction,
+            }
         return fields
 
     def _auto_save_session(self) -> None:
@@ -2856,7 +2905,23 @@ class LiveRunner:
         self._awaiting_restore_tick = self._restored_open_position
         if self._restored_open_position:
             self._reconcile_restored_exits(alert=False)
+        self._restore_plain_suppression(session_data.get("plain_suppression"))
         return len(self.broker.trades)
+
+    def _restore_plain_suppression(self, raw) -> None:
+        """Put back a plain-runner sit-out only while its session key matches."""
+        if not isinstance(raw, dict):
+            return
+        reason = str(raw.get("reason") or "")
+        key = str(raw.get("session_key") or "")
+        if not reason or not key or key != _stream_session_key(_taipei_now()):
+            return
+        self._stream_manual_suppressed = True
+        self._stream_manual_reason = reason
+        self._stream_news_idle_session = key
+        self._plain_suppress_direction = str(raw.get("direction") or "")
+        self.news_idle = True
+        self.news_idle_reason = reason
 
     # Emit a progress tick every N bars during reload so the GUI can keep
     # the Tkinter event loop pumping (issue #79 — long-lookback strategies
