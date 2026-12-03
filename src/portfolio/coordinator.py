@@ -506,8 +506,9 @@ class PortfolioCoordinator:
         # 1. Top-level Mode B portfolio regime classifier (04:58 NIGHT + optional 13:45 DAY)
         if self.regime_manager is not None:
             last_key = self.regime_manager._state.last_assessed
-            include_day = bool(getattr(self.regime_manager.cfg, "classify_day_session", False))
-            sess = classification_due(moment, last_key, include_day_session=include_day)
+            # DAY catch-up in the 13:45-15:00 gap hides an unassessed NIGHT
+            # (the same bug #412 fixed). NIGHT only.
+            sess = classification_due(moment, last_key, include_day_session=False)
             if sess is not None:
                 votes = []
                 if self._regime_vote_path:
@@ -607,6 +608,9 @@ class PortfolioCoordinator:
     ) -> NetOrderIntent | None:
         """Recompute net target across all sleeves and emit 1 net order if needed."""
         moment = _now_tpe(now)
+        if session_from_dt(moment) == "":
+            self.persist_state(now=moment)
+            return None
         pos_map, strat_map = self._collect_sleeve_positions()
         plan = compute_net_target(
             pos_map,
@@ -816,14 +820,15 @@ class PortfolioCoordinator:
         Returns True when it matches, False when the guard halts, or None
         when the reply is not newer than our last own fill (or the order is
         still pending and this read is still the pre-fill book). A pending
-        order whose target qty is on this read is confirmed, including on the
-        generation that was in flight when we sent.
+        order whose target qty is on this read is confirmed only when the
+        reply generation is strictly newer than the floor. The generation
+        in flight when we sent (gen == floor) stays unconfirmed.
         """
         broker_net = int(broker_net_qty)
         moment = _now_tpe(now)
         pending = self._pending_order
         if pending is not None and broker_net == int(pending["target"]):
-            if reply_gen is not None and int(reply_gen) < self._oi_trusted_gen:
+            if reply_gen is not None and int(reply_gen) <= self._oi_trusted_gen:
                 return None
             self._commit_book(
                 pending["intent"], pending["seq"], moment,

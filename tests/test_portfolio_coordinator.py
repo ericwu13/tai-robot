@@ -34,6 +34,7 @@ from src.live.live_runner import LiveRunner
 from src.market_data.models import Bar
 from src.news.streaming.bus import LocalPushServer, SignalEvent
 from src.portfolio.config_loader import load_portfolio_config
+from src.regime.state_machine import RegimeConfig
 from src.portfolio.coordinator import (
     NET_ORDERS_FILENAME,
     STATE_FILENAME,
@@ -293,6 +294,34 @@ class TestPureOverlayAndNettingMath:
             assert p_dual.target_net_qty == open_dual.target_net_qty == 1
             assert p_dual.contributions[0].session_gated is False
 
+    def test_wednesday_afternoon_catchup_is_tuesday_night(self, tmp_path):
+        spec = SleeveSpec("s", "AlwaysLong1m", family="pullback_long", execution_mode="real")
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="s",
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, max_net_lots=2,
+                enable_regime_overlay=False,
+            ),
+            specs=[spec],
+            sleeves={"s": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="paper",
+            regime_config=RegimeConfig(enabled=True, classify_day_session=True),
+        )
+        coord.start_all()
+        seen: dict[str, tuple[str, str]] = {}
+
+        def _capture(open_date, slot, vote_directions=None, vote_sources=None):
+            seen["session"] = (open_date, slot)
+            return None
+
+        coord.regime_manager.classify_session = _capture
+        coord.on_regime_poll(now=datetime(2026, 12, 2, 14, 30))
+        assert seen["session"] == ("2026-12-01", "NIGHT")
+
     def test_causal_inverse_vol_risk_parity(self):
         # Strictly causal: low-vol sleeve gets higher weight, high-vol gets lower weight; future date ignored!
         daily = {
@@ -433,6 +462,34 @@ class TestCoordinatorEndToEndLiveSimulation:
         holder["coord"] = coord
         coord.start_all()
         return coord
+
+    def test_closed_gap_rebalance_sends_no_order(self, tmp_path):
+        cases = (
+            ("night_0500", ("NIGHT",), datetime(2026, 12, 2, 21, 0), datetime(2026, 12, 3, 5, 0, 30)),
+            ("night_sat", ("NIGHT",), datetime(2026, 12, 2, 21, 0), datetime(2026, 12, 5, 10, 0)),
+            ("day_1350", ("DAY",), datetime(2026, 12, 3, 9, 0), datetime(2026, 12, 3, 13, 50)),
+        )
+        for name, allowed, opened, closed in cases:
+            sent: list[NetOrderIntent] = []
+
+            def _exec(intent: NetOrderIntent, sent=sent) -> str:
+                sent.append(intent)
+                return f"SEQ-{len(sent)}"
+
+            spec = SleeveSpec(
+                "s", "AlwaysLong1m", family="pullback_long",
+                execution_mode="real", allowed_sessions=allowed,
+            )
+            coord = self._make_coord(
+                tmp_path / name, [spec], {"s": _AlwaysLong1m()}, executor=_exec,
+            )
+            coord.on_1m_bar(Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60))
+            assert coord.current_real_net_qty == 1, name
+            assert len(sent) == 1, name
+            assert sent[0].buy_sell == "BUY"
+            assert coord.rebalance(now=closed, price_hint=41000) is None
+            assert len(sent) == 1, name
+            assert coord.current_real_net_qty == 1, name
 
     def test_single_feed_nets_opposing_sleeves_and_isolates_paper_sleeves(self, tmp_path):
         sent_orders: list[NetOrderIntent] = []

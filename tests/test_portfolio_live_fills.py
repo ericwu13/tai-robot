@@ -17,6 +17,7 @@ from scripts.run_portfolio import (
     bind_portfolio_rejection,
     handle_portfolio_new_data,
     place_portfolio_net_order,
+    feed_strategy_on_tick,
     portfolio_live_tick,
     portfolio_order_prefix,
     reconcile_fresh_open_interest,
@@ -238,6 +239,30 @@ def test_oi_confirm_stops_fill_poll_before_timeout(tmp_path):
     assert coord.current_real_net_qty == 1
     assert coord.guard.halted is False
     assert coord.guard.fill_pending is False
+
+
+def test_same_generation_as_floor_does_not_confirm_pending(tmp_path):
+    def _exec(intent: NetOrderIntent) -> str:
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    assert coord.on_1m_bar(_bar()) is not None
+    assert coord.current_real_net_qty == 0
+    book = AccountMonitor()
+    book.begin_oi_query()
+    book.add_position({
+        "market": "TF", "product": "TM0000", "side": "B", "qty": 1,
+    })
+    coord.note_oi_floor(book.oi_query_generation)
+    assert reconcile_fresh_open_interest(coord, book, "TMF00") is None
+    assert coord.current_real_net_qty == 0
+    assert coord._pending_order is not None
+
+
+def test_history_flag_still_feeds_strategy_after_live_transition():
+    assert feed_strategy_on_tick(True, True) is True
+    assert feed_strategy_on_tick(True, False) is True
+    assert feed_strategy_on_tick(False, True) is False
 
 
 def test_tm0000_open_interest_reconciles_as_plus_one(tmp_path):
