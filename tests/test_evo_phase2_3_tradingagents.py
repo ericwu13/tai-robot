@@ -270,6 +270,32 @@ class TestPhase2ForwardMemoryAndCumulativeTrials:
         total = cumulative_trial_count(tmp_path, design_window_days=180, now=now, current_batch_trials=10)
         assert total == 10 + 24 + 16
 
+    def test_research_team_rows_count_toward_n7_not_the_ledger(self, tmp_path):
+        """N7 counts a research_team pass. The forward-ledger lift does not."""
+        from scripts.replay_evo_scoring import counts_toward_n7, _load_records
+        from src.evolution.forward_ledger import entries_from_history
+        from src.evolution.history import build_evolution_record
+
+        rows = [
+            build_evolution_record(
+                ts="2026-11-01T05:05:00+08:00", bot="B", final_status="pass",
+                reason_kind="research_team"),
+            build_evolution_record(
+                ts="2026-11-08T05:05:00+08:00", bot="B", final_status="fail",
+                reason_kind="validation"),
+        ]
+        rows[0]["n_trials"] = 3
+        hist = tmp_path / "evolution_history.jsonl"
+        hist.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        now = datetime(2026, 11, 29, 5, 5, tzinfo=TZ_TPE)
+        assert cumulative_trial_count(
+            tmp_path, design_window_days=180, now=now, current_batch_trials=1,
+        ) == 1 + 3 + 1
+        assert [counts_toward_n7(r) for r in rows] == [True, True]
+        loaded = _load_records([str(tmp_path)])
+        assert [r["reason_kind"] for r in loaded] == ["research_team", "validation"]
+        assert [e.reason_kind for e in entries_from_history(rows)] == ["validation"]
+
 
 class TestPhase3FamilyRosterAndN4Allocator:
     def test_family_classification_attribution_correlation_and_n4_weights(self):
