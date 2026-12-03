@@ -505,3 +505,103 @@ def test_forward_ledger_skips_research_team_rows():
     ]
     entries = entries_from_history(rows)
     assert [e.reason_kind for e in entries] == ["validation"]
+
+
+_NO_CHANGE = "```json\n{\"action\": \"no_change\"}\n```\n"
+
+
+def _book(design: int):
+    return (
+        [_trade(_DESIGN_EXIT) for _ in range(design)]
+        + [_trade(_HOLDOUT_EXIT)]
+    )
+
+
+def _watch_d12(monkeypatch):
+    calls = []
+
+    def _fallback(*_args, **_kwargs):
+        calls.append(1)
+        return [_trade(_DESIGN_EXIT) for _ in range(30)], "backtest_fallback"
+
+    monkeypatch.setattr(
+        "src.evolution.paper_gate.design_trades_with_backtest_fallback",
+        _fallback)
+    return calls
+
+
+def _lane_app(tmp_path, monkeypatch, trades):
+    """Lane enabled (the code default) and an empty ledger on the real path."""
+    from src.evolution.structural_lane import load_ledger
+
+    calls = _watch_d12(monkeypatch)
+    _install_discord(monkeypatch)
+    ledger = tmp_path / "lane.json"
+    app = _app(
+        tmp_path / "bot", trades, _chat(_NO_CHANGE),
+        settings_extra={
+            "evolution_structural_lane": {
+                "enabled": True,
+                "ledger_path": str(ledger),
+            },
+            "evolution_forward_memory_enabled": False,
+        },
+        bars=_memory_bars(),
+    )
+    return app, calls, ledger, load_ledger
+
+
+def _run_saturday(app):
+    try:
+        rb.BacktestApp._bot_evolution(app, auto_run=True)
+    finally:
+        rb._evolution_guard_clear()
+
+
+def test_thin_sample_runs_d12_two_saturdays_with_an_empty_ledger(
+        tmp_path, monkeypatch):
+    """12/30 on default settings. A thin sample is never a structural Saturday."""
+    app, calls, ledger, load_ledger = _lane_app(
+        tmp_path, monkeypatch, _book(12))
+    _run_saturday(app)
+    _run_saturday(app)
+    assert calls == [1, 1]
+    assert "waiting for sample" not in _chat_text(app)
+    assert not ledger.exists()
+    assert load_ledger(ledger).get("slots") in (None, [])
+
+
+def test_above_floor_keeps_its_structural_saturday_then_runs_d12(
+        tmp_path, monkeypatch):
+    """Above the floor the lane reserves its slot. The next thin Saturday runs D12."""
+    app, calls, ledger, load_ledger = _lane_app(
+        tmp_path, monkeypatch, _book(31))
+    _run_saturday(app)
+    assert calls == []
+    slots = load_ledger(ledger).get("slots") or []
+    assert len(slots) == 1
+    assert slots[0].get("bot_id") == rb.BacktestApp._structural_bot_id(app)
+
+    app._result.trades = _book(12)
+    _run_saturday(app)
+    assert calls == [1]
+    assert len(load_ledger(ledger).get("slots") or []) == 1
+    assert "waiting for sample" not in _chat_text(app)
+
+
+def test_structural_only_skips_d12(tmp_path, monkeypatch):
+    """A knob-ineligible class admitted to the lane does not run D12."""
+
+    class DynamicExitPullbackThin:
+        def __init__(self, **kwargs):
+            self.ema_period = int(kwargs.get("ema_period", 50))
+
+    app, calls, ledger, _load = _lane_app(tmp_path, monkeypatch, _book(12))
+    app._live_runner.strategy = DynamicExitPullbackThin()
+    app._resolve_strategy_source = (
+        lambda name, cls: inspect.getsource(DynamicExitPullbackThin))
+    app._settings["evolution_knob_ineligible_fallback"] = "structural_lane"
+    _run_saturday(app)
+    assert calls == []
+    assert "waiting for sample" in _chat_text(app)
+    assert not ledger.exists()
