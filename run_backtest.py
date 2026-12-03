@@ -10212,20 +10212,26 @@ class BacktestApp:
         self._live_runner.acquire_lock()
         # Last bot this process deployed. _stop_live does not clear it.
         self._exit_marker_dir = self._live_runner.bot_dir
-        # Branch 3: opt-in streaming push bus + plain-LiveRunner breaker + Best-5 monitor
+        # Plain LiveRunner only. Regime bots keep their own per-bot news
+        # path. The breaker key is this deploy's switch, not news.enabled,
+        # and the scope is this deploy's checkbox, not the global default.
         _stream_on = bool(self._settings.get("news_stream_enabled", False))
         _lr_breaker = bool(self._settings.get("news_live_runner_breaker_enabled", False))
-        if (_stream_on or _lr_breaker) and hasattr(self._live_runner, "attach_streaming_client"):
+        if (
+            not is_regime_deploy
+            and (_stream_on or _lr_breaker)
+            and hasattr(self._live_runner, "attach_streaming_client")
+        ):
             try:
                 self._live_runner.attach_streaming_client(
                     host=(self._settings.get("news_stream_host", "127.0.0.1") if _stream_on else ""),
                     port=(int(self._settings.get("news_stream_port", 18765)) if _stream_on else 0),
-                    breaker_enabled=(_lr_breaker or bool(self._settings.get("news_enabled", False))),
+                    breaker_enabled=_lr_breaker,
                     signal_path=_resolve_news_path(self._settings.get("news_signal_path", "")),
                     events_path=_resolve_news_path(self._settings.get("news_events_path", "")),
                     calendar_min_severity=self._settings.get("news_calendar_min_severity", "high"),
                     max_signal_age_sec=int(self._settings.get("news_max_signal_age_sec", 900)),
-                    suppress_scope=self._settings.get("news_suppress_scope", "both"),
+                    suppress_scope=("conflicting_leg" if news_directional else "both"),
                 )
             except Exception as _st_exc:
                 _log(f"[STREAM] attach_streaming_client failed: {_st_exc}")

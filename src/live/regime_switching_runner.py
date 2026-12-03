@@ -248,8 +248,10 @@ class RegimeSwitchingRunner(LiveRunner):
             )
             return None
         last_assessed = self._manager._state.last_assessed
-        include_day = bool(self._manager.cfg.classify_day_session)
-        sess = classification_due(now, last_assessed, include_day_session=include_day)
+        # classify_day_session stays on the config for later work. DAY is
+        # not a candidate until classify_session actually assesses it: an
+        # unassessed DAY key sorts ahead of a missed NIGHT and hides it.
+        sess = classification_due(now, last_assessed, include_day_session=False)
         if sess is None:
             logger.info(
                 "[REGIME] Classification not due (last_assessed=%s)",
