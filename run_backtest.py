@@ -13199,8 +13199,10 @@ class BacktestApp:
                 f"{result.timeout_seconds:.0f}s → halted, {result.new_trading_mode}")
             _log(f"FILL POLL HALT: {result.message}")
             if _discord and _discord.enabled:
+                kind = getattr(result, "unknown_kind", "") or ""
                 _discord.fill_timeout_position_unknown(
-                    result.action_type, result.timeout_seconds, result.order_seq)
+                    result.action_type, result.timeout_seconds, result.order_seq,
+                    **({"kind": kind} if kind else {}))
         elif source == "rejected" and result.action_type == "entry":
             self._discard_unfilled_sim_entry(result.order_seq)
             self._log_order_decision(
