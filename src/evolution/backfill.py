@@ -358,11 +358,11 @@ def build_daily_bars(
     The previous trading day is the previous date whose day session the
     closure calendar leaves open. That is not the broker's daily key when
     the calendar and the cache disagree. The 2026-02-23 reopening day
-    session joins 2026-02-13 here: 2026-02-20 is a public holiday and
-    2026-02-13 is open. The broker file keys a bar at 2026-02-20
-    (stamp ``2026/02/19 23:00``). That key is not derivable from this
-    rule without marking 2026-02-20 open, which would also expect its
-    day and night sessions. It is not hardcoded.
+    session joins 2026-02-11 here: 2026-02-12 and 2026-02-13 are TAIFEX
+    closures and 2026-02-20 is a public holiday. The broker file keys a
+    bar at 2026-02-20 (stamp ``2026/02/19 23:00``). That key is not
+    derivable from this rule without marking 2026-02-20 open, which
+    would also expect its day and night sessions. It is not hardcoded.
 
     Open/high/low follow the grouped sessions. Close and volume are the
     last close and the summed volume of those bars. They are not

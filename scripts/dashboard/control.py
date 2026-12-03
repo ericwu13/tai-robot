@@ -35,6 +35,7 @@ import threading
 from datetime import datetime
 
 from scripts.dashboard import snapshot
+from scripts.dashboard.i18n import T
 from scripts.dashboard.snapshot import mode_override_path, mode_request_path, pending
 from scripts.monitor.common import TZ_TPE
 from src.live.headless import request_stop
@@ -57,7 +58,7 @@ MODE_CHECKING_STALE_S = 120
 _ALIVE_STATES = ("RUNNING", "LAGGING", "NO_HEARTBEAT")
 # Shown on the page and returned by the API. A GUI bot has no headless
 # marker; only the headless deploy polls STOP.
-GUI_CONTROL_MESSAGE = "GUI 機器人，請在程式中操作"
+GUI_CONTROL_MESSAGE = T("zh", "ctrl.gui")
 
 _log_lock = threading.Lock()
 # Serialises check() + apply(): the HTTP server is threaded, and two
@@ -105,7 +106,7 @@ def _checking_in_progress(result: dict, now: datetime) -> bool:
     return -60 <= age < MODE_CHECKING_STALE_S
 
 
-def _require_live_headless(bot_dir: str) -> None:
+def _require_live_headless(bot_dir: str, lang: str = "zh") -> None:
     """Refuse unless the marker is a live headless process holding the lock.
 
     Called from ``check`` and again from ``apply`` immediately before a
@@ -114,74 +115,75 @@ def _require_live_headless(bot_dir: str) -> None:
     malformed marker all take this path, and none of them create a file.
     """
     if not snapshot.headless_live(bot_dir):
-        raise ControlRefused(GUI_CONTROL_MESSAGE)
+        raise ControlRefused(T(lang, "ctrl.gui"))
 
 
 def check(action: str, summary: dict, bot_dir: str, confirm: str,
           position_ack: str = "", loss_limit=None, real_ack: str = "", *,
           now: datetime | None = None,
-          policy: LiveSwitchPolicy | None = None) -> None:
+          policy: LiveSwitchPolicy | None = None,
+          lang: str = "zh") -> None:
     """Raise ControlRefused unless ``action`` may be applied right now."""
     policy = policy if policy is not None else LiveSwitchPolicy()
     if action not in ACTIONS:
-        raise ControlRefused("不支援的操作")
+        raise ControlRefused(T(lang, "ctrl.bad_action"))
     if summary.get("state") == "HUNG":
-        raise ControlRefused("機器人主程式卡住，不會讀取控制指令")
+        raise ControlRefused(T(lang, "ctrl.hung"))
     if summary.get("state") not in _ALIVE_STATES:
-        raise ControlRefused("機器人目前沒有在執行")
-    _require_live_headless(bot_dir)
+        raise ControlRefused(T(lang, "ctrl.not_running"))
+    _require_live_headless(bot_dir, lang)
     now_pending = pending(bot_dir)
     if now_pending["stop"]:
-        raise ControlRefused("已送出停止指令，等待機器人停止中")
+        raise ControlRefused(T(lang, "ctrl.stop_pending"))
     result = now_pending.get("result") or {}
     if action in ("paper", "auto"):
         if now_pending.get("request") or _checking_in_progress(
                 result, now or datetime.now(TZ_TPE)):
-            raise ControlRefused("已有模式切換請求處理中，請等待結果")
+            raise ControlRefused(T(lang, "ctrl.switch_inflight"))
         # A queued mode_override.json applies at the next bar and would
         # undo an auto switch made in the meantime.
         if now_pending["mode"]:
-            raise ControlRefused("已有模式切換等待套用")
+            raise ControlRefused(T(lang, "ctrl.switch_queued"))
     if action == "stop":
         if confirm != summary.get("bot_name"):
-            raise ControlRefused("請輸入機器人名稱以確認停止")
+            raise ControlRefused(T(lang, "ctrl.stop_name"))
         # The dialog's market-close warning came from a snapshot. If the bot
         # entered or exited since, the viewer must see the new warning first.
         if position_ack != position_key(summary):
-            raise ControlRefused("持倉狀態已改變，請重新開啟停止視窗確認")
+            raise ControlRefused(T(lang, "ctrl.position_changed"))
         return
     if action == "auto":
         # Stop and paper may target a lagging bot. Real orders may not:
         # only a RUNNING loop will read the request while someone is watching.
         if summary.get("state") != "RUNNING":
-            raise ControlRefused("只有運作中的機器人才可切換實單")
+            raise ControlRefused(T(lang, "ctrl.auto_running_only"))
         # The bot re-checks everything (real account, fill pending, replay,
         # opt-in, loss cap, request age) before it switches.
         if not summary.get("supports_mode_request"):
-            raise ControlRefused("此機器人的版本不支援即時切換實單，請先更新機器人")
+            raise ControlRefused(T(lang, "ctrl.auto_version"))
         if not policy.allow_live_override:
-            raise ControlRefused("設定 allow_live_override 為關閉，拒絕切換實單")
+            raise ControlRefused(T(lang, "ctrl.auto_override_off"))
         bot_name = summary.get("bot_name") or ""
         if bot_name not in policy.opt_in:
-            raise ControlRefused("此機器人未在設定中允許切換實單")
+            raise ControlRefused(T(lang, "ctrl.auto_opt_out"))
         if confirm != bot_name or real_ack != REAL_ACK:
-            raise ControlRefused("請輸入機器人名稱與「實單」以確認")
+            raise ControlRefused(T(lang, "ctrl.auto_ack"))
         cap = policy.cap_for(bot_name)
         if (not isinstance(loss_limit, int) or isinstance(loss_limit, bool)
                 or not LOSS_LIMIT_MIN <= loss_limit <= cap):
-            raise ControlRefused(f"請輸入有效的每日虧損上限（1–{cap:,} 新台幣）")
+            raise ControlRefused(T(lang, "ctrl.loss_limit", cap=f"{cap:,}"))
         if summary.get("trading_mode") == "auto":
-            raise ControlRefused("已經是實單模式")
+            raise ControlRefused(T(lang, "ctrl.already_auto"))
         if summary.get("position"):
-            raise ControlRefused("目前有模擬持倉，請等部位平倉後再切換")
+            raise ControlRefused(T(lang, "ctrl.paper_position"))
         return
     # paper
     if confirm != "paper":
-        raise ControlRefused("缺少確認")
+        raise ControlRefused(T(lang, "ctrl.paper_confirm"))
     if summary.get("trading_mode") == "paper":
-        raise ControlRefused("已經是模擬模式")
+        raise ControlRefused(T(lang, "ctrl.already_paper"))
     if summary.get("position"):
-        raise ControlRefused("目前有持倉，機器人會拒絕切換；請等部位平倉後再試")
+        raise ControlRefused(T(lang, "ctrl.position_open"))
 
 
 def _atomic_write_json(path: str, payload: dict) -> None:
@@ -209,7 +211,7 @@ def _mode_request(mode: str, client: str, loss_limit=None) -> dict:
 
 
 def apply(action: str, bot_dir: str, client: str, *, live_channel: bool = False,
-          loss_limit=None) -> str:
+          loss_limit=None, lang: str = "zh") -> str:
     """Write the control file. Returns the message shown to the user.
 
     The marker is read again here, after ``check``. A bot that is no longer
@@ -220,21 +222,21 @@ def apply(action: str, bot_dir: str, client: str, *, live_channel: bool = False,
     mode_override.json (applied at the next strategy bar).
     """
     if action not in ACTIONS:
-        raise ControlRefused("不支援的操作")
-    _require_live_headless(bot_dir)
+        raise ControlRefused(T(lang, "ctrl.bad_action"))
+    _require_live_headless(bot_dir, lang)
     if action == "stop":
         request_stop(bot_dir, reason=f"dashboard stop from {client}")
-        return "已送出停止指令；機器人會在數秒內停止（之後需重新部署才會再啟動）"
+        return T(lang, "ctrl.sent_stop")
     if action == "auto" and live_channel:
         _atomic_write_json(mode_request_path(bot_dir), _mode_request("auto", client, loss_limit))
-        return "已送出切換實單請求；機器人正在檢查帳戶持倉，結果會顯示在頁面上"
+        return T(lang, "ctrl.sent_auto")
     if action == "paper" and live_channel:
         _atomic_write_json(mode_request_path(bot_dir), _mode_request("paper", client))
-        return "已送出切換模擬指令；數秒內套用"
+        return T(lang, "ctrl.sent_paper_live")
     if action == "paper":
         _atomic_write_json(mode_override_path(bot_dir), {"trading_mode": "paper"})
-        return "已送出切換模擬指令；會在下一根策略 K 棒時套用"
-    raise ControlRefused("不支援的操作")
+        return T(lang, "ctrl.sent_paper_bar")
+    raise ControlRefused(T(lang, "ctrl.bad_action"))
 
 
 def _cell(value) -> str:
@@ -265,13 +267,14 @@ def log_request(log_path: str, *, client: str, bot_id: str, action: str,
 def handle(now, base_dir: str, bot_id: str, action: str, confirm: str,
            client: str, log_path: str, *, position_ack: str = "",
            loss_limit=None, real_ack: str = "", pid_alive_fn=None,
-           policy: LiveSwitchPolicy | None = None) -> tuple[bool, str]:
+           policy: LiveSwitchPolicy | None = None,
+           lang: str = "zh") -> tuple[bool, str]:
     """Validate, apply and log one control request. ``(ok, message)``."""
     bot_dir = snapshot.find_bot_dir(base_dir, bot_id)
     if not bot_dir:
         log_request(log_path, client=client, bot_id=bot_id, action=action,
                     result="refused", detail="no such bot")
-        return False, "找不到這個機器人"
+        return False, T(lang, "ctrl.no_bot")
     alive = pid_alive_fn or snapshot.pid_alive
     # Fresh session: a same-size rewrite inside one timestamp tick must
     # not leave a closed position looking open.
@@ -279,10 +282,10 @@ def handle(now, base_dir: str, bot_id: str, action: str, confirm: str,
     try:
         with _control_lock:
             check(action, summary, bot_dir, confirm, position_ack, loss_limit,
-                  real_ack, policy=policy)
+                  real_ack, policy=policy, lang=lang)
             message = apply(action, bot_dir, client,
                             live_channel=bool(summary.get("supports_mode_request")),
-                            loss_limit=loss_limit)
+                            loss_limit=loss_limit, lang=lang)
     except ControlRefused as exc:
         log_request(log_path, client=client, bot_id=bot_id, action=action,
                     result="refused", detail=str(exc))
@@ -290,7 +293,7 @@ def handle(now, base_dir: str, bot_id: str, action: str, confirm: str,
     except OSError as exc:
         log_request(log_path, client=client, bot_id=bot_id, action=action,
                     result="error", detail=f"{type(exc).__name__}: {exc}")
-        return False, "寫入控制檔失敗，請稍後再試"
+        return False, T(lang, "ctrl.write_failed")
     log_request(log_path, client=client, bot_id=bot_id, action=action,
                 result="accepted", detail=message)
     return True, message

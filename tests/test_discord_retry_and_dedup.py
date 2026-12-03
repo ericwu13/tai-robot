@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import contextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 import pytest
 
 from src.live.discord_notify import DiscordNotifier
+from src.regime.switch_logic import _TZ_TAIPEI
 
 
 # ---------------------------------------------------------------------------
@@ -160,6 +163,33 @@ class TestDiscordRetry429:
 # Bug 2: Session-level dedup (date + session type)
 # ---------------------------------------------------------------------------
 
+def _tpe(year, month, day, hour, minute):
+    return datetime(year, month, day, hour, minute, tzinfo=_TZ_TAIPEI)
+
+
+@contextmanager
+def _freeze_switch_clock(when: datetime):
+    """Make ``switch_logic``'s ``datetime.now`` return ``when``.
+
+    The report path calls ``current_session()`` / ``last_completed_session()``
+    with no clock argument, so the freeze has to sit on the module
+    ``datetime`` those helpers close over.
+    """
+    import src.regime.switch_logic as sl
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return when.replace(tzinfo=None)
+            if when.tzinfo is None:
+                return when.replace(tzinfo=tz)
+            return when.astimezone(tz)
+
+    with patch.object(sl, "datetime", _Frozen):
+        yield
+
+
 class TestDailyReportSessionDedup:
     """_generate_daily_report deduplicates by {date}_{session}, not date alone."""
 
@@ -268,74 +298,49 @@ class TestDailyReportSessionDedup:
             runner._generate_daily_report()
         assert "on_daily_report" not in runner._events
 
-    def test_gap_stop_uses_session_slot_fallback(self):
-        """stop() during a gap (current_session=None) still deduplicates."""
-        report = {"date": "2026-07-24", "strategy": {"name": "T"}}
+    def test_gap_stop_reuses_the_closed_night(self):
+        """A stop just after the night close reuses that night's key.
 
+        2026-07-25 04:58 is still the night that opened Friday 07-24.
+        05:31 is the morning gap. Master emitted a second report under
+        session_slot()'s calendar key 2026-07-25_NIGHT (issue #284).
+        """
+        report = {"date": "2026-07-24", "strategy": {"name": "T"}}
         runner = self._make_runner(("2026-07-24", "NIGHT"))
-        # First report during live session
-        night_session = self._mock_session("2026-07-24", "NIGHT")
-        with patch(
-            "src.daily_report.report_generator.generate_session_report",
-            return_value=dict(report),
-        ), patch(
-            "src.regime.switch_logic.current_session",
-            return_value=night_session,
+        gen = "src.daily_report.report_generator.generate_session_report"
+        with _freeze_switch_clock(_tpe(2026, 7, 25, 4, 58)), patch(
+            gen, return_value=dict(report),
         ):
             runner._generate_daily_report()
         assert runner._last_report_key == "2026-07-24_NIGHT"
         assert "on_daily_report" in runner._events
 
-        # Second call during gap (stop at 05:30) — current_session=None,
-        # session_slot falls back to ("2026-07-25", "NIGHT").
-        # Key differs, so a fresh report is emitted — but the key is never
-        # empty, preventing dedup destruction (review issue #95).
         runner._events.clear()
-        with patch(
-            "src.daily_report.report_generator.generate_session_report",
-            return_value=dict(report),
-        ), patch(
-            "src.regime.switch_logic.current_session",
-            return_value=None,
-        ), patch(
-            "src.regime.switch_logic.session_slot",
-            return_value=("2026-07-25", "NIGHT"),
-        ):
+        with _freeze_switch_clock(_tpe(2026, 7, 25, 5, 31)), patch(
+            gen, return_value=dict(report),
+        ) as generated:
             runner._generate_daily_report()
-        # Key is non-empty even when current_session is None
-        assert runner._last_report_key != ""
-        assert runner._last_report_key == "2026-07-25_NIGHT"
+        assert generated.call_count == 0
+        assert "on_daily_report" not in runner._events
+        assert runner._last_report_key == "2026-07-24_NIGHT"
 
-    def test_gap_stop_dedup_same_slot(self):
-        """Two gap-stop calls with the same session_slot are deduped."""
-        report = {"date": "2026-07-25", "strategy": {"name": "T"}}
-
-        runner = self._make_runner(("2026-07-25", "NIGHT"))
-        with patch(
-            "src.daily_report.report_generator.generate_session_report",
-            return_value=dict(report),
-        ), patch(
-            "src.regime.switch_logic.current_session",
-            return_value=None,
-        ), patch(
-            "src.regime.switch_logic.session_slot",
-            return_value=("2026-07-25", "NIGHT"),
-        ):
+    def test_gap_stop_dedup_same_completed_session(self):
+        """Two closed-gap reports for one completed session are deduped."""
+        report = {"date": "2026-07-10", "strategy": {"name": "T"}}
+        runner = self._make_runner(("2026-07-10", "NIGHT"))
+        gen = "src.daily_report.report_generator.generate_session_report"
+        when = _tpe(2026, 7, 11, 8, 0)  # Saturday; Friday night has closed
+        with _freeze_switch_clock(when), patch(gen, return_value=dict(report)):
             runner._generate_daily_report()
+        assert runner._last_report_key == "2026-07-10_NIGHT"
         assert "on_daily_report" in runner._events
 
         runner._events.clear()
-        with patch(
-            "src.daily_report.report_generator.generate_session_report",
-            return_value=dict(report),
-        ), patch(
-            "src.regime.switch_logic.current_session",
-            return_value=None,
-        ), patch(
-            "src.regime.switch_logic.session_slot",
-            return_value=("2026-07-25", "NIGHT"),
-        ):
+        with _freeze_switch_clock(when), patch(
+            gen, return_value=dict(report),
+        ) as generated:
             runner._generate_daily_report()
+        assert generated.call_count == 0
         assert "on_daily_report" not in runner._events
 
     def test_restore_session_reads_new_key(self):
@@ -501,6 +506,90 @@ def _assert_no_trades_logged_once(runner, logger_name, caplog):
         notes = _info_records(caplog, logger_name, "no completed trades")
         assert len(notes) == 2
         assert "2026-07-24_NIGHT" in notes[1].getMessage()
+
+
+def _make_closed_gap_runner(kind):
+    if kind == "LiveRunner":
+        return TestDailyReportSessionDedup()._make_runner()
+    if kind == "RegimeSwitchingRunner":
+        return TestRegimeDailyReportSkipLog()._make_runner()
+    raise AssertionError(kind)
+
+
+class TestClosedGapReportKey:
+    """No open session: the report key is the last completed session.
+
+    ``session_slot()`` would name ``{today}_NIGHT`` at 14:10 and on
+    Saturday morning, which latches tonight's key or sends a second
+    weekend report (issue #284).
+    """
+
+    @pytest.mark.parametrize("kind", ["LiveRunner", "RegimeSwitchingRunner"])
+    def test_weekday_1410_keys_today_day_and_night_still_sends(self, kind):
+        """14:10 is today's DAY. That night's report still sends."""
+        today = "2026-07-07"  # Tuesday
+        report = {"date": today, "strategy": {"name": "T"}}
+        gen = "src.daily_report.report_generator.generate_session_report"
+        runner = _make_closed_gap_runner(kind)
+        with _freeze_switch_clock(_tpe(2026, 7, 7, 14, 10)), patch(
+            gen, return_value=dict(report),
+        ) as generated:
+            runner._generate_daily_report()
+        assert runner._last_report_key == f"{today}_DAY"
+        assert "on_daily_report" in runner._events
+        kwargs = generated.call_args.kwargs
+        assert kwargs["date"] == today
+        assert kwargs["session_open_dt"] == f"{today} 08:45"
+        assert kwargs["session_close_dt"] == f"{today} 13:45"
+
+        runner._events.clear()
+        with _freeze_switch_clock(_tpe(2026, 7, 7, 22, 0)), patch(
+            gen, return_value=dict(report),
+        ):
+            runner._generate_daily_report()
+        assert runner._last_report_key == f"{today}_NIGHT"
+        assert "on_daily_report" in runner._events
+
+    @pytest.mark.parametrize("kind", ["LiveRunner", "RegimeSwitchingRunner"])
+    def test_sat_0531_after_friday_0458_report_is_skipped(self, kind):
+        """Sat 05:31 after Fri's 04:58 close-window report is not a second send.
+
+        Friday's night opens 2026-07-10 15:00 and closes Saturday 05:00.
+        The session-end report fires at 04:58 while that night is still
+        open (key ``2026-07-10_NIGHT``). Master then keys a 05:31 gap
+        stop with ``session_slot()`` as ``2026-07-11_NIGHT`` and sends
+        again.
+        """
+        report = {"date": "2026-07-10", "strategy": {"name": "T"}}
+        gen = "src.daily_report.report_generator.generate_session_report"
+        runner = _make_closed_gap_runner(kind)
+        with _freeze_switch_clock(_tpe(2026, 7, 11, 4, 58)), patch(
+            gen, return_value=dict(report),
+        ):
+            runner._generate_daily_report()
+        assert runner._last_report_key == "2026-07-10_NIGHT"
+        assert len(runner._events["on_daily_report"]) == 1
+
+        runner._events.clear()
+        with _freeze_switch_clock(_tpe(2026, 7, 11, 5, 31)), patch(
+            gen, return_value=dict(report),
+        ) as generated:
+            runner._generate_daily_report()
+        assert generated.call_count == 0
+        assert "on_daily_report" not in runner._events
+        assert runner._last_report_key == "2026-07-10_NIGHT"
+
+        # The gap call on its own (no prior key) is that same Friday
+        # night, with the session window filled in.
+        gap_runner = _make_closed_gap_runner(kind)
+        with _freeze_switch_clock(_tpe(2026, 7, 11, 5, 31)), patch(
+            gen, return_value=dict(report),
+        ) as generated:
+            gap_runner._generate_daily_report()
+        assert gap_runner._last_report_key == "2026-07-10_NIGHT"
+        kwargs = generated.call_args.kwargs
+        assert kwargs["session_open_dt"] == "2026-07-10 15:00"
+        assert kwargs["session_close_dt"] == "2026-07-11 05:00"
 
 
 class TestRegimeDailyReportSkipLog:

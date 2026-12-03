@@ -54,7 +54,14 @@ _tw_holiday_cache: dict[int, tuple[object, frozenset[date]]] = {}
 # Manual overrides — only add dates that disagree with the `holidays` package.
 # Keep small; they should be rare exceptions.
 OVERRIDE_HOLIDAYS: frozenset[date] = frozenset({
-    # Example: date(2026, 12, 31),  # year-end early close (if TAIFEX adds one)
+    # TAIFEX-only Lunar New Year closures the `holidays` package leaves
+    # open. 2027: last trading day Mon 2027-02-01, reopen Thu 2027-02-11
+    # (台期交字第1150003597號). 2026-02-12 and 2026-02-13 are the same
+    # pre-holiday gap (last trading day Wed 2026-02-11).
+    date(2026, 2, 12),
+    date(2026, 2, 13),
+    date(2027, 2, 2),
+    date(2027, 2, 3),
 })
 
 OVERRIDE_TRADING: frozenset[date] = frozenset({

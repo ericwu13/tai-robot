@@ -189,6 +189,13 @@ def summarize(trades: list[dict], point_value: int, day_start: datetime) -> dict
     today_real = [(t, c) for t, c in today if c["status"] == "real"]
     return {
         "pnl_total": sum(c["real_pnl"] for _, c in counted),
+        # Split of pnl_total for the 實單累計 sub-line. The tile keeps
+        # pnl_total (real + estimated). Unreliable and missing stay out
+        # of all three, same as COUNTED.
+        "pnl_real_only": sum(c["real_pnl"] for _, c in counted
+                             if c["status"] == "real"),
+        "pnl_estimated": sum(c["real_pnl"] for _, c in counted
+                             if c["status"] == "estimated"),
         "pnl_today": sum(c["real_pnl"] for _, c in today),
         "pnl_today_real": sum(c["real_pnl"] for _, c in today_real),
         "trades_today_real": len(today_real),

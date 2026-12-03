@@ -6,7 +6,7 @@ adds what Discord never showed in one place: tonight's W2/W3/W4 votes and
 bridge liveness, the next calendar events, and which articles are holding
 the net up. The run-by-run chart series is ``news_trend`` (whole history).
 
-Read-only and filter-independent (one cache entry for every open tab).
+Read-only and filter-independent (one cache entry per language).
 Bridge files go through the caller's ``read_json`` — the dashboard passes
 its stat-gated share-delete reader so a bridge's bare ``os.replace`` never
 meets an open handle here.
@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from scripts.dashboard import bridge_panels, news_feed
+from scripts.dashboard.i18n import T
 
 _TZ_TPE = timezone(timedelta(hours=8))
 
@@ -191,7 +192,7 @@ def _votes(now: datetime, paths: dict, read_json) -> tuple[str, list[dict]]:
     } for st in report.sources]
 
 
-def _events(now: datetime, path: str, read_json) -> dict:
+def _events(now: datetime, path: str, read_json, lang: str = "zh") -> dict:
     if not path:
         return {"configured": False, "items": [], "error": ""}
     try:
@@ -205,7 +206,7 @@ def _events(now: datetime, path: str, read_json) -> dict:
     today = now.astimezone(_TZ_TPE).date().isoformat()
     upcoming = sorted((e for e in events if e.date >= today), key=lambda e: e.date)
     if not err and events and not upcoming:
-        err = f"日曆 {len(events)} 筆事件皆已過期"
+        err = T(lang, "pulse.calendar_expired", n=len(events))
     return {"configured": True, "error": err, "items": [
         {"date": e.date, "name": news_feed._str(e.name, 120),
          "severity": e.severity, "sessions": list(e.sessions)}
@@ -215,7 +216,7 @@ def _events(now: datetime, path: str, read_json) -> dict:
 # ── payload ──────────────────────────────────────────────────────────────
 
 def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
-          read_json) -> dict:
+          read_json, lang: str = "zh") -> dict:
     scorer = _scorer()
     threshold = float(getattr(scorer, "SESSION_VOTE_THRESHOLD", _FALLBACK_THRESHOLD))
     decay = float(getattr(scorer, "EMA_DECAY", _FALLBACK_DECAY))
@@ -241,8 +242,8 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
         "w3": w3,
         "tonight": tonight,
         "votes": votes,
-        "events": _events(now, paths.get("events_path", ""), read_json),
+        "events": _events(now, paths.get("events_path", ""), read_json, lang),
         "drivers": build_drivers(items, session, decay, clip_scores=not v2_live),
-        "w2": bridge_panels.crossmarket(now, paths, read_json),
-        "w4": bridge_panels.chips(now, paths, read_json),
+        "w2": bridge_panels.crossmarket(now, paths, read_json, lang),
+        "w4": bridge_panels.chips(now, paths, read_json, lang),
     }
