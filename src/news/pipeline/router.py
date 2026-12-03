@@ -208,9 +208,28 @@ class SignalRouter:
         self._tiers: SourceTierConfig = config.source_tiers
         self._min_mat_pass: int = config.classifier.min_materiality_pass
 
-    def breadth_multiplier(self, outlets: int) -> float:
-        """first_sighting_weight at one outlet, 1.0 at full_weight_outlets."""
+    def breadth_multiplier(
+        self,
+        outlets: int,
+        *,
+        source_tier: int | None = None,
+        materiality: int | None = None,
+    ) -> float:
+        """first_sighting_weight at one outlet, 1.0 at full_weight_outlets.
+
+        When ``t1_m5_fast_track`` is enabled, a Tier-1 Materiality-5 breaking
+        story starts at ``t1_m5_first_sighting_weight`` (default 0.90) on its
+        very first sighting so shock events don't stall waiting for 4 outlets.
+        """
         cap = float(self._rt.first_sighting_weight)
+        if (
+            self._rt.t1_m5_fast_track
+            and source_tier is not None
+            and int(source_tier) == 1
+            and materiality is not None
+            and int(materiality) >= 5
+        ):
+            cap = max(cap, min(1.0, float(self._rt.t1_m5_first_sighting_weight)))
         breadth = max(1, int(self._rt.full_weight_outlets))
         seen = max(1, int(outlets))
         if seen >= breadth:
@@ -253,7 +272,15 @@ class SignalRouter:
 
         sign = -1.0 if event.direction == "BEARISH" else 1.0
         full = sign * round((event.materiality / 5.0) * tier_weight, 4)
-        weighted = round(full * self.breadth_multiplier(outlets), 4)
+        weighted = round(
+            full
+            * self.breadth_multiplier(
+                outlets,
+                source_tier=event.source_tier,
+                materiality=event.materiality,
+            ),
+            4,
+        )
         if event.direction == "BEARISH":
             wants_risk_off = False
             mkt_note = ""

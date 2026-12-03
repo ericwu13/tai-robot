@@ -446,6 +446,13 @@ news:
   rss_emit_risk_off: false        # opt-in (strict boolean true): allow v2 live BEARISH
                                   #   materiality >= 4 (Tier 1/2 + market confirm) to write
                                   #   signal.json (risk_off, severity: high). Default false = vote-only.
+  # Streaming signal daemon (scripts/news_bridge/stream_daemon.py) local push bus
+  stream_enabled: false           # subscribe to loopback NDJSON TCP push bus (<1s risk_off)
+  stream_host: "127.0.0.1"
+  stream_port: 18765
+  live_runner_breaker_enabled: false  # allow plain (non-regime) LiveRunner bots to obey
+                                      #   risk_off push / signal.json & macro calendar sit-out
+  microstructure_enabled: false   # enable SKCOM Best-5 orderbook OBI / spread / basis alerts
   discord_webhook: ""             # Discord webhook URL for W2/W3 bridge alerts
 
 # ── Regime switching ───────────────────────────────────────────────────
@@ -503,3 +510,6 @@ regime:
   # true = a transitional (dead-zone ADX) session zeroes the confirmation
   # streak (legacy). false = it neither increments nor resets it.
   transitional_resets_streak: false
+  # true = also classify regime at DAY close (13:45 TPE) so swaps can apply
+  # during the 13:45-14:59 gap before NIGHT opens. false = NIGHT-only (default).
+  classify_day_session: false

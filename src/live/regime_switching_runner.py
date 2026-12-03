@@ -129,6 +129,8 @@ class RegimeSwitchingRunner(LiveRunner):
         self._active_leg: str = "idle"  # "long" | "short" | "idle"
 
         self._classify_retry_after: datetime | None = None
+        # Last non-NIGHT key we refused to back off on. Logged once.
+        self._classify_non_night_key: str = ""
 
         self._manager = RegimeManager(
             self.bot_dir, regime_cfg,
@@ -246,7 +248,10 @@ class RegimeSwitchingRunner(LiveRunner):
             )
             return None
         last_assessed = self._manager._state.last_assessed
-        sess = classification_due(now, last_assessed)
+        # classify_day_session stays on the config for later work. DAY is
+        # not a candidate until classify_session actually assesses it: an
+        # unassessed DAY key sorts ahead of a missed NIGHT and hides it.
+        sess = classification_due(now, last_assessed, include_day_session=False)
         if sess is None:
             logger.info(
                 "[REGIME] Classification not due (last_assessed=%s)",
@@ -257,11 +262,24 @@ class RegimeSwitchingRunner(LiveRunner):
         catch_up = now >= sess.close_dt
         votes = self._read_regime_vote(sess.key)
         rec = self._manager.classify_session(
-            sess.open_date, "NIGHT",
+            sess.open_date, sess.slot,
             vote_directions=[v.direction for v in votes],
             vote_sources=[f"{v.source or '?'}:{v.direction}" for v in votes],
         )
         if rec is None:
+            # classify_session only assesses NIGHT. A DAY None must not arm
+            # the 30-min backoff: that backoff is checked before the next
+            # session is considered, so a chain starting at 13:43 is still
+            # in force at 04:58 and the NIGHT classify slips to 05:13.
+            if sess.slot != "NIGHT":
+                if self._classify_non_night_key != sess.key:
+                    self._classify_non_night_key = sess.key
+                    logger.info(
+                        "[REGIME] %s is not a NIGHT classify; "
+                        "not arming retry backoff (last_assessed=%s)",
+                        sess.key, last_assessed or "(none)",
+                    )
+                return None
             # Insufficient bars, classifier error, or a save that did not
             # stick. The post-close catch-up trigger would otherwise retry
             # on every 30s poll until the next night is assessed — back off,

@@ -116,6 +116,11 @@ class RouterConfig:
     emit_risk_off_requires_market_confirm: bool = True
     bearish_confirm_max_pct: float = 0.5
     discord_alert_min_materiality: int = 4
+    # Fast-track Tier-1 Materiality-5 breaking news on first sighting (opt-in;
+    # streaming mode enables this so a single Reuters/Bloomberg/MOPS M5 shock
+    # crosses the 0.85 vote line immediately instead of waiting for 4 outlets).
+    t1_m5_fast_track: bool = False
+    t1_m5_first_sighting_weight: float = 0.90
 
 
 @dataclass(frozen=True)
@@ -247,6 +252,8 @@ def _build_config(raw: dict[str, Any], source_path: str) -> PipelineConfig:
             emit_risk_off_requires_market_confirm=bool(rt.get("emit_risk_off_requires_market_confirm", True)),
             bearish_confirm_max_pct=float(rt.get("bearish_confirm_max_pct", 0.5)),
             discord_alert_min_materiality=int(rt.get("discord_alert_min_materiality", 4)),
+            t1_m5_fast_track=bool(rt.get("t1_m5_fast_track", False)),
+            t1_m5_first_sighting_weight=float(rt.get("t1_m5_first_sighting_weight", 0.90)),
         ),
     )
 

@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -235,3 +236,41 @@ class SignalLedger:
         except OSError as e:
             logger.warning("[NEWS] Could not persist signal ledger %s: %s",
                            self.path, e)
+
+
+def write_signal(
+    path: str | os.PathLike,
+    *,
+    action: str,
+    severity: str = "high",
+    source: str = "",
+    reason: str = "",
+    direction: str = "",
+    signal_id: str | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Atomically write a Schema v1 circuit-breaker signal JSON file."""
+    if action not in VALID_ACTIONS:
+        raise ValueError(f"Invalid signal action: {action!r}")
+    moment = _to_taipei(now)
+    payload = {
+        "version": SCHEMA_VERSION,
+        "signal_id": signal_id or str(uuid.uuid4()),
+        "issued_at": moment.isoformat(timespec="seconds"),
+        "action": action,
+        "severity": str(severity or ""),
+        "source": str(source or ""),
+        "reason": str(reason or ""),
+        "direction": str(direction or ""),
+    }
+    target = str(path)
+    parent = os.path.dirname(os.path.abspath(target))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{target}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, target)
+    return payload

@@ -10,6 +10,7 @@ Public entry point :class:`NewsSignalPipeline` coordinates:
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -179,6 +180,7 @@ class NewsSignalPipeline:
         market: MarketSnapshot | None = None,
         emit_risk_off_enabled: bool = False,
         interval_minutes: float = 30.0,
+        max_l3_workers: int = 1,
     ) -> PipelineRunReport:
         """Execute Layers 1 -> 2 -> 3 -> 4 over *articles*."""
         t0 = time.perf_counter()
@@ -224,24 +226,54 @@ class NewsSignalPipeline:
         api_error: str | None = None
         market_text = market.summary_text if market is not None else ""
 
-        for idx, dec in enumerate(to_classify):
-            l3_attempted += 1
-            try:
-                ev, err = self.classifier.classify(dec, market_context_text=market_text)
-            except ClassifierAPIError as exc:
-                api_error = str(exc)
-                unreached_cluster_ids = {d.cluster_id for d in to_classify[idx:]}
-                break
-            guid = str(dec.article.get("guid") or "")
-            if guid:
-                attempted_guids.append(guid)
-            if ev is None:
-                l3_schema_failures += 1
-                l3_failed_items.append((dec, err))
-                if len(l3_failure_reasons) < 10:
-                    l3_failure_reasons.append(f"{dec.cluster_id}: {err}")
-                continue
-            classified_items.append((dec, ev))
+        if max_l3_workers > 1 and len(to_classify) > 1:
+            workers = min(int(max_l3_workers), len(to_classify))
+            def _classify_one(dec):
+                try:
+                    ev, err = self.classifier.classify(dec, market_context_text=market_text)
+                    return (dec, ev, err, None)
+                except ClassifierAPIError as exc:
+                    return (dec, None, "", str(exc))
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(_classify_one, to_classify))
+
+            for dec, ev, err, exc_msg in results:
+                l3_attempted += 1
+                if exc_msg is not None:
+                    if api_error is None:
+                        api_error = exc_msg
+                    unreached_cluster_ids.add(dec.cluster_id)
+                    continue
+                guid = str(dec.article.get("guid") or "")
+                if guid:
+                    attempted_guids.append(guid)
+                if ev is None:
+                    l3_schema_failures += 1
+                    l3_failed_items.append((dec, err))
+                    if len(l3_failure_reasons) < 10:
+                        l3_failure_reasons.append(f"{dec.cluster_id}: {err}")
+                    continue
+                classified_items.append((dec, ev))
+        else:
+            for idx, dec in enumerate(to_classify):
+                l3_attempted += 1
+                try:
+                    ev, err = self.classifier.classify(dec, market_context_text=market_text)
+                except ClassifierAPIError as exc:
+                    api_error = str(exc)
+                    unreached_cluster_ids = {d.cluster_id for d in to_classify[idx:]}
+                    break
+                guid = str(dec.article.get("guid") or "")
+                if guid:
+                    attempted_guids.append(guid)
+                if ev is None:
+                    l3_schema_failures += 1
+                    l3_failed_items.append((dec, err))
+                    if len(l3_failure_reasons) < 10:
+                        l3_failure_reasons.append(f"{dec.cluster_id}: {err}")
+                    continue
+                classified_items.append((dec, ev))
 
         # Drop unclassified clusters that never got a vote: an API abort, or a
         # decode/schema failure. A cluster that already has classified_category
@@ -268,7 +300,15 @@ class NewsSignalPipeline:
         for c in self.clusterer.active:
             if not (c.routed and c.full_weight and c.cluster_id not in fresh_ids):
                 continue
-            target = round(c.full_weight * self.router.breadth_multiplier(c.breadth_count()), 4)
+            target = round(
+                c.full_weight
+                * self.router.breadth_multiplier(
+                    c.breadth_count(),
+                    source_tier=c.source_tier,
+                    materiality=c.classified_materiality,
+                ),
+                4,
+            )
             reweight_delta = round(reweight_delta + target - c.applied_weight, 4)
             c.applied_weight = target
         outlets_by_event = {cid: clusters[cid].breadth_count() for cid in fresh_ids if cid in clusters}

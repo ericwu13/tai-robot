@@ -97,6 +97,9 @@ class RegimeConfig:
     #        resets the pending streak.  True: legacy — it zeroed the
     #        streak, so a single dead-zone night restarted confirmation.
     transitional_resets_streak: bool = False
+    # Opt-in intraday reclassification at DAY close (13:45 TPE) in addition to
+    # the 04:58 NIGHT close, cutting worst-case regime reaction lag from ~15h to ~5h.
+    classify_day_session: bool = False
 
 
 @dataclass

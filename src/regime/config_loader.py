@@ -50,6 +50,7 @@ _SETTINGS_KEY_MAP = {
     "regime_pause_freezes_exits": "pause_freezes_exits",
     "regime_exits_count_as_flips": "exits_count_as_flips",
     "regime_transitional_resets_streak": "transitional_resets_streak",
+    "regime_classify_day_session": "classify_day_session",
 }
 
 
