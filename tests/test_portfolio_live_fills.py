@@ -1,0 +1,292 @@
+"""Live fill confirmation for the portfolio coordinator.
+
+An accepted order does not move the net book. A seq-matched deal or a
+fresh OpenInterest read does. A C reject leaves the net unchanged.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from scripts.run_portfolio import (
+    auto_start_block_reason,
+    bind_portfolio_rejection,
+    handle_portfolio_new_data,
+    place_portfolio_net_order,
+    reconcile_fresh_open_interest,
+)
+from src.backtest.broker import BrokerContext, OrderSide
+from src.backtest.strategy import BacktestStrategy
+from src.live.account_monitor import AccountMonitor
+from src.live.fill_poller import FillPoller
+from src.live.fill_report import RealFillTracker
+from src.live.live_runner import LiveRunner
+from src.market_data.models import Bar
+from src.portfolio.coordinator import PortfolioCoordinator
+from src.portfolio.models import NetOrderIntent, PortfolioRiskConfig, SleeveSpec
+
+SEQ = "2315600000099"
+
+
+class _AlwaysLong1m(BacktestStrategy):
+    display_name = "AlwaysLong1m"
+    kline_type = 0
+    kline_minute = 1
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0:
+            broker.entry("Long", OrderSide.LONG, qty=1)
+
+
+def _coord(tmp_path, executor):
+    runner = LiveRunner(
+        strategy=_AlwaysLong1m(),
+        symbol="TMF00",
+        point_value=10,
+        log_dir=str(tmp_path / "live"),
+        bot_name="sleeve",
+    )
+    spec = SleeveSpec(
+        "sleeve", "AlwaysLong1m", family="pullback_long", execution_mode="real",
+    )
+    coord = PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", point_value=10, max_net_lots=2,
+            enable_regime_overlay=False,
+        ),
+        specs=[spec],
+        sleeves={"sleeve": runner},
+        state_dir=tmp_path / "portfolio",
+        execution_mode="auto",
+        net_broker_executor=executor,
+    )
+    coord.start_all()
+    return coord
+
+
+def _bar(minute: int = 0) -> Bar:
+    return Bar(
+        "TMF00", datetime(2026, 12, 1, 9, minute),
+        41000, 41010, 40990, 41005, 50, 60,
+    )
+
+
+def _deal_row(seq: str, price: str = "41005.000000") -> str:
+    fields = [""] * 48
+    fields[2] = "D"
+    fields[3] = "N"
+    fields[8] = "TM0000"
+    fields[11] = price
+    fields[20] = "1"
+    fields[23] = "20261201"
+    fields[24] = "09:01:02"
+    fields[47] = seq
+    return ",".join(fields)
+
+
+def _cancel_row(seq: str) -> str:
+    fields = [""] * 26
+    fields[0] = seq
+    fields[2] = "C"
+    fields[3] = "N"
+    fields[8] = "TM0000"
+    fields[23] = "20261201"
+    fields[24] = "09:01:02"
+    return ",".join(fields)
+
+
+def test_accept_does_not_move_net_until_seq_fill_and_blocks_adds(tmp_path):
+    calls: list[NetOrderIntent] = []
+
+    def _exec(intent: NetOrderIntent) -> str:
+        calls.append(intent)
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    intent = coord.on_1m_bar(_bar())
+    assert intent is not None
+    assert intent.buy_sell == "BUY"
+    assert coord.current_real_net_qty == 0
+    assert coord.guard.fill_pending is True
+    assert len(calls) == 1
+
+    # Still the same long target. Another buy would increase risk from the
+    # unconfirmed book, so it stays blocked.
+    assert coord.rebalance(price_hint=41000, now=_bar().dt) is None
+    assert len(calls) == 1
+    assert coord.current_real_net_qty == 0
+
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+    handle_portfolio_new_data(coord, tracker, poller, _deal_row(SEQ))
+
+    assert coord.current_real_net_qty == 1
+    assert coord.guard.fill_pending is False
+    assert coord._pending_order is None
+
+
+def test_c_reject_leaves_net_unchanged(tmp_path):
+    def _exec(intent: NetOrderIntent) -> str:
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    assert coord.on_1m_bar(_bar()) is not None
+    assert coord.current_real_net_qty == 0
+
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+
+    assert coord.current_real_net_qty == 0
+    assert coord._pending_order is None
+    assert coord.guard.fill_pending is False
+    assert coord.guard.halted is False
+    assert coord.guard.real_entry_confirmed is False
+
+
+def test_reconcile_uses_fresh_poll_and_ignores_replies_older_than_fill(tmp_path):
+    def _exec(intent: NetOrderIntent) -> str:
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    coord.on_1m_bar(_bar())
+    assert coord.current_real_net_qty == 0
+
+    unread = AccountMonitor()
+    assert reconcile_fresh_open_interest(coord, unread, "TMF00") is None
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == 0
+
+    stale = AccountMonitor()
+    stale.begin_oi_query()
+    stale.set_flat()
+    coord.note_oi_floor(stale.oi_query_generation)
+    assert reconcile_fresh_open_interest(coord, stale, "TMF00") is None
+    assert coord.current_real_net_qty == 0
+
+    fresh = AccountMonitor()
+    fresh.begin_oi_query()
+    fresh.add_position({
+        "product": "TMFK6", "qty": 1, "side": "B", "market": "TF",
+    })
+    assert reconcile_fresh_open_interest(coord, fresh, "TMF00") is True
+    assert coord.current_real_net_qty == 1
+    assert coord.guard.fill_pending is False
+
+    # The snapshot that confirmed the fill, and anything older, is not a
+    # reason to halt when a later read has not arrived yet.
+    assert coord.reconcile_account_net(0, reply_gen=fresh.oi_query_generation) is None
+    assert coord.reconcile_account_net(0, reply_gen=stale.oi_query_generation) is None
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == 1
+
+    assert coord.reconcile_account_net(0, reply_gen=fresh.oi_query_generation + 1) is False
+    assert coord.guard.halted is True
+
+
+def test_auto_start_refused_when_product_already_held():
+    held = AccountMonitor()
+    held.begin_oi_query()
+    held.add_position({
+        "product": "TMFK6", "qty": 1, "side": "B", "market": "TF",
+    })
+    reason = auto_start_block_reason(held, "TMF00")
+    assert "already holds" in reason
+
+    flat = AccountMonitor()
+    flat.begin_oi_query()
+    flat.set_flat()
+    assert auto_start_block_reason(flat, "TMF00") == ""
+
+    unknown = AccountMonitor()
+    assert "not received" in auto_start_block_reason(unknown, "TMF00")
+
+
+class _Order:
+    def __init__(self) -> None:
+        self.bstrFullAccount = ""
+        self.bstrStockNo = ""
+        self.sBuySell = 0
+        self.sTradeType = 0
+        self.bstrPrice = ""
+        self.sDayTrade = 0
+        self.nQty = 0
+        self.sNewClose = 0
+        self.sReserved = 0
+
+
+class _Broker:
+    def __init__(self) -> None:
+        self.order = None
+
+    def place_order(self, user, order, flag):
+        self.order = order
+        self.user = user
+        return "SEQ-SENT", 0
+
+
+def _intent() -> NetOrderIntent:
+    return NetOrderIntent(
+        symbol="TMF00",
+        current_net_qty=0,
+        target_net_qty=1,
+        delta_qty=1,
+        buy_sell="BUY",
+        qty=1,
+        is_risk_reducing=False,
+        price_hint=41000,
+    )
+
+
+def test_auto_mode_resolves_symbol_and_sends():
+    broker = _Broker()
+    tracker = RealFillTracker()
+    from src.live.trading_guard import TradingGuard
+    poller = FillPoller(TradingGuard())
+    seq = place_portfolio_net_order(
+        _intent(),
+        futures_account="TF123",
+        user_id="user-1",
+        max_net_lots=3,
+        broker=broker,
+        order_factory=_Order,
+        com_available=True,
+        tracker=tracker,
+        poller=poller,
+    )
+    assert seq == "SEQ-SENT"
+    assert broker.order.bstrStockNo == "TM0000"
+    assert broker.order.sBuySell == 0
+    assert broker.order.nQty == 1
+    assert broker.user == "user-1"
+    assert poller.active is True
+    assert poller.action_type == "entry"
+
+
+def test_symbol_resolution_error_is_not_swallowed(monkeypatch):
+    import run_backtest as rb
+
+    def _missing(symbol: str) -> str:
+        raise AttributeError(symbol)
+
+    monkeypatch.setattr(rb, "resolve_order_symbol", _missing)
+    with pytest.raises(AttributeError):
+        place_portfolio_net_order(
+            _intent(),
+            futures_account="TF123",
+            user_id="user-1",
+            max_net_lots=3,
+            broker=_Broker(),
+            order_factory=_Order,
+            com_available=True,
+        )

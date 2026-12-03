@@ -375,14 +375,25 @@ class TestCoordinatorEndToEndLiveSimulation:
                 log_dir=str(tmp_path / "live"),
                 bot_name=sp.sleeve_id,
             )
+        holder: dict = {}
+
+        def _exec(intent: NetOrderIntent):
+            if executor is None:
+                return None
+            seq = executor(intent)
+            if seq is not None and mode == "auto":
+                holder["coord"].acknowledge_simulated_fill()
+            return seq
+
         coord = PortfolioCoordinator(
             risk_config=cfg,
             specs=specs,
             sleeves=sleeves,
             state_dir=tmp_path / "portfolio",
             execution_mode=mode,
-            net_broker_executor=executor,
+            net_broker_executor=_exec if executor is not None else None,
         )
+        holder["coord"] = coord
         coord.start_all()
         return coord
 
