@@ -270,7 +270,6 @@ class TestRangeEntryAndImmediateBracketExits:
             strat,
             point_value=10,
             fill_mode="next_open",
-            cost_per_rt_twd=70.0,
             ambiguous_bar_policy="stop_first",
         )
         res = eng.run(bars)
@@ -291,7 +290,6 @@ class TestRegimeAndVolatilityGuards:
                 strat,
                 point_value=10,
                 fill_mode="next_open",
-                cost_per_rt_twd=70.0,
                 ambiguous_bar_policy="stop_first",
             )
             res = eng.run(bars)

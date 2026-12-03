@@ -46,7 +46,6 @@ regime_overlay:
   adx_strong: 30.0
   confirm_sessions: 2
   classify_interval: 3600
-  classify_day_session: true      # classify at both 04:58 NIGHT and 13:45 DAY close
   multipliers:
     trending-up:
       pullback_long: 1.0
@@ -71,9 +70,7 @@ regime_overlay:
       mean_reversion: 1.25
 
 streaming:
-  enabled: true                   # connect to scripts/news_bridge/stream_daemon.py
-  host: "127.0.0.1"
-  port: 18765
+  enabled: false                  # file gate only: signal.json + events.json
   risk_gate_enabled: true         # bearish risk_off clamps net long <= 0 (keeps shorts!)
   signal_path: "data/news_bridge/signal.json"
   events_path: "data/news_bridge/events.json"

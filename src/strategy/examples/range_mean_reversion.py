@@ -51,6 +51,17 @@ class RangeMeanReversionStrategy(BacktestStrategy):
     display_name = "RangeMeanReversion"
     kline_type = 0      # minute K-line
     kline_minute = 60   # 1H default (also supports 15m via kline_minute=15)
+    # #411 persists only names listed here. Constructor knobs stay out.
+    STATE_FIELDS = (
+        "_position_side",
+        "_entry_price",
+        "_signal_atr",
+        "_stop_price",
+        "_target_price",
+        "_bars_held",
+        "_was_in_position",
+        "_cooldown_elapsed",
+    )
 
     def __init__(
         self,
