@@ -884,6 +884,35 @@ def _deployed_constructor_params(runner) -> dict | None:
     return out
 
 
+def saturday_sample_decision(*, auto_run, live_trades, min_design, fallback_on,
+                             has_strategy, structural_only, lane_on, memory_on):
+    """D12 fill, forward memory, and lane launch. Otherwise master."""
+    thin = min_design > 0 and live_trades < min_design
+    defer_d12 = thin and fallback_on and has_strategy and not structural_only
+    master_skip = thin and auto_run and not defer_d12
+    launch = (auto_run and not defer_d12 and not master_skip
+              and (structural_only or lane_on))
+    return {
+        "defer_d12": bool(defer_d12),
+        "run_memory": bool(memory_on and not master_skip),
+        "master_skip": bool(master_skip),
+        "launch": bool(launch),
+    }
+
+
+def _design_floor_text(n, minimum, *, manual=False) -> str:
+    if manual:
+        return (
+            "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
+            f"below min_design_trades ({n}/{minimum}), manual override")
+    return (
+        f"🧬 EVO: 設計窗只有 {n} 筆交易，未達 "
+        f"min_design_trades={minimum}，本次不呼叫 AI，水位線不變。\n"
+        f"waiting for sample: {n}/{minimum}\n"
+        f"Design window has {n} trades, below "
+        f"min_design_trades={minimum}. No AI plan call; watermark unchanged.")
+
+
 def _refresh_offthread_sample(*, context: str, source_section: str,
                               preamble: str, snapshot: dict | None) -> dict:
     """D12 backtest and forward-memory refresh. Evolution worker only.
@@ -922,21 +951,15 @@ def _refresh_offthread_sample(*, context: str, source_section: str,
         used = origin == "backtest_fallback" and len(trades) >= min_design
         sample_n = len(trades) if used else int(d12["live_count"])
         if min_design > 0 and sample_n < min_design:
-            if d12.get("auto_run"):
-                out["skip"] = (
-                    f"🧬 EVO: 設計窗只有 {sample_n} 筆交易，未達 "
-                    f"min_design_trades={min_design}，本次不呼叫 AI，水位線不變。\n"
-                    f"waiting for sample: {sample_n}/{min_design}\n"
-                    f"Design window has {sample_n} trades, below "
-                    f"min_design_trades={min_design}. No AI plan call; "
-                    f"watermark unchanged.")
+            manual = not d12.get("auto_run")
+            text = _design_floor_text(sample_n, min_design, manual=manual)
+            if manual:
+                out["notes"].append(text)
+            else:
+                out["skip"] = text
                 out["status"] = (
                     f"🧬 EVO: waiting for sample: {sample_n}/{min_design}")
                 return out
-            out["notes"].append(
-                "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
-                f"below min_design_trades ({sample_n}/{min_design}), "
-                f"manual override")
         if used:
             lines = review_payload.trade_lines(trades)
             new_rule = plan_sample_rule(len(trades), len(lines))
@@ -7285,22 +7308,12 @@ class BacktestApp:
                 _remember("skip", reason_kind="no_design_window", reason=msg)
                 return
 
-            # D4: Saturday / automatic runs do not spend a plan call on a
-            # design window below min_design_trades. Default 30
-            # (fitness.MIN_TRADES) applies to that path only. 0 disables
-            # the check. The manual Evolve button is exempt: it logs an
-            # override line and continues into the plan call. Fitness math
-            # is unchanged, and the automatic return does not advance the
-            # watermark.
             from src.evolution.fitness import MIN_TRADES
+            from src.evolution.structural_lane import lane_config_from_settings
 
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
                 MIN_TRADES)
-            # cut_idx stays the live design/holdout split (context, watermark,
-            # history). The backtest count is applied on the evolution worker,
-            # never on this Tk thread.
-            _design_n = cut_idx
             _live_r = getattr(self, "_live_runner", None)
             _snap_bars = (
                 list(_live_r.get_bars())
@@ -7313,33 +7326,25 @@ class BacktestApp:
             _holdout_cut = (
                 _snap_bars[-1].dt - timedelta(days=holdout_days)
                 if _snap_bars else None)
-            # The lane stays behind the live sample floor, so a thin
-            # sample is never this Saturday's structural run.
-            _lane_blocks_d12 = structural_only
-            _defer_d12 = (
-                min_design > 0
-                and cut_idx < min_design
-                and self._settings.get("evolution_backtest_design_fallback", True)
-                and _evo_cls is not None
-                and not _lane_blocks_d12
+            _evo = self._settings
+            _sample = saturday_sample_decision(
+                auto_run=auto_run, live_trades=cut_idx, min_design=min_design,
+                fallback_on=_evo.get("evolution_backtest_design_fallback", True),
+                has_strategy=_evo_cls is not None,
+                structural_only=structural_only,
+                lane_on=bool(lane_config_from_settings(_evo).get("enabled")),
+                memory_on=bool(
+                    _evo.get("evolution_forward_memory_enabled", True) and bot_dir),
             )
-            if min_design > 0 and _design_n < min_design and not _defer_d12:
+            if min_design > 0 and cut_idx < min_design and not _sample["defer_d12"]:
                 if not auto_run:
                     self._append_chat(
                         "system",
-                        "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
-                        f"below min_design_trades ({_design_n}/{min_design}), "
-                        f"manual override")
+                        _design_floor_text(cut_idx, min_design, manual=True))
                 else:
-                    msg = (
-                        f"🧬 EVO: 設計窗只有 {_design_n} 筆交易，未達 "
-                        f"min_design_trades={min_design}，本次不呼叫 AI，水位線不變。\n"
-                        f"waiting for sample: {_design_n}/{min_design}\n"
-                        f"Design window has {_design_n} trades, below "
-                        f"min_design_trades={min_design}. No AI plan call; "
-                        f"watermark unchanged.")
+                    msg = _design_floor_text(cut_idx, min_design)
                     self.set_status(
-                        f"🧬 EVO: waiting for sample: {_design_n}/{min_design}")
+                        f"🧬 EVO: waiting for sample: {cut_idx}/{min_design}")
                     self._append_chat("system", msg)
                     if _discord is not None and _discord.enabled:
                         try:
@@ -7349,9 +7354,6 @@ class BacktestApp:
                     _remember("skip", reason_kind="min_design_trades", reason=msg)
                     return
 
-            # Rebuild the metrics report from live design trades. The worker
-            # replaces this report when the off-thread D12 sample is used.
-            # Holdout trades stay out of the prompt.
             design_known = result.trades[:cut_idx]
             d_eq, d_cum = [], 0
             for t in design_known:
@@ -7370,22 +7372,19 @@ class BacktestApp:
                 design_upto=cut_idx, holdout_count=holdout_count,
                 holdout_days=holdout_days)
 
-            # Bars, holdout cut, and settings are snapshotted here. The
-            # backtest and the memory rescore run on the evolution worker.
+            _report_title = (
+                f"{result.strategy_name} — 設計窗 design window (holdout excluded)")
+            _sample_rule = plan_sample_rule(cut_idx, len(sent_lines))
             _sample_snapshot = {
                 "sent_lines": list(sent_lines),
-                "design_n": _design_n,
-                "sample_rule": plan_sample_rule(_design_n, len(sent_lines)),
+                "sample_rule": _sample_rule,
                 "report": report,
-                "report_title": (
-                    f"{result.strategy_name} — 設計窗 design window "
-                    f"(holdout excluded)"),
+                "report_title": _report_title,
                 "capital_base": self._evolution_capital_base(),
-                "settings": dict(self._settings),
                 "d12": None,
                 "memory": None,
             }
-            if _defer_d12:
+            if _sample["defer_d12"]:
                 _sample_snapshot["d12"] = {
                     "live_trades": list(result.trades[:cut_idx]),
                     "strategy_cls": _evo_cls,
@@ -7397,8 +7396,7 @@ class BacktestApp:
                     "auto_run": auto_run,
                     "live_count": cut_idx,
                 }
-            if (self._settings.get("evolution_forward_memory_enabled", True)
-                    and bot_dir):
+            if _sample["run_memory"]:
                 _sample_snapshot["memory"] = {
                     "bot_dir": bot_dir,
                     "bars": list(_snap_bars),
@@ -7422,7 +7420,7 @@ class BacktestApp:
                 f"4. **演化計畫 Evolution plan** — EXACTLY ONE concrete change: one "
                 f"parameter (state old → new value) OR one structural change. MANDATORY: "
                 f"scan the trade list and estimate \"removes ~N losers, ~M winners\". "
-                f"{plan_sample_rule(_design_n, len(sent_lines))}\n"
+                f"{_sample_rule}\n"
                 f"5. **驗證與回退 Validation & revert** — how to verify the change "
                 f"(backtest period, which metric must improve by how much) and the "
                 f"condition under which to revert.\n\n"
@@ -7462,13 +7460,9 @@ class BacktestApp:
             _use_grid = auto and grid_search_applies(
                 _evo_cls, _evo_source,
                 self._settings.get("evolution_gate_raw") or {})
-            from src.evolution.structural_lane import lane_config_from_settings
-            _lane_on = bool(
-                lane_config_from_settings(self._settings).get("enabled"))
             launched = False
             if (auto and est <= self._REVIEW_SINGLE_SHOT_CHAR_LIMIT
-                    and auto_run and not _sample_snapshot.get("d12")
-                    and (structural_only or _lane_on)):
+                    and _sample["launch"]):
                 # The monthly structural turn is a different lane from
                 # the knob grid. It uses the same in-process guard
                 # (guard_held) and the same history append. A class
