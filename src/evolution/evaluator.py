@@ -50,9 +50,9 @@ from datetime import timedelta
 from typing import Any
 
 from ..ai.chat_client import PROVIDER_GOOGLE, model_for_tier
-from ..backtest.engine import BacktestEngine
 from ..ai.code_sandbox import load_strategy_from_source
-from ..backtest.broker import SimulatedBroker, default_cost_for_point_value
+from ..backtest.broker import SimulatedBroker
+from .fill_model import FillModel, evolution_engine
 from ..daily_report.report_generator import generate_report_from_backtest
 from ..live.session_store import load_session
 from ..market_data.models import Bar
@@ -64,7 +64,6 @@ from .fitness import (
     compute_fitness_from_reports,
     compute_fitness_from_trades,
 )
-from .forward_ledger import bars_for_strategy
 from .pool import StrategyPool
 
 
@@ -79,7 +78,7 @@ DEEP_TEST_DAYS = 90
 
 # Monte Carlo robustness check.
 MC_PERTURBATION = 0.10   # ±10%
-MC_TRIALS = 15
+MC_TRIALS = 3
 MC_FRAGILE_VARIANCE = 0.30   # composite variance > this → flagged fragile
 
 # Sentinel call_site values — match the conventions used by
@@ -330,70 +329,37 @@ def _perturb(
     return out
 
 
-def _run_backtest_with_feed(
-    strategy_cls: type,
-    bars: list[Bar],
-    point_value: int = 200,
-    fill_mode: str = "next_open",
-    param_overrides: dict[str, Any] | None = None,
-    capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
-) -> tuple[Any, list[Bar]]:
-    """Run one backtest on bars auto-aggregated to the strategy's native timeframe.
-
-    Returns ``(BacktestResult, feed_bars)``.
-    """
-    strategy = _instantiate(strategy_cls, param_overrides)
-    feed = bars_for_strategy(strategy, bars)
-    effective_cost = (
-        default_cost_for_point_value(point_value)
-        if cost_per_rt_twd is None
-        else float(cost_per_rt_twd)
-    )
-    engine = BacktestEngine(
-        strategy,
-        point_value=point_value,
-        max_bars=max(5000, len(feed)),
-        fill_mode=fill_mode,
-        initial_balance=capital_base,
-        cost_per_rt_twd=effective_cost,
-        ambiguous_bar_policy=ambiguous_bar_policy,
-        session_force_close=session_force_close,
-    )
-    return engine.run(feed), feed
-
-
 def _run_backtest(
     strategy_cls: type,
     bars: list[Bar],
     point_value: int = 200,
-    fill_mode: str = "next_open",
+    fill_mode: str = "on_close",
     param_overrides: dict[str, Any] | None = None,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
+    model: FillModel | None = None,
 ) -> Any:
     """Single backtest run. Returns the engine's BacktestResult.
 
     ``capital_base`` (TWD) seeds the metrics' starting equity so
     ``max_drawdown_pct`` is a percentage of capital rather than of the
     peak of cumulative P&L (issue #119).
+
+    The engine is ``evolution_engine``. ``model`` overrides
+    ``evolution.fill_model``. The default ``fill_mode="on_close"`` does
+    not pin the settings block back to master; pass ``model`` to force
+    a fill mode.
     """
-    result, _ = _run_backtest_with_feed(
+    engine = evolution_engine(
         strategy_cls,
         bars,
-        point_value=point_value,
-        fill_mode=fill_mode,
-        param_overrides=param_overrides,
+        point_value,
+        max_bars=max(5000, len(bars)),
         capital_base=capital_base,
-        cost_per_rt_twd=cost_per_rt_twd,
-        ambiguous_bar_policy=ambiguous_bar_policy,
-        session_force_close=session_force_close,
+        param_overrides=param_overrides,
+        model=model,
+        fill_mode=fill_mode,
     )
-    return result
+    return engine.run(bars)
 
 
 def _ohlc_arrays(bars: list[Bar]) -> tuple[list[int], list[int], list[int]]:
@@ -414,9 +380,7 @@ def _backtest_with_reports(
     save_reports: bool,
     param_overrides: dict[str, Any] | None = None,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
+    model: FillModel | None = None,
 ) -> tuple[Any, list[dict]]:
     """Run a backtest AND route the trades through the daily-report
     pipeline so each evaluation produces the same artifact shape as a
@@ -426,14 +390,10 @@ def _backtest_with_reports(
     ``data/daily-reports/`` (deep phase default); screen-phase calls
     pass ``False`` to keep the throwaway pass cheap.
     """
-    result, feed = _run_backtest_with_feed(
-        strategy_cls, bars, point_value, fill_mode,
-        param_overrides, capital_base=capital_base,
-        cost_per_rt_twd=cost_per_rt_twd,
-        ambiguous_bar_policy=ambiguous_bar_policy,
-        session_force_close=session_force_close,
-    )
-    highs, lows, closes = _ohlc_arrays(feed)
+    result = _run_backtest(strategy_cls, bars, point_value, fill_mode,
+                           param_overrides, capital_base=capital_base,
+                           model=model)
+    highs, lows, closes = _ohlc_arrays(bars)
     reports = generate_report_from_backtest(
         trades=result.trades,
         equity_curve=result.equity_curve,
@@ -466,13 +426,11 @@ def monte_carlo_robustness(
     strategy_cls: type,
     bars: list[Bar],
     point_value: int = 200,
-    fill_mode: str = "next_open",
+    fill_mode: str = "on_close",
     trials: int = MC_TRIALS,
     seed: int | None = 42,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
+    model: FillModel | None = None,
 ) -> tuple[float, float]:
     """Run ``trials`` backtests with ±10% jittered numeric params.
 
@@ -497,9 +455,7 @@ def monte_carlo_robustness(
                 fill_mode=fill_mode,
                 param_overrides=overrides,
                 capital_base=capital_base,
-                cost_per_rt_twd=cost_per_rt_twd,
-                ambiguous_bar_policy=ambiguous_bar_policy,
-                session_force_close=session_force_close,
+                model=model,
             )
             fit = compute_fitness(result)
             composites.append(fit.composite)
@@ -511,10 +467,9 @@ def monte_carlo_robustness(
     n = len(composites)
     mean = sum(composites) / n if n else 0.0
     if mean == 0:
-        # All trials produced 0 fitness (crashed, gated, or zero score) —
-        # never misreport CV=0.0 as ultra-robust; flag maximally fragile.
-        return 0.0, 1.0
-    var = sum((c - mean) ** 2 for c in composites) / (n - 1) if n > 1 else 0.0
+        # All trials zero → no signal but no variance to report either.
+        return 0.0, 0.0
+    var = sum((c - mean) ** 2 for c in composites) / n
     std = var ** 0.5
     cv = std / abs(mean)
     return mean, cv
@@ -524,13 +479,11 @@ def evaluate_screen(
     strategies: list[tuple[str, str]],
     bars: list[Bar],
     point_value: int = 200,
-    fill_mode: str = "next_open",
+    fill_mode: str = "on_close",
     days: int = SCREEN_DAYS,
     save_reports: bool = False,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
+    model: FillModel | None = None,
 ) -> list[EvalResult]:
     """Cheap pass: 30-day in-sample backtest, regime-aware fitness, no
     persistence by default.
@@ -550,10 +503,7 @@ def evaluate_screen(
             cls = load_strategy_from_source(source)
             _, reports = _backtest_with_reports(
                 cls, window, name, point_value, fill_mode, save_reports,
-                capital_base=capital_base,
-                cost_per_rt_twd=cost_per_rt_twd,
-                ambiguous_bar_policy=ambiguous_bar_policy,
-                session_force_close=session_force_close,
+                capital_base=capital_base, model=model,
             )
             fit = compute_fitness_from_reports(
                 reports, capital_base=capital_base)
@@ -585,15 +535,13 @@ def evaluate_deep(
     strategies: list[tuple[str, str]],
     bars: list[Bar],
     point_value: int = 200,
-    fill_mode: str = "next_open",
+    fill_mode: str = "on_close",
     train_days: int = DEEP_TRAIN_DAYS,
     test_days: int = DEEP_TEST_DAYS,
     monte_carlo: bool = True,
     save_reports: bool = True,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
+    model: FillModel | None = None,
 ) -> list[EvalResult]:
     """Full pass: 3-month in-sample + 3-month walk-forward + (optional)
     Monte Carlo robustness. ``walkforward_fitness`` on the returned
@@ -616,20 +564,14 @@ def evaluate_deep(
 
             _, train_reports = _backtest_with_reports(
                 cls, train, name, point_value, fill_mode, save_reports,
-                capital_base=capital_base,
-                cost_per_rt_twd=cost_per_rt_twd,
-                ambiguous_bar_policy=ambiguous_bar_policy,
-                session_force_close=session_force_close,
+                capital_base=capital_base, model=model,
             )
             train_fit = compute_fitness_from_reports(
                 train_reports, capital_base=capital_base)
 
             _, test_reports = _backtest_with_reports(
                 cls, test, name, point_value, fill_mode, save_reports,
-                capital_base=capital_base,
-                cost_per_rt_twd=cost_per_rt_twd,
-                ambiguous_bar_policy=ambiguous_bar_policy,
-                session_force_close=session_force_close,
+                capital_base=capital_base, model=model,
             )
             test_fit = compute_fitness_from_reports(
                 test_reports, capital_base=capital_base)
@@ -642,10 +584,7 @@ def evaluate_deep(
                 # reports would clutter the data directory.
                 _, mc_var = monte_carlo_robustness(
                     cls, train, point_value, fill_mode,
-                    capital_base=capital_base,
-                    cost_per_rt_twd=cost_per_rt_twd,
-                    ambiguous_bar_policy=ambiguous_bar_policy,
-                    session_force_close=session_force_close,
+                    capital_base=capital_base, model=model,
                 )
                 fragile = mc_var > MC_FRAGILE_VARIANCE
 

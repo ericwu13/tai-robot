@@ -7724,12 +7724,7 @@ class BacktestApp:
                     def _span(bs):
                         return (bs[-1].dt - bs[0].dt) if len(bs) >= 2 else timedelta(0)
                     if csv_bars and _span(csv_bars) >= _span(mem_bars):
-                        # D14 fix: aggregate 1-min CSVs to single-TF strategy's
-                        # native interval (BacktestEngine only aggregates when
-                        # htf_intervals is non-empty).
-                        from src.evolution.forward_ledger import bars_for_strategy
-                        agg_bars = bars_for_strategy(baseline_cls, csv_bars)
-                        return agg_bars, "bot 1m CSV history (aggregated)"
+                        return csv_bars, "bot 1m CSV history"
                     return mem_bars, "in-memory session bars"
                 return list(self._last_bars or []), "last backtest dataset"
             display_name = self.strategy_var.get()
@@ -13225,11 +13220,16 @@ class BacktestApp:
                 _log(f"FILL TIMEOUT RESTORED: Discord notify failed: "
                      f"[{type(exc).__name__}] {exc}")
 
-    def _cancel_resting_order_by_seq(self, seq_no: str) -> None:
-        """Best-effort CancelOrderBySeqNo for a timed-out resting ROD limit order."""
+    def _cancel_resting_order_by_seq(self, seq_no: str) -> bool:
+        """CancelOrderBySeqNo for a timed-out resting ROD limit.
+
+        Returns True only when the broker acks the cancel (code 0).
+        Anything else, including no COM, is not an ack. The poller
+        halts either way and does not assume the limit filled.
+        """
         seq = str(seq_no or "").strip()
         if not seq or not _com_available or skO is None or not self._futures_account:
-            return
+            return False
         try:
             user_id = self.login_user_var.get().strip()
             msg, code = _broker.cancel_order_by_seq(
@@ -13237,16 +13237,68 @@ class BacktestApp:
             _log(f"CANCEL ORDER: seq={seq} code={code} message={msg}")
             self._log_order_decision(
                 "REAL_ORDER_CANCEL_SENT", f"seq={seq} code={code} msg={msg}")
+            try:
+                return int(code) == 0
+            except (TypeError, ValueError):
+                return False
         except Exception as exc:
             _log(f"CANCEL ORDER ERROR: seq={seq} [{type(exc).__name__}] {exc}")
+            return False
+
+    def _discard_unfilled_sim_entry(self, seq: str = "") -> None:
+        """Drop the placeholder sim position after a rejected entry.
+
+        The sim fills before the broker reports the order. A cancel or
+        error means that lot never opened. Leaving it open makes the
+        next exit a real order against a flat account. A seq that is
+        already stamped on a different open position is left alone.
+        """
+        runner = getattr(self, "_live_runner", None)
+        broker = getattr(runner, "broker", None) if runner is not None else None
+        if broker is None:
+            return
+        stamped = str(getattr(broker, "entry_order_seq", "") or "")
+        seq = str(seq or "").strip()
+        if seq and stamped and stamped != seq:
+            _log(f"SIM UNWIND skipped: open seq={stamped} rejected seq={seq}")
+            return
+        size = getattr(broker, "position_size", 0)
+        open_pos = (
+            not isinstance(size, bool)
+            and isinstance(size, (int, float))
+            and size > 0
+        )
+        if open_pos:
+            for name, value in (
+                ("position_size", 0),
+                ("position_side", None),
+                ("entry_price", 0),
+                ("entry_tag", ""),
+                ("entry_strategy", ""),
+                ("real_entry_price", 0),
+                ("real_entry_dt", ""),
+                ("entry_order_seq", ""),
+                ("entry_seq_tracked", False),
+                ("pending_exit_order_seq", ""),
+                ("pending_real_exit_price", None),
+                ("pending_real_exit_dt", ""),
+            ):
+                if hasattr(broker, name):
+                    try:
+                        setattr(broker, name, value)
+                    except Exception as exc:
+                        _log(f"SIM UNWIND: could not clear {name}: "
+                             f"[{type(exc).__name__}] {exc}")
+        for name in ("_pending_exits", "_pending_entries", "_pending_market_closes"):
+            pending = getattr(broker, name, None)
+            if hasattr(pending, "clear"):
+                pending.clear()
 
     def _on_real_order_rejected(self, rej) -> None:
-        """Handle OnNewData cancel ('C') or error ('Y') row for our order."""
+        """Handle an OnNewData cancel ('C') or error ('Y') for our order."""
         reason = f"type={rej.row_type} err={rej.order_err}"
-        _log(f"REAL ORDER REJECTED/CANCELLED: {rej.action_type} seq={rej.seq_no} ({reason})")
-        self._log_order_decision(
-            "REAL_ORDER_REJECTED",
-            f"{rej.action_type} seq={rej.seq_no} {reason}")
+        _log(f"REAL ORDER REJECTED/CANCELLED: {rej.action_type} "
+             f"seq={rej.seq_no} ({reason})")
         res = self._fill_poller.on_order_rejected(rej.seq_no, reason)
         if res is None:
             return
@@ -13256,28 +13308,25 @@ class BacktestApp:
             except Exception:
                 pass
             self._fill_poll_timer_id = None
-        self._live_log_msg(res.message, "exit")
-        if res.position_unknown:
-            self._trading_mode = res.new_trading_mode
-            if self._live_runner is not None:
-                self._live_runner.trading_mode = res.new_trading_mode
-                self._live_runner.broker.trade_source = _mode_to_source(res.new_trading_mode)
-            if hasattr(self, "trading_mode_var"):
-                self.trading_mode_var.set("\u26a0 半自動 Semi-Auto (降級 downgraded)")
+        self._apply_fill_result(res, "rejected")
 
-    def _on_fill_timeout(self) -> None:
-        """Called when fill confirmation times out — downgrade to semi-auto."""
-        self._fill_poll_timer_id = None
-        result = self._fill_poller.timeout()
+    def _apply_fill_result(self, result, source: str) -> None:
+        """Apply a fill-timeout or order-rejection result.
 
+        ``source`` is ``"timeout"`` or ``"rejected"``. Both paths update
+        the mode, the runner, and the restore marker, then beep. A
+        position-unknown result halts (the guard already did) and sends
+        the same Discord notice. A rejected entry downgrades without
+        halting and drops the phantom sim position.
+        """
         prior_mode = self._trading_mode
         self._trading_mode = result.new_trading_mode
-        # Keep LiveRunner/broker in sync with the forced downgrade —
-        # direct assignment (not _apply_mode_switch) because a safety
-        # downgrade must always apply regardless of switch gates.
+        # Direct assignment, not _apply_mode_switch: a safety downgrade
+        # must apply regardless of the switch gates.
         if self._live_runner is not None:
             self._live_runner.trading_mode = result.new_trading_mode
-            self._live_runner.broker.trade_source = _mode_to_source(result.new_trading_mode)
+            self._live_runner.broker.trade_source = _mode_to_source(
+                result.new_trading_mode)
         self.trading_mode_var.set("\u26a0 半自動 Semi-Auto (降級 downgraded)")
         # One marker, and only for the downgrade that just left auto.
         # A second timeout, a resumed book, or a blank seq clears it
@@ -13292,28 +13341,57 @@ class BacktestApp:
 
         self._live_log_msg(result.message, "exit")
         if result.position_unknown:
-            # Shared book: nothing was assumed, the guard is halted.
+            tag = ("REAL_ORDER_REJECTED_POSITION_UNKNOWN"
+                   if source == "rejected"
+                   else "FILL_TIMEOUT_POSITION_UNKNOWN")
+            why = "rejected" if source == "rejected" else "timeout"
             self._log_order_decision(
-                "FILL_TIMEOUT_POSITION_UNKNOWN",
-                f"{result.action_type} seq={result.order_seq or '?'} timeout "
+                tag,
+                f"{result.action_type} seq={result.order_seq or '?'} {why} "
                 f"{result.timeout_seconds:.0f}s → halted, {result.new_trading_mode}")
             _log(f"FILL POLL HALT: {result.message}")
             if _discord and _discord.enabled:
+                kind = getattr(result, "unknown_kind", "") or ""
                 _discord.fill_timeout_position_unknown(
-                    result.action_type, result.timeout_seconds, result.order_seq)
+                    result.action_type, result.timeout_seconds, result.order_seq,
+                    **({"kind": kind} if kind else {}))
+        elif source == "rejected" and result.action_type == "entry":
+            self._discard_unfilled_sim_entry(result.order_seq)
+            self._log_order_decision(
+                "REAL_ORDER_REJECTED",
+                f"entry seq={result.order_seq or '?'} cancelled/rejected "
+                f"→ {result.new_trading_mode}, sim entry unwound")
+            _log(f"REAL ORDER REJECTED ENTRY: {result.message}")
+            if _discord and _discord.enabled:
+                notify = getattr(_discord, "notify", None)
+                if callable(notify):
+                    notify(
+                        "⚠️ **進場委託取消 Entry Rejected** "
+                        f"(seq `{result.order_seq or '?'}`)\n"
+                        "未成交，模擬持倉已解除，已降級為半自動 "
+                        "Entry was not filled. Simulated position unwound. "
+                        "Downgraded to semi-auto.",
+                        priority=True,
+                    )
         else:
             self._log_order_decision(
                 "FILL_TIMEOUT_DOWNGRADE",
                 f"{result.action_type} timeout {result.timeout_seconds:.0f}s → {result.new_trading_mode}")
             _log(f"FILL POLL DOWNGRADE: {result.message}")
             if _discord and _discord.enabled:
-                _discord.fill_timeout_downgrade(result.action_type, result.timeout_seconds)
+                _discord.fill_timeout_downgrade(
+                    result.action_type, result.timeout_seconds)
 
         try:
             import winsound
             winsound.MessageBeep(winsound.MB_ICONHAND)
         except Exception:
             pass
+
+    def _on_fill_timeout(self) -> None:
+        """Called when fill confirmation times out — downgrade to semi-auto."""
+        self._fill_poll_timer_id = None
+        self._apply_fill_result(self._fill_poller.timeout(), "timeout")
 
     # ── Manual order buttons ──
 

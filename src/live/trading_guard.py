@@ -206,7 +206,7 @@ class TradingGuard:
         self._deferred_close = None  # discard — system is halting
 
     def on_position_unknown(self, reason: str) -> None:
-        """Shared book, or a limit exit cancelled on timeout: the fill
+        """Shared book, a limit-exit timeout, or a rejected exit: the fill
         was not proven either way.
 
         Blocks every real order. ``real_entry_confirmed`` is cleared, so

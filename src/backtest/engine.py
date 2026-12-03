@@ -6,7 +6,6 @@ from datetime import timedelta
 
 from ..market_data.models import Bar
 from ..market_data.data_store import DataStore
-from ..market_data.sessions import is_last_bar_of_session
 from ..live.bar_aggregator import BarAggregator
 from .broker import SimulatedBroker
 from .strategy import BacktestStrategy
@@ -105,9 +104,8 @@ class BacktestEngine:
         max_bars: int = 5000,
         fill_mode: str = "on_close",
         initial_balance: int = 0,
-        cost_per_rt_twd: float = 0.0,
+        cost_enabled: bool = False,
         ambiguous_bar_policy: str = "limit_first",
-        session_force_close: bool = False,
     ):
         # Starting equity the drawdown PERCENTAGE is measured against.
         # 0 (the default) keeps every pre-existing backtest byte-identical:
@@ -117,12 +115,11 @@ class BacktestEngine:
         # evolution pipeline passes ``evolution.capital_base_twd`` so its
         # dd% is a real percentage of capital (issue #119).
         self.initial_balance = int(initial_balance)
-        self.session_force_close: bool = bool(session_force_close)
         self.strategy = strategy
         self.broker = SimulatedBroker(
             point_value=point_value,
             fill_mode=fill_mode,
-            cost_per_rt_twd=cost_per_rt_twd,
+            cost_enabled=cost_enabled,
             ambiguous_bar_policy=ambiguous_bar_policy,
         )
         self.broker.trade_source = "backtest"
@@ -191,25 +188,6 @@ class BacktestEngine:
                 return False
         return True
 
-    def _session_interval_minutes(self, bars: list[Bar]) -> int:
-        """Return intraday bar interval in minutes for session-end checks, or 0 for daily+."""
-        if getattr(self.strategy, "kline_type", 0) != 0:
-            return 0
-        if bars and getattr(bars[0], "interval", 0):
-            iv_sec = int(bars[0].interval)
-            if iv_sec >= 86400:
-                return 0
-            if iv_sec >= 60:
-                return iv_sec // 60
-        km = int(getattr(self.strategy, "kline_minute", 0) or 0)
-        if km > 0:
-            return km
-        if len(bars) >= 2 and bars[0].dt and bars[1].dt:
-            diff_min = int((bars[1].dt - bars[0].dt).total_seconds() // 60)
-            if 0 < diff_min < 1440:
-                return diff_min
-        return 0
-
     def run(self, bars: list[Bar]) -> BacktestResult:
         required = self.strategy.required_bars()
         ctx = self.broker.context
@@ -220,9 +198,6 @@ class BacktestEngine:
         # available without breaking existing tests that pass primary
         # bars directly (e.g. H4 fixtures).
         bars = self._prepare_bars(bars)
-        session_iv_min = (
-            self._session_interval_minutes(bars) if self.session_force_close else 0
-        )
 
         for i, bar in enumerate(bars):
             self.data_store.add_bar(bar)
@@ -267,14 +242,6 @@ class BacktestEngine:
 
             # Process market closes (and, in on_close mode, fill entries)
             self.broker.on_bar_close(i, bar.close, bar_close_dt)
-
-            # Session-end force-close parity (matches LiveRunner session flatten)
-            if (self.session_force_close
-                    and session_iv_min > 0
-                    and bar.dt is not None
-                    and self.broker.position_size > 0
-                    and is_last_bar_of_session(bar.dt, session_iv_min)):
-                self.broker.force_close(i, bar.close, bar_close_dt)
 
         # Force close any open position at end of data
         if bars:
