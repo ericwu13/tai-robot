@@ -514,12 +514,33 @@ class DiscordNotifier:
         )
 
     def fill_timeout_position_unknown(self, action_type: str, timeout_s: float,
-                                      order_seq: str) -> None:
+                                      order_seq: str, *, kind: str = "") -> None:
         """Shared book: no own fill row, so nothing was assumed.
 
         Sibling of :meth:`fill_timeout_downgrade`. Real orders stay halted
-        until a person checks the account and redeploys.
+        until a person checks the account and redeploys. ``kind=""`` keeps
+        this shared-book text. ``limit_exit`` / ``rejected_exit`` do not.
         """
+        if kind in ("limit_exit", "rejected_exit"):
+            seq = order_seq or "?"
+            if kind == "rejected_exit":
+                where = f"({action_type}, seq `{seq}`)"
+                detail = (
+                    "出場委託被拒或取消，成交未確認 Exit order was rejected "
+                    "or cancelled; the fill is not confirmed.")
+            else:
+                where = f"({action_type}, {timeout_s:.0f}s, seq `{seq}`)"
+                detail = (
+                    "取消要求已送出但未確認 Cancel request was sent but "
+                    "not confirmed.")
+            self._send(
+                f"{self._header()}\n"
+                f"🛑 **持倉未知 Position Unknown** {where}\n"
+                f"{detail} 持倉未知，實單已停止 Position UNKNOWN, real "
+                f"orders halted.",
+                priority=True,
+            )
+            return
         self._send(
             f"{self._header()}\n"
             f"🛑 **持倉未知 Position Unknown** ({action_type}, "

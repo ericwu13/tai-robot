@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 
 from ..market_data.models import Bar, Direction
 from ..market_data.data_store import DataStore
 from ..strategy.base import AbstractStrategy
 from .broker import BrokerContext, OrderSide
+
+
+def _constructor_param_names(cls) -> frozenset[str]:
+    """Named ``__init__`` parameters. These are configuration, not runtime state."""
+    try:
+        sig = inspect.signature(cls.__init__)
+    except (TypeError, ValueError):
+        return frozenset()
+    names: list[str] = []
+    for name, param in sig.parameters.items():
+        if name == "self":
+            continue
+        if param.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            continue
+        names.append(name)
+    return frozenset(names)
 
 
 class BacktestStrategy(ABC):
@@ -28,6 +48,12 @@ class BacktestStrategy(ABC):
     # by default — single-TF strategies pay zero MTF overhead. Each value
     # must be larger than and an exact multiple of the primary interval.
     htf_intervals: list[int] = []
+
+    # Runtime fields persisted across a restart. Empty means nothing is
+    # saved: constructor knobs (``slow``, ``atr_stop_mult``, ``sl_offset``,
+    # ``cooldown_bars``) stay out unless a subclass names them here, and
+    # even then ``restore_state`` refuses a constructor parameter.
+    STATE_FIELDS: tuple[str, ...] = ()
 
     @abstractmethod
     def on_bar(self, bar: Bar, data_store: DataStore, broker: BrokerContext) -> None:
@@ -50,52 +76,45 @@ class BacktestStrategy(ABC):
     def name(self) -> str:
         return self.__class__.__name__
 
-    # Runtime state attribute hints persisted across bot restarts so
-    # open-position stops/sides are never silently disarmed on resume.
-    _STATE_KEY_TOKENS = (
-        "side", "stop", "trail", "sl", "tp", "target", "entered",
-        "entry_price", "entry_bar", "bars_held", "cooldown",
-        "peak", "trough", "highest", "lowest", "locked", "signal_atr",
-        "in_position",
-    )
-
     def get_state(self) -> dict:
-        """Return JSON-serializable runtime position/stop state for restart persistence.
+        """JSON-serializable runtime state for the names in ``STATE_FIELDS``.
 
-        Captures any ``OrderSide`` attribute and any primitive runtime state
-        attribute matching ``_STATE_KEY_TOKENS`` (excluding static config
-        knobs like ``atr_stop_mult``, ``ema_period``, ``atr_period``, etc.).
-        Subclasses may override to customize persisted fields.
+        ``OrderSide`` values are encoded as ``{"__enum__": "OrderSide",
+        "value": ...}``. Constructor parameters are omitted. The base
+        class declares no fields and returns ``{}``.
         """
+        blocked = _constructor_param_names(type(self))
         out: dict = {}
-        for k, v in self.__dict__.items():
-            if isinstance(v, OrderSide):
-                out[k] = {"__enum__": "OrderSide", "value": v.value}
+        for name in self.STATE_FIELDS:
+            if name in blocked or not hasattr(self, name):
                 continue
-            lk = k.lower()
-            # Skip static configuration parameters (periods / multipliers / ratios / limits)
-            if any(tok in lk for tok in ("period", "mult", "ratio", "std", "max_", "min_", "lookback", "window", "thresh")):
-                continue
-            if not any(tok in lk for tok in self._STATE_KEY_TOKENS):
-                continue
-            if v is None or isinstance(v, (bool, int, float, str)):
-                out[k] = v
+            value = getattr(self, name)
+            if isinstance(value, OrderSide):
+                out[name] = {"__enum__": "OrderSide", "value": value.value}
+            elif value is None or isinstance(value, (bool, int, float, str)):
+                out[name] = value
         return out
 
     def restore_state(self, state: dict | None) -> None:
-        """Restore runtime position/stop state persisted by ``get_state()``."""
+        """Set ``STATE_FIELDS`` from ``get_state``.
+
+        Every other key is ignored. A constructor parameter is never set,
+        even when it is listed in ``STATE_FIELDS``.
+        """
         if not isinstance(state, dict):
             return
-        for k, v in state.items():
-            if not hasattr(self, k):
+        allowed = set(self.STATE_FIELDS)
+        blocked = _constructor_param_names(type(self))
+        for name, value in state.items():
+            if name not in allowed or name in blocked:
                 continue
-            if isinstance(v, dict) and v.get("__enum__") == "OrderSide":
+            if isinstance(value, dict) and value.get("__enum__") == "OrderSide":
                 try:
-                    setattr(self, k, OrderSide(v.get("value")))
+                    setattr(self, name, OrderSide(value.get("value")))
                 except (ValueError, TypeError):
-                    pass
-            elif v is None or isinstance(v, (bool, int, float, str)):
-                setattr(self, k, v)
+                    continue
+            elif value is None or isinstance(value, (bool, int, float, str)):
+                setattr(self, name, value)
 
 
 class SignalStrategyAdapter(BacktestStrategy):

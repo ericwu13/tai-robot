@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from src.evolution.pipeline import taifex_trading_date
 from src.live.live_runner import session_for
 from src.market_data.holidays import is_taifex_holiday, next_trading_day
 from src.regime.switch_logic import current_session
@@ -110,3 +111,39 @@ def test_feb1_night_tail_stays_open_and_feb2_sessions_closed(package_lists_gap):
 
 def test_next_trading_day_reopens_on_feb_11(package_lists_gap):
     assert next_trading_day(date(2027, 2, 2)) == date(2027, 2, 11)
+
+
+@pytest.mark.parametrize(
+    ("when", "key"),
+    [
+        ((2027, 2, 1, 20, 0), "2027-02-01|NIGHT"),
+        ((2026, 2, 12, 3, 0), "2026-02-11|NIGHT"),
+        ((2026, 2, 12, 10, 0), None),
+        ((2026, 2, 12, 15, 30), None),
+        ((2026, 2, 13, 10, 0), None),
+        ((2026, 2, 13, 15, 30), None),
+    ],
+    ids=[
+        "2027-02-01T20:00",
+        "2026-02-12T03:00",
+        "2026-02-12T10:00",
+        "2026-02-12T15:30",
+        "2026-02-13T10:00",
+        "2026-02-13T15:30",
+    ],
+)
+def test_remaining_lny_session_keys(when, key, package_lists_gap):
+    """Night opens and the 2026 gap, under both package calendars."""
+    dt = _taipei(*when)
+    found = current_session(dt)
+    if key is None:
+        assert session_for(dt) is None
+        assert found is None
+    else:
+        assert session_for(dt) == key
+        assert found is not None
+        assert found.key == key
+
+
+def test_feb1_night_trading_date_is_feb_11(package_lists_gap):
+    assert taifex_trading_date(_taipei(2027, 2, 1, 20, 0)) == date(2027, 2, 11)

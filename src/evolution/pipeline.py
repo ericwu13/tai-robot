@@ -38,8 +38,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from ..ai.chat_client import TRUNCATION_WARNING, USAGE_LINE_PREFIX
-from ..backtest.broker import default_cost_for_point_value
-from ..backtest.engine import BacktestEngine, BacktestResult
+from ..backtest.engine import BacktestResult
+from .fill_model import FillModel, evolution_engine
 from ..market_data.holidays import next_trading_day
 from ..market_data.sessions import (
     DAY_CLOSE, DAY_OPEN, NIGHT_CLOSE, NIGHT_OPEN,
@@ -47,7 +47,6 @@ from ..market_data.sessions import (
 from ..backtest.metrics import PerformanceMetrics
 from .fitness import (DEFAULT_CAPITAL_BASE_TWD, MIN_TRADES, FitnessResult,
                       compute_fitness_from_trades)
-from .forward_ledger import bars_for_strategy
 
 _JSON_FENCE = re.compile(r"```json\s*\n(.*?)```", re.DOTALL)
 
@@ -390,30 +389,20 @@ class ABResult:
         return self.result.metrics if self.result else None
 
 
-def run_ab_backtest(
-    strategy_cls,
-    bars,
-    point_value: int,
-    name: str,
-    capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
-    *,
-    fill_mode: str = "next_open",
-    cost_per_rt_twd: float | None = None,
-    ambiguous_bar_policy: str = "stop_first",
-    session_force_close: bool = False,
-) -> ABResult:
+def run_ab_backtest(strategy_cls, bars, point_value: int, name: str,
+                    capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
+                    *,
+                    model: FillModel | None = None) -> ABResult:
     """Backtest one strategy class (default-constructed) on the given bars.
 
     Both sides of the A/B get identical treatment — default params, same
-    bars, same fill mode — so the comparison isolates the code change.
+    bars, same fill model — so the comparison isolates the code change.
     Never raises; failures come back in ``error``.
 
-    Defaults reflect honest execution semantics:
-    - ``fill_mode="next_open"`` (D8: live/GUI parity, no close-fill lookahead)
-    - ``ambiguous_bar_policy="stop_first"`` (conservative intra-bar SL/TP)
-    - ``cost_per_rt_twd`` defaults to ``default_cost_for_point_value(point_value)``
-    - Raw 1-min feeds are automatically aggregated to the strategy's native
-      timeframe via ``bars_for_strategy`` (D14).
+    The fill model is ``evolution.fill_model`` (master unless that block
+    says otherwise): ``on_close``, ``limit_first``, cost off. ``model``
+    overrides the block for one call. The bar window stays the engine
+    default of 5000, the same cap recorded Saturday runs used.
 
     ``capital_base`` (TWD) is the starting equity both the engine's
     ``max_drawdown_pct`` and the fitness composite measure drawdown
@@ -421,22 +410,12 @@ def run_ab_backtest(
     something (issue #119).
     """
     try:
-        strategy = strategy_cls()
-        feed = bars_for_strategy(strategy, bars)
-        effective_cost = (
-            default_cost_for_point_value(point_value)
-            if cost_per_rt_twd is None
-            else float(cost_per_rt_twd)
-        )
-        engine = BacktestEngine(
-            strategy,
-            point_value=point_value,
-            max_bars=max(5000, len(feed)),
-            fill_mode=fill_mode,
-            initial_balance=capital_base,
-            cost_per_rt_twd=effective_cost,
-            ambiguous_bar_policy=ambiguous_bar_policy,
-            session_force_close=session_force_close,
+        feed = list(bars)
+        engine = evolution_engine(
+            strategy_cls, feed, point_value,
+            max_bars=5000,
+            capital_base=capital_base,
+            model=model,
         )
         result = engine.run(feed)
         fitness = compute_fitness_from_trades(
@@ -684,10 +663,7 @@ def run_deep_validation(strategy_cls, bars, point_value: int, name: str,
                         monte_carlo: bool = True,
                         capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
                         *,
-                        fill_mode: str = "next_open",
-                        cost_per_rt_twd: float | None = None,
-                        ambiguous_bar_policy: str = "stop_first",
-                        session_force_close: bool = False,
+                        model: FillModel | None = None,
                         ) -> DeepResult:
     """Walk-forward validation per the SEE spec: backtest the train and
     test windows separately; optionally Monte Carlo the train window
@@ -695,19 +671,10 @@ def run_deep_validation(strategy_cls, bars, point_value: int, name: str,
     evaporates under tiny param changes is curve-fit, not improved).
     """
     train, test = split_train_test(bars, train_days, test_days)
-    extra: dict[str, Any] = {}
-    if fill_mode != "next_open":
-        extra["fill_mode"] = fill_mode
-    if cost_per_rt_twd is not None:
-        extra["cost_per_rt_twd"] = cost_per_rt_twd
-    if ambiguous_bar_policy != "stop_first":
-        extra["ambiguous_bar_policy"] = ambiguous_bar_policy
-    if session_force_close:
-        extra["session_force_close"] = session_force_close
     tr = run_ab_backtest(strategy_cls, train, point_value, f"{name} train",
-                         capital_base=capital_base, **extra)
+                         capital_base=capital_base, model=model)
     te = run_ab_backtest(strategy_cls, test, point_value, f"{name} test",
-                         capital_base=capital_base, **extra)
+                         capital_base=capital_base, model=model)
     fragile = False
     mc_var = 0.0
     if monte_carlo and not tr.error and train:
@@ -715,12 +682,7 @@ def run_deep_validation(strategy_cls, bars, point_value: int, name: str,
             from .evaluator import MC_FRAGILE_VARIANCE, monte_carlo_robustness
             _, mc_var = monte_carlo_robustness(
                 strategy_cls, train, point_value,
-                fill_mode=fill_mode,
-                capital_base=capital_base,
-                cost_per_rt_twd=cost_per_rt_twd,
-                ambiguous_bar_policy=ambiguous_bar_policy,
-                session_force_close=session_force_close,
-            )
+                capital_base=capital_base, model=model)
             fragile = mc_var > MC_FRAGILE_VARIANCE
         except Exception:
             pass  # robustness check is best-effort, never kills the run
@@ -1307,10 +1269,7 @@ def run_multifold_validation(baseline_cls, candidate_cls, bars,
                              max_folds: int = 10,
                              capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
                              *,
-                             fill_mode: str = "next_open",
-                             cost_per_rt_twd: float | None = None,
-                             ambiguous_bar_policy: str = "stop_first",
-                             session_force_close: bool = False,
+                             model: FillModel | None = None,
                              ) -> tuple[list[Fold], ABResult, ABResult]:
     """Backtest both sides ONCE over all bars, then slice into folds.
 
@@ -1324,19 +1283,10 @@ def run_multifold_validation(baseline_cls, candidate_cls, bars,
     erroring, ``folds`` is empty — inspect ``.error`` on the ABResults.
     """
     bars = list(bars)
-    extra: dict[str, Any] = {}
-    if fill_mode != "next_open":
-        extra["fill_mode"] = fill_mode
-    if cost_per_rt_twd is not None:
-        extra["cost_per_rt_twd"] = cost_per_rt_twd
-    if ambiguous_bar_policy != "stop_first":
-        extra["ambiguous_bar_policy"] = ambiguous_bar_policy
-    if session_force_close:
-        extra["session_force_close"] = session_force_close
     base_ab = run_ab_backtest(baseline_cls, bars, point_value, "基準 baseline",
-                              capital_base=capital_base, **extra)
+                              capital_base=capital_base, model=model)
     cand_ab = run_ab_backtest(candidate_cls, bars, point_value, "候選 candidate",
-                              capital_base=capital_base, **extra)
+                              capital_base=capital_base, model=model)
     if (base_ab.error or cand_ab.error
             or base_ab.result is None or cand_ab.result is None):
         return [], base_ab, cand_ab
