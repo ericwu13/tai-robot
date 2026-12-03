@@ -605,3 +605,62 @@ def test_structural_only_skips_d12(tmp_path, monkeypatch):
     assert calls == []
     assert "waiting for sample" in _chat_text(app)
     assert not ledger.exists()
+
+
+def test_structural_only_skips_d12_when_the_month_slot_is_used(
+        tmp_path, monkeypatch):
+    """A used slot does not reopen D12 while structural_only is set.
+
+    Divert would refuse the used slot and clear the flag before the
+    gate. The flag stays set here. Dropping ``structural_only`` from
+    ``_lane_blocks_d12`` skips the sample-floor return.
+    """
+    from src.evolution.structural_lane import (
+        lane_config_from_settings, reserve_structural_slot)
+
+    class DynamicExitPullbackThin:
+        def __init__(self, **kwargs):
+            self.ema_period = int(kwargs.get("ema_period", 50))
+
+    app, calls, ledger, load_ledger = _lane_app(
+        tmp_path, monkeypatch, _book(12))
+    app._live_runner.strategy = DynamicExitPullbackThin()
+    app._resolve_strategy_source = (
+        lambda name, cls: inspect.getsource(DynamicExitPullbackThin))
+    app._settings["evolution_knob_ineligible_fallback"] = "structural_lane"
+    reserved = reserve_structural_slot(
+        ledger,
+        bot_id=rb.BacktestApp._structural_bot_id(app),
+        month=rb._taipei_now().strftime("%Y-%m"),
+        config=lane_config_from_settings(app._settings),
+        now=rb._taipei_now(),
+        ineligible=True,
+        fallback="structural_lane",
+    )
+    assert reserved.admit
+    assert len(load_ledger(ledger).get("slots") or []) == 1
+
+    def _still_structural_only(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(
+        "src.evolution.structural_lane.ineligible_structural_divert",
+        _still_structural_only)
+    _run_saturday(app)
+    assert calls == []
+    assert "waiting for sample" in _chat_text(app)
+    assert len(load_ledger(ledger).get("slots") or []) == 1
+
+
+def test_manual_run_does_not_launch_the_lane_on_a_free_slot(
+        tmp_path, monkeypatch):
+    """Dropping auto_run from the launch condition would reserve this slot."""
+    app, calls, ledger, load_ledger = _lane_app(
+        tmp_path, monkeypatch, _book(31))
+    try:
+        rb.BacktestApp._bot_evolution(app, auto_run=False)
+    finally:
+        rb._evolution_guard_clear()
+    assert calls == []
+    assert not ledger.exists()
+    assert load_ledger(ledger).get("slots") in (None, [])
