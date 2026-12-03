@@ -2632,6 +2632,8 @@ class LiveRunner:
             logger.exception(
                 "Strategy state restore failed (bot=%s)",
                 getattr(self, "bot_name", ""))
+            # One failure per instance. The next bar must not retry it.
+            self._strategy_state_applied_id = id(self.strategy)
             return
         self._strategy_state_applied_id = id(self.strategy)
 

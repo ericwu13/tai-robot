@@ -7293,7 +7293,6 @@ class BacktestApp:
             # is unchanged, and the automatic return does not advance the
             # watermark.
             from src.evolution.fitness import MIN_TRADES
-            from src.evolution.structural_lane import lane_config_from_settings
 
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
@@ -7314,10 +7313,9 @@ class BacktestApp:
             _holdout_cut = (
                 _snap_bars[-1].dt - timedelta(days=holdout_days)
                 if _snap_bars else None)
-            # The structural lane stays behind the live sample floor.
-            # D12 may fill that floor only on the normal pipeline path.
-            _lane_blocks_d12 = structural_only or bool(
-                lane_config_from_settings(self._settings).get("enabled"))
+            # The lane stays behind the live sample floor, so a thin
+            # sample is never this Saturday's structural run.
+            _lane_blocks_d12 = structural_only
             _defer_d12 = (
                 min_design > 0
                 and cut_idx < min_design
@@ -7469,7 +7467,8 @@ class BacktestApp:
                 lane_config_from_settings(self._settings).get("enabled"))
             launched = False
             if (auto and est <= self._REVIEW_SINGLE_SHOT_CHAR_LIMIT
-                    and auto_run and (structural_only or _lane_on)):
+                    and auto_run and not _sample_snapshot.get("d12")
+                    and (structural_only or _lane_on)):
                 # The monthly structural turn is a different lane from
                 # the knob grid. It uses the same in-process guard
                 # (guard_held) and the same history append. A class
@@ -9995,8 +9994,21 @@ class BacktestApp:
             "Real orders stay blocked until it confirms or times out.",
             "status",
         )
+        guard = self._trading_guard
+        seq = str(getattr(guard, "order_seq", "") or "").strip()
+        is_limit = getattr(guard, "is_limit_order", False) is True
+        if not seq and self._live_runner is not None:
+            broker = self._live_runner.broker
+            saved = (getattr(broker, "entry_order_seq", "")
+                     if action_type == "entry"
+                     else getattr(broker, "pending_exit_order_seq", ""))
+            seq = str(saved or "").strip()
         self._start_fill_polling(
-            action_type, expected_sign=expected_sign, resumed=True)
+            action_type, expected_sign=expected_sign, resumed=True,
+            order_seq=seq, is_limit_order=is_limit)
+        tracker = getattr(self, "_fill_tracker", None)
+        if seq and tracker is not None:
+            tracker.register_order(seq, action_type, 0, 0)
         # Still pending: the poller is armed and the gate is held on
         # purpose. Say so. A log line alone is how this used to stick.
         # Headless records ``_alert`` and does not block on a dialog.
@@ -12796,6 +12808,9 @@ class BacktestApp:
                             order_seq: str = "",
                             is_limit_order: bool = False) -> None:
         """Start polling OpenInterest for position change after order sent."""
+        seq = str(order_seq or "").strip()
+        self._trading_guard.order_seq = seq
+        self._trading_guard.is_limit_order = bool(is_limit_order)
         com_ok = _com_available and skO is not None and bool(self._futures_account)
         # Snapshot broker.entry_bar_index so _on_fill_confirmed can later
         # verify that a late entry-fill callback still belongs to the
@@ -12808,9 +12823,9 @@ class BacktestApp:
             entry_bar_index=entry_bar_idx,
             expected_sign=expected_sign,
             resumed=resumed,
-            order_seq=order_seq,
+            order_seq=seq,
             shared_book=bool(shared_reason),
-            is_limit_order=is_limit_order)
+            is_limit_order=bool(is_limit_order))
 
         if action.type == "no_com":
             _log(f"FILL POLL: {action.message}")
