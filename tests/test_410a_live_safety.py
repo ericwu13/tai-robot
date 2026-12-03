@@ -20,6 +20,7 @@ from dynamic_exit_pullback_strategy_v2 import DynamicExitPullbackStrategyV2
 from src.backtest.broker import BrokerContext, OrderSide, SimulatedBroker
 from src.backtest.strategy import BacktestStrategy
 from src.live.com_broker_port import ComBrokerPort
+from src.live.discord_notify import DiscordNotifier
 from src.live.fill_poller import FillPoller
 from src.live.fill_report import RealFillTracker, parse_new_data
 from src.live.live_runner import LiveRunner
@@ -164,6 +165,57 @@ def test_knobs_are_never_saved_or_restored():
     short.restore_state({"side": {"__enum__": "OrderSide", "value": "LONG"}, "sl_offset": 1})
     assert short.side == OrderSide.SHORT
     assert short.sl_offset == 15
+
+
+def test_no_state_fields_keeps_master_restart(tmp_path):
+    """A ShortOnly-style class persists nothing and a restart leaves it alone."""
+
+    class _NoStateShort(BacktestStrategy):
+        kline_type = 0
+        kline_minute = 15
+
+        def __init__(self):
+            self.stop_points = None
+
+        def required_bars(self) -> int:
+            return 1
+
+        def on_bar(self, bar, data_store, broker) -> None:
+            if broker.position_size == 0:
+                self.stop_points = 40
+                broker.entry("Short", OrderSide.SHORT, qty=1)
+
+    src = _NoStateShort()
+    runner = _runner(src, tmp_path, "nostate")
+    bar = Bar(
+        symbol="TMF00", dt=datetime(2026, 12, 1, 10, 0),
+        open=40000, high=40020, low=39980, close=40000,
+        volume=1, interval=900,
+    )
+    src.on_bar(bar, runner.data_store, runner.broker.context)
+    runner.broker.on_bar_close(1, 40000, "2026-12-01 10:00")
+    assert src.stop_points == 40
+    assert runner.broker.position_size == 1
+    assert src.get_state() == {}
+    session = runner._base_session_data()
+    assert "strategy_state" not in session
+    assert "strategy_state_class" not in session
+
+    fresh = _NoStateShort()
+    restarted = _runner(fresh, tmp_path, "nostate-new")
+    restarted.restore_session(session)
+    assert fresh.stop_points is None
+
+    for name, blob in (("missing", "absent"), ("empty", {}), ("null", None)):
+        held = _NoStateShort()
+        held.stop_points = 7
+        again = _runner(held, tmp_path, f"nostate-{name}")
+        payload = dict(session)
+        if blob != "absent":
+            payload["strategy_state"] = blob
+        again.restore_session(payload)
+        assert held.stop_points == 7
+        assert held.get_state() == {}
 
 
 def test_depv2_round_trip_and_unknown_key_ignored(tmp_path):
@@ -335,10 +387,22 @@ def _install_beep(monkeypatch):
 def _arm_discord(app):
     unknown = []
     alerts = []
-    app._discord_spy.fill_timeout_position_unknown = (
-        lambda action, timeout_s, seq: unknown.append((action, timeout_s, seq)))
+
+    def _unknown(action, timeout_s, seq, **kwargs):
+        unknown.append((action, timeout_s, seq, kwargs.get("kind", "")))
+
+    app._discord_spy.fill_timeout_position_unknown = _unknown
     app._discord_spy.notify = lambda message, priority=False: alerts.append(message)
     return unknown, alerts
+
+
+def _notice_text(action, timeout_s, seq, kind=""):
+    notifier = DiscordNotifier("token", "1", bot_name="b", symbol="TMF00")
+    sent = []
+    notifier._send = lambda content, channel_id="", **kwargs: sent.append(content)
+    extra = {"kind": kind} if kind else {}
+    notifier.fill_timeout_position_unknown(action, timeout_s, seq, **extra)
+    return sent[0]
 
 
 def _rejection(seq, action, typ, err):
@@ -366,7 +430,7 @@ def test_exit_cancel_matches_timeout_discord_and_beep(monkeypatch, typ, err):
         "exit", 1, com_available=True, order_seq=SEQ, is_limit_order=True)
     timeout_app._on_fill_timeout()
     assert cancelled == [SEQ]
-    assert unknown == [("exit", 10.0, SEQ)]
+    assert unknown == [("exit", 10.0, SEQ, "limit_exit")]
     assert beeps == [16]
     assert any(a == "FILL_TIMEOUT_POSITION_UNKNOWN" and SEQ in r
                for a, r in timeout_app._decisions)
@@ -386,7 +450,7 @@ def test_exit_cancel_matches_timeout_discord_and_beep(monkeypatch, typ, err):
     row = parse_new_data(make_row(seq=SEQ, typ=typ, err=err, price="0", qty="0"))
     assert row.is_cancel_or_error is True
     reject_app._on_new_data(make_row(seq=SEQ, typ=typ, err=err, price="0", qty="0"))
-    assert reject_unknown == [("exit", 0.0, SEQ)]
+    assert reject_unknown == [("exit", 0.0, SEQ, "rejected_exit")]
     assert reject_beeps == [16]
     assert any(a == "REAL_ORDER_REJECTED_POSITION_UNKNOWN" and SEQ in r
                for a, r in reject_app._decisions)
@@ -475,11 +539,80 @@ def test_limit_exit_without_cancel_fn_halts_and_alerts(monkeypatch):
     assert guard.halted is True
     assert guard.real_entry_confirmed is False
     assert app._fill_poller.active is False
-    assert unknown == [("exit", 10.0, SEQ)]
+    assert unknown == [("exit", 10.0, SEQ, "limit_exit")]
     assert beeps == [16]
     assert any(a == "FILL_TIMEOUT_POSITION_UNKNOWN" and SEQ in r
                for a, r in app._decisions)
     assert guard.decide("auto", "ENTRY_FILL", "LONG")[0] == guard.BLOCK_HALTED
+
+
+@pytest.mark.parametrize("ack", [("ok", 0), True])
+def test_limit_exit_cancel_ack_does_not_clear_halt_or_flatten(ack):
+    """Code 0 / True only means the cancel request was accepted."""
+    guard = TradingGuard()
+    guard.on_entry_sent()
+    guard.on_fill_pending("exit")
+    broker = SimulatedBroker(point_value=10)
+    ctx = _open_long(broker, 40000)
+    ctx.exit("TP", "Long", limit=41000)
+    book = (
+        broker.position_size, broker.position_side, broker.entry_price,
+        len(broker.trades), len(broker._pending_exits),
+    )
+    poller = FillPoller(guard, cancel_order_fn=lambda _seq: ack)
+    poller.start(
+        "exit", 1, com_available=True, order_seq=SEQ, is_limit_order=True)
+    result = poller.timeout()
+    assert result.position_unknown is True
+    assert result.unknown_kind == "limit_exit"
+    assert result.message == (
+        f"成交超時 Fill timeout: limit exit seq={SEQ} "
+        f"cancel sent but not confirmed after 10s. "
+        f"持倉未知，實單已停止 Position UNKNOWN, real orders halted. "
+        f"請人工核對 Check the account by hand."
+    )
+    assert "cancelled" not in result.message
+    assert guard.halted is True
+    assert guard.decide("auto", "ENTRY_FILL", "LONG")[0] == guard.BLOCK_HALTED
+    assert (
+        broker.position_size, broker.position_side, broker.entry_price,
+        len(broker.trades), len(broker._pending_exits),
+    ) == book
+    reason = guard.halt_reason
+    assert poller.on_order_rejected(SEQ, "type=C err=N") is None
+    assert guard.halted is True
+    assert guard.halt_reason == reason
+    assert guard.real_entry_confirmed is False
+    assert (
+        broker.position_size, broker.position_side, broker.entry_price,
+        len(broker.trades), len(broker._pending_exits),
+    ) == book
+
+
+def test_position_unknown_alert_text():
+    shared = _notice_text("exit", 10.0, SEQ)
+    limit = _notice_text("exit", 10.0, SEQ, kind="limit_exit")
+    rejected = _notice_text("exit", 0.0, SEQ, kind="rejected_exit")
+    assert (
+        "🛑 **持倉未知 Position Unknown** (exit, 10s, seq `2315623892999`)\n"
+        "帳戶有其他部位，無本機器人成交回報，實單已停止 "
+        "Another position is on this product and this order has no "
+        "own fill row. Real orders halted — check the account."
+    ) in shared
+    assert (
+        "🛑 **持倉未知 Position Unknown** (exit, 10s, seq `2315623892999`)\n"
+        "取消要求已送出但未確認 Cancel request was sent but not confirmed. "
+        "持倉未知，實單已停止 Position UNKNOWN, real orders halted."
+    ) in limit
+    assert (
+        "🛑 **持倉未知 Position Unknown** (exit, seq `2315623892999`)\n"
+        "出場委託被拒或取消，成交未確認 Exit order was rejected or "
+        "cancelled; the fill is not confirmed. "
+        "持倉未知，實單已停止 Position UNKNOWN, real orders halted."
+    ) in rejected
+    assert "0s" not in rejected
+    assert "Another position is on this product" not in limit
+    assert "Another position is on this product" not in rejected
 
 
 def test_limit_exit_cancel_not_acked_still_halts():
