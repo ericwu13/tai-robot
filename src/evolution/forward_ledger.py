@@ -286,14 +286,19 @@ def bars_for_strategy(strategy, bars) -> list:
 
 def backtest_trades(cls, bars, point_value: int, *, fill_mode: str = "next_open",
                     capital_base: int = 100_000) -> list:
-    """Default-constructed ``cls`` over ``bars``. Raises on engine errors."""
+    """Default-constructed ``cls`` over ``bars``. Raises on engine errors.
+
+    Ambiguous bars resolve stop-first, the same rule weekly validation
+    passes. Transaction cost stays the engine default (zero).
+    """
     from src.backtest.engine import BacktestEngine
     strategy = cls()
     feed = bars_for_strategy(strategy, bars)
     engine = BacktestEngine(
         strategy, point_value=int(point_value),
         max_bars=max(5000, len(feed)), fill_mode=fill_mode,
-        initial_balance=int(capital_base))
+        initial_balance=int(capital_base),
+        ambiguous_bar_policy="stop_first")
     return list(engine.run(feed).trades)
 
 
