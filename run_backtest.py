@@ -7314,10 +7314,23 @@ class BacktestApp:
             _holdout_cut = (
                 _snap_bars[-1].dt - timedelta(days=holdout_days)
                 if _snap_bars else None)
-            # The structural lane stays behind the live sample floor.
-            # D12 may fill that floor only on the normal pipeline path.
-            _lane_blocks_d12 = structural_only or bool(
-                lane_config_from_settings(self._settings).get("enabled"))
+            # D12 stays on unless this Saturday's structural run will launch.
+            _lane_cfg = lane_config_from_settings(self._settings)
+            _lane_blocks_d12 = structural_only
+            if (not _lane_blocks_d12 and auto_run
+                    and _lane_cfg.get("enabled")):
+                from src.evolution.structural_lane import (
+                    admission_decision, load_ledger)
+                _lane_blocks_d12 = admission_decision(
+                    enabled=True, ineligible=False,
+                    fallback=str(self._settings.get(
+                        "evolution_knob_ineligible_fallback") or ""),
+                    bot_id=BacktestApp._structural_bot_id(self),
+                    month=_taipei_now().strftime("%Y-%m"),
+                    ledger=load_ledger(
+                        BacktestApp._structural_ledger_path(self)),
+                    config=_lane_cfg,
+                ).admit
             _defer_d12 = (
                 min_design > 0
                 and cut_idx < min_design

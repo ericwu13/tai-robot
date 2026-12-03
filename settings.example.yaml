@@ -177,9 +177,8 @@ evolution:
   # Set 0 to disable the check. Does not change fitness math or gate
   # semantics. Not a credential.
   min_design_trades: 30
-  # Phase 2 (D12): when a low-frequency strategy has fewer than min_design_trades
-  # live paper trades, fall back to cost-aware next_open backtest trades over the
-  # design window (excluding holdout) so it is not permanently starved.
+  # Phase 2 (D12): thin live design samples use evolution_engine on the
+  # design window (holdout excluded). Default fill model is master's.
   backtest_design_fallback: true
   # Phase 2: refresh {bot_dir}/evolution_memory.md via forward_ledger on Saturday
   # runs (zero LLM) and inject failed/passed idea memory into evolution prompts.
