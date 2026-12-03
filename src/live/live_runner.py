@@ -70,6 +70,32 @@ def _position_is_open(broker) -> bool:
         return False
     return size > 0
 
+
+def _saved_side_agrees(state: dict, broker) -> bool:
+    """True when a saved ``side`` matches the broker, or no side was saved.
+
+    A disagreement skips the whole restore. Applying a short stop onto
+    a restored long (or the reverse) is worse than rebuilding nothing.
+    """
+    if "side" not in state:
+        return True
+    raw = state["side"]
+    if raw is None:
+        saved = None
+    elif isinstance(raw, dict) and raw.get("__enum__") == "OrderSide":
+        try:
+            saved = OrderSide(raw.get("value"))
+        except (ValueError, TypeError):
+            return False
+    elif isinstance(raw, str):
+        try:
+            saved = OrderSide(raw)
+        except ValueError:
+            return False
+    else:
+        return False
+    return getattr(broker, "position_side", None) == saved
+
 # Taiwan futures sessions (approximate)
 _AM_OPEN = (8, 45)   # 08:45
 _AM_CLOSE = (13, 45)  # 13:45 — back-month + non-settlement days
@@ -1593,6 +1619,9 @@ class LiveRunner:
             old_exits = len(self.broker._pending_exits)
             old_closes = len(self.broker._pending_market_closes)
 
+            # Regime restore replaces self.strategy after restore_session.
+            # Apply the saved blob to the instance that is about to run.
+            self._apply_strategy_state_blob(final=True)
             self.strategy.on_bar(bar, self.data_store, ctx)
             # Issue #168: a fresh strategy calls exit(stop=None) and would
             # erase the restored stop. Put it back before the catch-up
@@ -2399,6 +2428,18 @@ class LiveRunner:
                 and _position_is_open(self.broker)
             ),
         }
+        get_state = getattr(self.strategy, "get_state", None)
+        if callable(get_state):
+            try:
+                strat_state = get_state()
+            except Exception:
+                logger.exception(
+                    "Strategy state snapshot failed (bot=%s)",
+                    getattr(self, "bot_name", ""))
+                strat_state = None
+            if isinstance(strat_state, dict) and strat_state:
+                fields["strategy_state"] = strat_state
+                fields["strategy_state_class"] = type(self.strategy).__qualname__
         provider = getattr(self, "_guard_state_provider", None)
         if provider is not None:
             try:
@@ -2524,6 +2565,7 @@ class LiveRunner:
         # feed_warmup_bars so the GUI has registered on_alert.
         self._load_saved_exit_levels(session_data.get("exit_levels"))
         self._restored_open_position = _position_is_open(self.broker)
+        self._restore_strategy_state(session_data)
         self.restored_without_stop = (
             bool(session_data.get("restored_without_stop"))
             and self._restored_open_position
@@ -2534,6 +2576,64 @@ class LiveRunner:
         if self._restored_open_position:
             self._reconcile_restored_exits(alert=False)
         return len(self.broker.trades)
+
+    def _restore_strategy_state(self, session_data: dict) -> None:
+        """Remember strategy_state and apply it if this instance will trade.
+
+        A flat broker stores nothing, so the strategy's ``side`` stays
+        None. A subclass may replace ``self.strategy`` after this returns
+        (regime leg restore). The mismatch log waits until that instance
+        is the one about to run; the bar path applies the blob there.
+        """
+        self._strategy_state_blob = None
+        self._strategy_state_applied_id = None
+        if not self._restored_open_position:
+            return
+        saved = session_data.get("strategy_state")
+        if not isinstance(saved, dict) or not saved:
+            return
+        self._strategy_state_blob = (
+            saved, session_data.get("strategy_state_class"))
+        self._apply_strategy_state_blob(final=type(self) is LiveRunner)
+
+    def _apply_strategy_state_blob(self, *, final: bool) -> None:
+        """Set ``STATE_FIELDS`` when the saved class and side still agree.
+
+        ``final`` is false while a subclass may still swap the strategy.
+        A mismatch is logged only on the final attempt, once per instance.
+        """
+        blob = getattr(self, "_strategy_state_blob", None)
+        if not blob:
+            return
+        if not _position_is_open(self.broker):
+            self._strategy_state_blob = None
+            return
+        if getattr(self, "_strategy_state_applied_id", None) == id(self.strategy):
+            return
+        saved, saved_class = blob
+        current = type(self.strategy).__qualname__
+        if not isinstance(saved_class, str) or saved_class != current:
+            if final:
+                logger.warning("strategy state skipped: class mismatch")
+                self._strategy_state_applied_id = id(self.strategy)
+            return
+        if not _saved_side_agrees(saved, self.broker):
+            if final:
+                logger.warning("strategy state skipped: side mismatch")
+                self._strategy_state_applied_id = id(self.strategy)
+            return
+        restore_fn = getattr(self.strategy, "restore_state", None)
+        if not callable(restore_fn):
+            self._strategy_state_applied_id = id(self.strategy)
+            return
+        try:
+            restore_fn(saved)
+        except Exception:
+            logger.exception(
+                "Strategy state restore failed (bot=%s)",
+                getattr(self, "bot_name", ""))
+            return
+        self._strategy_state_applied_id = id(self.strategy)
 
     # Emit a progress tick every N bars during reload so the GUI can keep
     # the Tkinter event loop pumping (issue #79 — long-lookback strategies
