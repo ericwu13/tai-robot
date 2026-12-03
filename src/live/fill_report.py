@@ -163,15 +163,6 @@ class RealFillTracker:
         self._credited: set[tuple] = set()
         self._credited_order: list[tuple] = []
 
-    def set_on_order_rejected(self, callback) -> None:
-        """Register callback(TrackedRejection) for OnNewData cancel/error rows."""
-        self._on_order_rejected = callback
-
-    def rejection_for(self, seq_no) -> TrackedRejection | None:
-        """The recorded cancel/error rejection for a seq no, or None."""
-        order = self._orders.get(str(seq_no).strip())
-        return order.get("rejection") if order else None
-
     def reset(self) -> None:
         self._orders.clear()
         self._credited.clear()

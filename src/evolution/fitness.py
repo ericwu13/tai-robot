@@ -111,44 +111,28 @@ def _parse_trade_dt(s: str) -> datetime | None:
     return None
 
 
-def sortino_ratio(
-    trade_pnls: list[float],
-    *,
-    years: float | None = None,
-    annualization_factor: float | None = None,
-) -> float:
-    """Annualized Sortino = (mean / downside_std) * sqrt(trades_per_year).
+def sortino_ratio(trade_pnls: list[float]) -> float:
+    """Sortino = mean / downside_std, scaled by sqrt(N) to match the
+    annualization style used by ``calculate_metrics`` for Sharpe.
 
-    Downside deviation is computed against a 0 target return (MAR=0) over
-    all trades. If there are no negative returns, returns a strong finite
-    positive signal capped by the caller's normalization.
-
-    Annualization uses ``annualization_factor`` when supplied, else
-    ``sqrt(min(n / max(years, 1/252), 252 * 24))`` when ``years`` is
-    supplied, else ``sqrt(min(n, 252))`` for undated lists.
-    """
-    n = len(trade_pnls)
-    if n < 2:
+    Downside std uses only negative returns. If there are no negative
+    returns the strategy has no downside risk and we return a large
+    positive number capped by the caller's normalization."""
+    if len(trade_pnls) < 2:
         return 0.0
-    mean = sum(trade_pnls) / n
+    mean = sum(trade_pnls) / len(trade_pnls)
     downside = [r for r in trade_pnls if r < 0]
     if not downside:
         # No losses — return a strong but finite signal so downstream
         # normalization treats it as max-good rather than infinity.
         return _SORTINO_CAP * 2 if mean > 0 else 0.0
-    # Standard MAR=0 downside deviation across all observations.
-    variance = sum(r * r for r in downside) / n
+    # Population std of downside returns vs mean of ALL returns. This is
+    # the standard Sortino convention (penalize drawdown, not symmetry).
+    variance = sum((r - mean) ** 2 for r in downside) / len(downside)
     downside_std = math.sqrt(variance) if variance > 0 else 0.0
     if downside_std == 0:
         return 0.0
-    if annualization_factor is not None:
-        ann = float(annualization_factor)
-    elif years is not None:
-        span_years = max(float(years), 1.0 / 252.0)
-        ann = math.sqrt(min(n / span_years, 252.0 * 24.0))
-    else:
-        ann = math.sqrt(min(float(n), 252.0))
-    return (mean / downside_std) * ann
+    return (mean / downside_std) * math.sqrt(len(trade_pnls))
 
 
 def consistency_score(trade_pnls_by_month: dict[str, float]) -> float:
@@ -228,62 +212,16 @@ def regime_scores(trades: Iterable[Any]) -> dict[str, float]:
     return out
 
 
-def _trade_side_str(trade: Any) -> str:
-    raw = trade.get("side") if isinstance(trade, dict) else getattr(trade, "side", None)
-    if raw is None:
-        return ""
-    val = getattr(raw, "value", raw)
-    s = str(val).strip().upper()
-    if s in ("LONG", "BUY"):
-        return "LONG"
-    if s in ("SHORT", "SELL"):
-        return "SHORT"
-    return ""
-
-
-def _trade_directionality(trades: Iterable[Any]) -> str | None:
-    """Return ``'LONG'`` if all known-side trades are long, ``'SHORT'`` if
-    all are short, or ``None`` for two-way / unknown-side trade lists."""
-    sides = {_trade_side_str(t) for t in trades}
-    sides.discard("")
-    if sides == {"LONG"}:
-        return "LONG"
-    if sides == {"SHORT"}:
-        return "SHORT"
-    return None
-
-
-def _normalize(
-    metrics: dict[str, float],
-    directionality: str | None = None,
-) -> dict[str, float]:
-    """Normalize raw metrics to [0, 1] for weighted combination.
-
-    When ``directionality`` is ``'LONG'`` or ``'SHORT'`` (under price-delta
-    regime bucketing), the opposite-direction bucket is structurally
-    impossible to profit in (a long trade cannot win when exit < entry * 0.99,
-    nor can a short trade win when exit > entry * 1.01). Evaluate
-    ``regime_balance`` over the reachable buckets instead of clamping it to 0.
-    """
+def _normalize(metrics: dict[str, float]) -> dict[str, float]:
+    """Normalize raw metrics to [0, 1] for weighted combination."""
     sharpe = metrics["sharpe"]
     sortino = metrics["sortino"]
     pf = metrics["profit_factor"]
     dd = metrics["max_drawdown_pct"]
     wr = metrics["win_rate"]
     consistency = metrics["consistency"]
-    if directionality == "LONG":
-        regimes: tuple[float, ...] = (
-            metrics["regime_bull"], metrics["regime_sideways"],
-        )
-    elif directionality == "SHORT":
-        regimes = (
-            metrics["regime_bear"], metrics["regime_sideways"],
-        )
-    else:
-        regimes = (
-            metrics["regime_bull"], metrics["regime_bear"],
-            metrics["regime_sideways"],
-        )
+    regimes = (metrics["regime_bull"], metrics["regime_bear"],
+               metrics["regime_sideways"])
 
     pf_capped = pf if math.isfinite(pf) else _PROFIT_FACTOR_CAP
     return {
@@ -295,8 +233,8 @@ def _normalize(
         "drawdown": _clip01(1.0 - dd / _DRAWDOWN_CAP_PCT),
         "win_rate": _clip01(wr),
         "consistency": _clip01(consistency),
-        # Reward the WORST reachable regime — a strategy strong in only one
-        # reachable regime is penalized; one solid across reachable regimes is rewarded.
+        # Reward the WORST regime — a strategy strong in bull only is
+        # penalized; one that's mediocre across all three is rewarded.
         "regime_balance": _clip01(min(regimes)),
     }
 
@@ -370,21 +308,17 @@ def _compose(
     regimes: dict[str, float],
     weights: dict[str, float],
     source: str = SOURCE_BACKTEST,
-    directionality: str | None = None,
 ) -> FitnessResult:
     """Shared assembly path. ``regimes`` is the pre-computed
     bull/bear/sideways win-rate dict; how it was derived (naive proxy or
     real ADX/ATR labels) is the caller's choice. ``source`` is audit
     metadata stamped onto the result — same math runs either way."""
-    from src.backtest.metrics import trade_annualization_factor
-
     total_trades = len(trades)
     scalars = _extract_metric_floats(metrics)
 
     pnls = [float(getattr(t, "pnl", 0) or 0) if not isinstance(t, dict)
             else float(t.get("pnl", 0) or 0) for t in trades]
-    ann = trade_annualization_factor(trades)
-    sortino = sortino_ratio(pnls, annualization_factor=ann)
+    sortino = sortino_ratio(pnls)
 
     monthly = _group_pnl_by_month(trades)
     consistency = consistency_score(monthly)
@@ -400,7 +334,7 @@ def _compose(
         "regime_bear": regimes["bear"],
         "regime_sideways": regimes["sideways"],
     }
-    normalized = _normalize(raw, directionality=directionality)
+    normalized = _normalize(raw)
 
     composite = _clip01(sum(weights[k] * normalized[k] for k in weights))
 
@@ -498,10 +432,7 @@ def compute_fitness(
         trades = getattr(backtest_result, "trades", [])
         metrics = getattr(backtest_result, "metrics", None)
 
-    return _compose(
-        trades, metrics, regime_scores(trades), w,
-        source=source, directionality=_trade_directionality(trades),
-    )
+    return _compose(trades, metrics, regime_scores(trades), w, source=source)
 
 
 def compute_fitness_from_trades(
@@ -564,8 +495,7 @@ def compute_fitness_from_trades(
     )
 
     return _compose(
-        norm_trades, metrics, regime_scores(norm_trades), w,
-        source=source, directionality=_trade_directionality(norm_trades),
+        norm_trades, metrics, regime_scores(norm_trades), w, source=source,
     )
 
 
@@ -576,7 +506,7 @@ class _TradeStub:
     full :class:`src.backtest.broker.Trade` dataclass (which requires
     an ``OrderSide`` enum that the JSON form has lost)."""
     __slots__ = ("pnl", "entry_dt", "exit_dt", "entry_bar_index",
-                 "exit_bar_index", "entry_price", "exit_price", "side")
+                 "exit_bar_index", "entry_price", "exit_price")
 
     def __init__(self, d: dict):
         self.pnl = int(d.get("pnl") or 0)
@@ -586,7 +516,6 @@ class _TradeStub:
         self.exit_bar_index = int(d.get("exit_bar_index") or 0)
         self.entry_price = int(d.get("entry_price") or 0)
         self.exit_price = int(d.get("exit_price") or 0)
-        self.side = d.get("side") or ""
 
 
 def compute_fitness_from_reports(
@@ -643,13 +572,7 @@ def compute_fitness_from_reports(
     # Real regime labels first; fall back to the per-trade proxy when
     # NO report carries a label at all.
     regimes = regime_scores_from_reports(reports)
-    used_proxy = False
     if all(v == 0.0 for v in regimes.values()) and synthetic:
         regimes = regime_scores(synthetic)
-        used_proxy = True
 
-    return _compose(
-        synthetic, metrics, regimes, w,
-        source=source,
-        directionality=_trade_directionality(synthetic) if used_proxy else None,
-    )
+    return _compose(synthetic, metrics, regimes, w, source=source)
