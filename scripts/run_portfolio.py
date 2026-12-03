@@ -200,6 +200,69 @@ def reconcile_fresh_open_interest(coord, monitor, symbol: str):
         oi_net, reply_gen=int(monitor.oi_query_generation))
 
 
+def release_portfolio_fill_wait(coord, poller, *, was_pending: bool) -> bool:
+    """Stop the fill poll once the pending order is gone.
+
+    Shared by the deal-row path and the OpenInterest path. Returns True
+    when the wait ended, so the caller can cancel its timer.
+    """
+    if not was_pending or coord is None or getattr(coord, "_pending_order", None) is not None:
+        return False
+    if poller is not None and getattr(poller, "active", False):
+        poller.reset()
+    return True
+
+
+def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> tuple[str, int]:
+    """One FillPoller step. An inactive poller cannot time out into a halt."""
+    if poller is None or coord is None or not getattr(poller, "active", False):
+        return "idle", 0
+    action = poller.check_poll(now=now)
+    if action.type == "timeout":
+        result = poller.timeout()
+        coord.guard.on_position_unknown(
+            f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
+        )
+        return "timeout", 0
+    return "again", int(getattr(action, "delay_ms", 0) or 0)
+
+
+def portfolio_live_tick(
+    *,
+    tick_age_seconds: float,
+    is_history: bool,
+    history_done: bool,
+    dt,
+    close: int,
+    bid: int,
+    ask: int,
+    symbol: str,
+) -> tuple[str, tuple[int, int, int] | None]:
+    """Master's tick gates. Scaled prices are None when the tick must not build a bar.
+
+    ``drop`` is a stale tick after the live transition. A closed-market tick
+    (``is_market_open`` false) also returns no prices. Otherwise prices are
+    ``close // tick_divisor``.
+    """
+    from src.live.live_runner import is_market_open
+    from src.live.tick_classifier import classify_tick
+    from src.market_data.kline_config import SYMBOL_CONFIG
+
+    verdict = classify_tick(tick_age_seconds, is_history, history_done)
+    if verdict == "drop":
+        return "drop", None
+    if not is_market_open(dt):
+        return verdict, None
+    cfg = SYMBOL_CONFIG.get(symbol, {})
+    try:
+        divisor = int(cfg.get("tick_divisor", 1) or 1)
+    except (TypeError, ValueError):
+        divisor = 1
+    if divisor <= 0:
+        divisor = 1
+    return verdict, (int(close) // divisor, int(bid) // divisor, int(ask) // divisor)
+
+
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
     """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
 
@@ -336,7 +399,6 @@ def _run_live_single_skcom(
             super().__init__(root, policy=HeadlessPolicy(allow_existing_position=False))
             self._portfolio_coord: PortfolioCoordinator | None = None
             self._portfolio_bar_builder = BarBuilder(risk_cfg.symbol, interval=60)
-            self._portfolio_price_scale = 100.0
             self._portfolio_tick_com_symbol = tick_com_symbol
             self._portfolio_history_done = False
             self._portfolio_fill_poller = None
@@ -415,14 +477,22 @@ def _run_live_single_skcom(
                 return super()._on_new_data(raw)
             pending = coord._pending_order is not None
             handle_portfolio_new_data(coord, tracker, self._portfolio_fill_poller, raw)
-            if pending and coord._pending_order is None:
+            if release_portfolio_fill_wait(
+                coord, self._portfolio_fill_poller, was_pending=pending,
+            ):
                 self._cancel_portfolio_fill_poll()
 
         def _process_ui_queue(self) -> None:
             super()._process_ui_queue()
             coord = self._portfolio_coord
-            if self._portfolio_reconcile and coord is not None:
-                reconcile_fresh_open_interest(coord, self._account_monitor, risk_cfg.symbol)
+            if not self._portfolio_reconcile or coord is None:
+                return
+            pending = coord._pending_order is not None
+            reconcile_fresh_open_interest(coord, self._account_monitor, risk_cfg.symbol)
+            if release_portfolio_fill_wait(
+                coord, self._portfolio_fill_poller, was_pending=pending,
+            ):
+                self._cancel_portfolio_fill_poll()
 
         def _cancel_portfolio_fill_poll(self) -> None:
             if self._portfolio_fill_poll_id:
@@ -439,19 +509,10 @@ def _run_live_single_skcom(
         def _poll_portfolio_fill(self) -> None:
             self._portfolio_fill_poll_id = None
             poller = self._portfolio_fill_poller
-            coord = self._portfolio_coord
-            if poller is None or coord is None or not poller.active:
-                return
-            action = poller.check_poll()
-            if action.type == "timeout":
-                # FillPoller.timeout() assumes a silent order filled. This book
-                # moves only on a deal row or a newer OpenInterest read, so a
-                # timeout leaves the position unknown instead of booking it.
-                result = poller.timeout()
-                coord.guard.on_position_unknown(
-                    f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
-                )
-                rb._log(f"[PORTFOLIO] {result.message}")
+            outcome, delay = advance_portfolio_fill_poll(self._portfolio_coord, poller)
+            if outcome != "again":
+                if outcome == "timeout":
+                    rb._log("[PORTFOLIO] fill poll timed out — position unknown")
                 return
             try:
                 if rb._com_available and rb.skO is not None and self._futures_account:
@@ -460,7 +521,7 @@ def _run_live_single_skcom(
             except Exception as exc:
                 rb._log(f"[PORTFOLIO] FILL POLL GetOpenInterestGW error: {exc}")
             self._portfolio_fill_poll_id = self.root.after(
-                action.delay_ms, self._poll_portfolio_fill)
+                delay or poller.POLL_INTERVAL_MS, self._poll_portfolio_fill)
 
         def _on_com_tick(
             self, date: int, time_hms: int, time_millismicros: int,
@@ -477,21 +538,31 @@ def _run_live_single_skcom(
                 return
             now_naive = rb._taipei_now().replace(tzinfo=None)
             tick_age = (now_naive - dt).total_seconds()
-            is_fresh = tick_age <= getattr(rb, "HISTORY_STALENESS_SECONDS", 30)
-            if is_fresh:
+            verdict, scaled = portfolio_live_tick(
+                tick_age_seconds=tick_age,
+                is_history=is_history,
+                history_done=self._portfolio_history_done,
+                dt=dt,
+                close=close,
+                bid=bid,
+                ask=ask,
+                symbol=risk_cfg.symbol,
+            )
+            if verdict == "transition":
                 self._note_fresh_quote_tick()
                 self._tick_watchdog.on_tick(live=True)
-                if not self._portfolio_history_done and (not is_history or tick_age <= 5.0):
-                    self._portfolio_history_done = True
-                    coord.set_suppress_strategy(False)
-                    rb._log("[PORTFOLIO] History tick catchup complete — live sleeve trading enabled")
-            else:
-                self._tick_watchdog.on_tick(live=False)
-
-            scale = self._portfolio_price_scale
-            px = int(round(close / scale)) if close > 100_000 else int(close)
-            b_px = int(round(bid / scale)) if bid > 100_000 else int(bid)
-            a_px = int(round(ask / scale)) if ask > 100_000 else int(ask)
+                self._portfolio_history_done = True
+                coord.set_suppress_strategy(False)
+                rb._log("[PORTFOLIO] History tick catchup complete — live sleeve trading enabled")
+            elif verdict == "keep":
+                if tick_age <= rb.HISTORY_STALENESS_SECONDS:
+                    self._note_fresh_quote_tick()
+                    self._tick_watchdog.on_tick(live=True)
+                else:
+                    self._tick_watchdog.on_tick(live=False)
+            if scaled is None:
+                return
+            px, b_px, a_px = scaled
             if px <= 0:
                 return
             tick = Tick(symbol=risk_cfg.symbol, dt=dt, price=px, qty=qty, bid=b_px, ask=a_px, simulate=False)

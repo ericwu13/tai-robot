@@ -256,6 +256,43 @@ class TestPureOverlayAndNettingMath:
         assert p_ngt.target_net_qty == 0
         assert p_ngt.netted_lots_saved == pytest.approx(1.0)
 
+    def test_closed_clock_gates_single_session_and_keeps_dual(self):
+        cfg = PortfolioRiskConfig(max_net_lots=3, enable_regime_overlay=False)
+        night = [
+            SleeveSpec(
+                "night_long", "DEPV3Evo1", family="pullback_long",
+                execution_mode="real", allowed_sessions=("NIGHT",),
+            ),
+        ]
+        dual = [
+            SleeveSpec(
+                "all_short", "BbandSmaShortV3", family="short_other",
+                execution_mode="real", allowed_sessions=("DAY", "NIGHT"),
+            ),
+        ]
+        # Weekday afternoon gap, post-night gap, and Saturday morning.
+        closed = (
+            datetime(2026, 12, 3, 14, 50),
+            datetime(2026, 12, 3, 5, 30),
+            datetime(2026, 12, 5, 10, 0),
+        )
+        open_dual = compute_net_target(
+            {"all_short": 1}, dual, cfg, PortfolioOverlayState(), current_session="NIGHT",
+        )
+        for moment in closed:
+            label = session_from_dt(moment)
+            assert label == ""
+            p_night = compute_net_target(
+                {"night_long": 1}, night, cfg, PortfolioOverlayState(), current_session=label,
+            )
+            assert p_night.target_net_qty == 0
+            assert p_night.contributions[0].session_gated is True
+            p_dual = compute_net_target(
+                {"all_short": 1}, dual, cfg, PortfolioOverlayState(), current_session=label,
+            )
+            assert p_dual.target_net_qty == open_dual.target_net_qty == 1
+            assert p_dual.contributions[0].session_gated is False
+
     def test_causal_inverse_vol_risk_parity(self):
         # Strictly causal: low-vol sleeve gets higher weight, high-vol gets lower weight; future date ignored!
         daily = {

@@ -6,16 +6,21 @@ fresh OpenInterest read does. A C reject leaves the net unchanged.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 
 import pytest
 
 from scripts.run_portfolio import (
+    advance_portfolio_fill_poll,
     auto_start_block_reason,
     bind_portfolio_rejection,
     handle_portfolio_new_data,
     place_portfolio_net_order,
+    portfolio_live_tick,
+    portfolio_order_prefix,
     reconcile_fresh_open_interest,
+    release_portfolio_fill_wait,
 )
 from src.backtest.broker import BrokerContext, OrderSide
 from src.backtest.strategy import BacktestStrategy
@@ -192,6 +197,110 @@ def test_reconcile_uses_fresh_poll_and_ignores_replies_older_than_fill(tmp_path)
 
     assert coord.reconcile_account_net(0, reply_gen=fresh.oi_query_generation + 1) is False
     assert coord.guard.halted is True
+
+
+def test_oi_confirm_stops_fill_poll_before_timeout(tmp_path):
+    def _exec(intent: NetOrderIntent) -> str:
+        return SEQ
+
+    coord = _coord(tmp_path, _exec)
+    assert coord.on_1m_bar(_bar()) is not None
+    assert coord.current_real_net_qty == 0
+
+    poller = FillPoller(coord.guard)
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    started = poller._start_time
+    tracker = RealFillTracker()
+    tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+
+    stale = AccountMonitor()
+    stale.begin_oi_query()
+    stale.set_flat()
+    coord.note_oi_floor(stale.oi_query_generation)
+    fresh = AccountMonitor()
+    fresh.begin_oi_query()
+    fresh.add_position({
+        "market": "TF", "product": "TM0000", "side": "B", "qty": 1,
+    })
+    was_pending = coord._pending_order is not None
+    assert reconcile_fresh_open_interest(coord, fresh, "TMF00") is True
+    assert coord.current_real_net_qty == 1
+    assert release_portfolio_fill_wait(coord, poller, was_pending=was_pending) is True
+    assert poller.active is False
+
+    outcome, _delay = advance_portfolio_fill_poll(
+        coord, poller, now=started + poller.FILL_POLL_TIMEOUT + 1,
+    )
+    assert outcome == "idle"
+    assert coord.guard.halted is False
+
+    handle_portfolio_new_data(coord, tracker, poller, _deal_row(SEQ))
+    assert coord.current_real_net_qty == 1
+    assert coord.guard.halted is False
+    assert coord.guard.fill_pending is False
+
+
+def test_tm0000_open_interest_reconciles_as_plus_one(tmp_path):
+    coord = _coord(tmp_path, lambda intent: None)
+    coord.current_real_net_qty = 1
+    book = AccountMonitor()
+    book.begin_oi_query()
+    book.add_position({
+        "market": "TF", "product": "TM0000", "side": "B", "qty": 1,
+    })
+    assert portfolio_order_prefix("TMF00") == "TM"
+    assert reconcile_fresh_open_interest(coord, book, "TMF00") is True
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == 1
+
+
+def test_portfolio_tick_drops_stale_and_closed_and_scales_tmf():
+    dropped, prices = portfolio_live_tick(
+        tick_age_seconds=121,
+        is_history=False,
+        history_done=True,
+        dt=datetime(2026, 12, 3, 21, 0),
+        close=4_100_500,
+        bid=4_100_400,
+        ask=4_100_600,
+        symbol="TMF00",
+    )
+    assert dropped == "drop"
+    assert prices is None
+
+    closed, prices = portfolio_live_tick(
+        tick_age_seconds=1,
+        is_history=False,
+        history_done=True,
+        dt=datetime(2026, 12, 3, 14, 50),
+        close=4_100_500,
+        bid=4_100_400,
+        ask=4_100_600,
+        symbol="TMF00",
+    )
+    assert prices is None
+    assert closed != "drop"
+
+    verdict, prices = portfolio_live_tick(
+        tick_age_seconds=1,
+        is_history=False,
+        history_done=True,
+        dt=datetime(2026, 12, 3, 21, 0),
+        close=4_100_500,
+        bid=4_100_400,
+        ask=4_100_600,
+        symbol="TMF00",
+    )
+    assert verdict == "keep"
+    assert prices == (41005, 41004, 41006)
+
+
+def test_start_all_lock_is_released_on_stop(tmp_path):
+    coord = _coord(tmp_path, lambda intent: "SEQ")
+    lock = coord.sleeves["sleeve"]._lock_path
+    assert os.path.isfile(lock)
+    coord.stop_all(keep_position=True)
+    assert not os.path.isfile(lock)
 
 
 def test_auto_start_refused_when_product_already_held():
