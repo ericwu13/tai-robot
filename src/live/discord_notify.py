@@ -521,13 +521,16 @@ class DiscordNotifier:
         until a person checks the account and redeploys. ``kind=""`` keeps
         this shared-book text. ``limit_exit`` / ``rejected_exit`` do not.
         """
-        if kind in ("limit_exit", "rejected_exit"):
+        if kind in ("limit_exit", "limit_exit_no_send", "rejected_exit"):
             seq = order_seq or "?"
             if kind == "rejected_exit":
                 where = f"({action_type}, seq `{seq}`)"
                 detail = (
                     "出場委託被拒或取消，成交未確認 Exit order was rejected "
                     "or cancelled; the fill is not confirmed.")
+            elif kind == "limit_exit_no_send":
+                where = f"({action_type}, {timeout_s:.0f}s, seq `{seq}`)"
+                detail = "無法送出取消 No cancel could be sent."
             else:
                 where = f"({action_type}, {timeout_s:.0f}s, seq `{seq}`)"
                 detail = (
