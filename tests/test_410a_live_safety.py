@@ -539,7 +539,7 @@ def test_limit_exit_without_cancel_fn_halts_and_alerts(monkeypatch):
     assert guard.halted is True
     assert guard.real_entry_confirmed is False
     assert app._fill_poller.active is False
-    assert unknown == [("exit", 10.0, SEQ, "limit_exit")]
+    assert unknown == [("exit", 10.0, SEQ, "limit_exit_no_send")]
     assert beeps == [16]
     assert any(a == "FILL_TIMEOUT_POSITION_UNKNOWN" and SEQ in r
                for a, r in app._decisions)
@@ -661,6 +661,148 @@ def test_ioc_exit_timeout_does_not_cancel_or_halt():
     assert result.position_unknown is False
     assert guard.halted is False
     assert guard.real_entry_confirmed is False
+
+
+def test_resumed_rod_exit_cancels_then_halts(monkeypatch):
+    """A resumed ROD exit keeps its seq and limit flag and is not assumed filled."""
+    from tests.test_issue_168_restore_fidelity import (
+        _enable_fill_com, _resume_guard_app)
+
+    app = _resume_guard_app(position_size=1)
+    broker = SimulatedBroker(point_value=10)
+    ctx = _open_long(broker, 40000)
+    ctx.exit("TP", "Long", limit=41000)
+    app._live_runner.broker = broker
+    cancelled = []
+    exits = []
+    app._fill_poller._cancel_order_fn = lambda seq: cancelled.append(seq) or True
+    app._trading_guard.on_exit_sent = lambda: exits.append("exit")
+    _enable_fill_com(monkeypatch)
+    app._trading_guard.restore_inflight({
+        "fill_pending": True,
+        "fill_pending_type": "exit",
+        "order_seq": SEQ,
+        "is_limit_order": True,
+    })
+    app._arm_resumed_fill_poll(
+        {"kept_inflight": True}, real_ok=True, real_reason="match")
+    poller = app._fill_poller
+    assert poller.active is True
+    assert poller._resumed is True
+    assert poller._order_seq == SEQ
+    assert poller._is_limit_order is True
+    book = (
+        broker.position_size, broker.position_side, broker.entry_price,
+        len(broker.trades), len(broker._pending_exits),
+    )
+    result = poller.timeout()
+    assert cancelled == [SEQ]
+    assert result.position_unknown is True
+    assert result.unknown_kind == "limit_exit"
+    assert app._trading_guard.halted is True
+    assert exits == []
+    assert (
+        broker.position_size, broker.position_side, broker.entry_price,
+        len(broker.trades), len(broker._pending_exits),
+    ) == book
+
+
+def test_blank_poller_seq_ignores_foreign_cancel(caplog):
+    guard = TradingGuard()
+    guard.on_entry_sent()
+    guard.on_fill_pending("exit")
+    poller = FillPoller(guard)
+    poller.start(
+        "exit", 1, com_available=True, order_seq="", is_limit_order=True)
+    assert poller.active is True
+    with caplog.at_level(logging.WARNING, logger="src.live.fill_poller"):
+        assert poller.on_order_rejected(OTHER, "type=C err=N") is None
+    assert OTHER in caplog.text
+    assert poller.active is True
+    assert guard.halted is False
+    assert guard.fill_pending is True
+    assert guard.real_entry_confirmed is True
+
+
+def test_restore_state_failure_is_not_retried(tmp_path, caplog):
+    class _Boom(BacktestStrategy):
+        kline_type = 0
+        kline_minute = 15
+        STATE_FIELDS = ("side",)
+
+        def __init__(self):
+            self.side = None
+
+        def required_bars(self) -> int:
+            return 1
+
+        def on_bar(self, bar, data_store, broker) -> None:
+            pass
+
+        def restore_state(self, state):
+            raise RuntimeError("boom")
+
+    src = _Boom()
+    src.side = OrderSide.LONG
+    runner = _runner(src, tmp_path, "boom-save")
+    _open_long(runner.broker)
+    session = runner._base_session_data()
+    fresh = _Boom()
+    restored = _runner(fresh, tmp_path, "boom-load")
+    with caplog.at_level(logging.ERROR, logger="src.live.live_runner"):
+        restored.restore_session(session)
+        first = caplog.text.count("Strategy state restore failed")
+        restored._apply_strategy_state_blob(final=True)
+        second = caplog.text.count("Strategy state restore failed")
+    assert first == 1
+    assert second == 1
+    assert fresh.side is None
+
+
+def test_old_inflight_snapshot_without_seq_keys():
+    guard = TradingGuard()
+    guard.on_fill_pending("exit")
+    guard.order_seq = SEQ
+    guard.is_limit_order = True
+    saved = guard.to_dict()
+    assert saved["order_seq"] == SEQ
+    assert saved["is_limit_order"] is True
+
+    old = {"fill_pending": True, "fill_pending_type": "exit"}
+    guard.restore_inflight(old)
+    assert guard.order_seq == ""
+    assert guard.is_limit_order is False
+    assert guard.fill_pending is True
+    assert guard.fill_pending_type == "exit"
+
+
+def test_no_cancel_attempted_text():
+    guard = TradingGuard()
+    guard.on_entry_sent()
+    guard.on_fill_pending("exit")
+    poller = FillPoller(guard, cancel_order_fn=None)
+    poller.start(
+        "exit", 1, com_available=True, order_seq=SEQ, is_limit_order=True)
+    result = poller.timeout()
+    assert result.unknown_kind == "limit_exit_no_send"
+    text = _notice_text("exit", result.timeout_seconds, SEQ, kind=result.unknown_kind)
+    assert (
+        "🛑 **持倉未知 Position Unknown** (exit, 10s, seq `2315623892999`)\n"
+        "無法送出取消 No cancel could be sent. "
+        "持倉未知，實單已停止 Position UNKNOWN, real orders halted."
+    ) in text
+    assert "Cancel request was sent" not in text
+    assert "Another position is on this product" not in text
+
+    blank = TradingGuard()
+    blank.on_entry_sent()
+    blank.on_fill_pending("exit")
+    poller = FillPoller(blank, cancel_order_fn=lambda seq: True)
+    poller.start(
+        "exit", 1, com_available=True, order_seq="", is_limit_order=True)
+    blank_result = poller.timeout()
+    assert blank_result.unknown_kind == "limit_exit_no_send"
+    assert blank.halted is True
 
 
 def test_cancel_order_by_seq_argument_order():
