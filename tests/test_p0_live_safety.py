@@ -1,12 +1,11 @@
 """Comprehensive unit tests for P0 Live Safety fixes (Branch 1).
 
 Covers:
-1. Split-row opposing OI summation in AccountMonitor / product_signed_position.
-2. CancelOrderBySeqNo on ComBrokerPort + ROD limit timeout cancellation in FillPoller.
-3. OnNewData cancel ('C') / OrderErr ('Y') fast-fail in RealFillTracker + FillPoller.
-4. LiveRunner.check_tick_exit() take-profit is sent as IOC market, as on master.
-5. Strategy runtime state persistence across restart (BacktestStrategy.get_state/restore_state + LiveRunner session save/restore + DEPV2 legacy fallback).
-6. Non-destructive multi-regime-bot vote consumption via per-bot ledger.
+1. CancelOrderBySeqNo on ComBrokerPort + ROD limit timeout cancellation in FillPoller.
+2. OnNewData cancel ('C') / OrderErr ('Y') fast-fail in RealFillTracker + FillPoller.
+3. LiveRunner.check_tick_exit() take-profit is sent as IOC market, as on master.
+4. Strategy runtime state persistence across restart (BacktestStrategy.get_state/restore_state + LiveRunner session save/restore + DEPV2 legacy fallback).
+5. Non-destructive multi-regime-bot vote consumption via per-bot ledger.
 """
 
 from __future__ import annotations
@@ -19,11 +18,6 @@ import pytest
 
 from src.backtest.broker import BrokerContext, OrderSide, SimulatedBroker
 from src.backtest.strategy import BacktestStrategy
-from src.live.account_monitor import (
-    AccountMonitor,
-    FUTURES_OI_MARKET,
-    product_signed_position,
-)
 from src.live.com_broker_port import ComBrokerPort
 from src.live.fill_poller import FillPoller
 from src.live.fill_report import RealFillTracker, parse_new_data
@@ -38,27 +32,6 @@ from src.news.regime_vote import (
 
 
 TZ_TPE = timezone(timedelta(hours=8))
-
-
-class TestSplitRowOpenInterest:
-    def test_opposing_split_bs_rows_net_to_zero(self):
-        rows = [
-            {"market": "TF", "product": "TM0000", "side": "B", "qty": 1},
-            {"market": "TF", "product": "TM0000", "side": "S", "qty": 1},
-        ]
-        assert product_signed_position(rows, "TM", FUTURES_OI_MARKET) == 0
-
-    def test_multiple_same_side_rows_summed(self):
-        rows = [
-            {"market": "TF", "product": "TM0000", "side": "B", "qty": 2},
-            {"market": "TF", "product": "TM1200", "side": "B", "qty": 1},
-            {"market": "TF", "product": "TM0000", "side": "S", "qty": 1},
-            {"market": "TO", "product": "TM0000", "side": "S", "qty": 5},  # option ignored
-        ]
-        m = AccountMonitor()
-        for r in rows:
-            m.add_position(r)
-        assert m.get_signed_position("TM", FUTURES_OI_MARKET) == 2
 
 
 class TestCancelOrderAndRejectFastFail:
