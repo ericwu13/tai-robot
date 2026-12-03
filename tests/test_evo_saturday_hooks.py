@@ -229,8 +229,9 @@ def test_forward_memory_does_not_score_holdout_bars(tmp_path, monkeypatch):
     entry = entries_from_history(load_evolution_history(
         evolution_history_path(tmp_path)))[0]
     resolver = SourceResolver(bot_dirs=[tmp_path])
-    full = score_entry(entry, bars, resolver, point_value=1)
-    design = score_entry(entry, design_bars, resolver, point_value=1)
+    full = score_entry(entry, bars, resolver, point_value=1, fill_mode=None)
+    design = score_entry(
+        entry, design_bars, resolver, point_value=1, fill_mode=None)
     assert full.status == "scored" and design.status == "scored"
     assert full.inc_pnl != design.inc_pnl
     leaked = f"{full.inc_pnl:+,}"
@@ -254,10 +255,11 @@ def test_forward_memory_does_not_score_holdout_bars(tmp_path, monkeypatch):
     )
     captured: dict = {}
 
-    def _capture(preamble, sent_lines, source_section, result, **kwargs):
-        captured["preamble"] = preamble
+    def _send(message, **kwargs):
+        captured["message"] = message
+        return "Keep it.\n```json\n{\"action\": \"no_change\"}\n```\n"
 
-    app._start_evolution_pipeline = _capture
+    app._chat_client.send_message.side_effect = _send
     try:
         rb.BacktestApp._bot_evolution(app, auto_run=True)
     finally:
@@ -271,9 +273,9 @@ def test_forward_memory_does_not_score_holdout_bars(tmp_path, monkeypatch):
 
     mem_path = tmp_path / MEMORY_FILENAME
     mem_text = mem_path.read_text(encoding="utf-8")
-    preamble = captured["preamble"]
-    assert "## Evolution Forward Memory" in preamble
-    injected = preamble.split("## Evolution Forward Memory", 1)[1]
+    prompt = captured["message"]
+    assert "## Evolution Forward Memory" in prompt
+    injected = prompt.split("## Evolution Forward Memory", 1)[1]
     for text in (mem_text, injected):
         assert leaked not in text
         assert kept in text
@@ -323,7 +325,9 @@ def test_d12_fallback_keeps_watermark_on_the_live_split(tmp_path, monkeypatch):
 
     def _pipe(preamble, sent_lines, source_section, result, **kwargs):
         cuts.append(kwargs["design_cut_idx"])
-        assert len(sent_lines) == _N_BACKTEST
+        # The Tk thread has not run the backtest yet. The live slice is
+        # what it hands the worker; the 40-trade sample is applied there.
+        assert len(sent_lines) < _N_BACKTEST
         for line in preamble.splitlines():
             if "Design data range" in line:
                 assert _HOLDOUT_EXIT not in line
@@ -360,3 +364,144 @@ def test_d12_fallback_keeps_watermark_on_the_live_split(tmp_path, monkeypatch):
         assert chat.send_message.call_count == 2
     finally:
         rb._evolution_guard_clear()
+
+
+def test_d12_and_memory_do_not_backtest_on_the_tk_thread(tmp_path, monkeypatch):
+    """The UI thread only snapshots. BacktestEngine.run stays at zero."""
+    from src.backtest.engine import BacktestEngine
+    from src.backtest.strategy import BacktestStrategy
+
+    class _Hold(BacktestStrategy):
+        kline_type = 0
+        kline_minute = 60
+
+        def required_bars(self):
+            return 1
+
+        def on_bar(self, bar, data_store, broker):
+            if broker.position_size == 0:
+                broker.entry("H", OrderSide.LONG)
+
+    runs = []
+
+    def _run(self, bars):
+        runs.append(1)
+        raise AssertionError("backtest ran on the Tk path")
+
+    monkeypatch.setattr(BacktestEngine, "run", _run)
+
+    class _NotStarted:
+        def __init__(self, target=None, daemon=None, args=(), kwargs=None):
+            self.target = target
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(rb.threading, "Thread", _NotStarted)
+    monkeypatch.setattr(rb, "_discord", _DiscordLog())
+    monkeypatch.setattr(rb.messagebox, "askyesno", lambda title, msg: False)
+    (tmp_path / "evolution_history.jsonl").write_text("{}\n", encoding="utf-8")
+    trades = [_trade(_DESIGN_EXIT) for _ in range(8)]
+    trades.append(_trade(_HOLDOUT_EXIT))
+    app = _app(tmp_path, trades, _chat("plan"), bars=_memory_bars())
+    app._live_runner.strategy = _Hold()
+    try:
+        rb.BacktestApp._bot_evolution(app, auto_run=True)
+    finally:
+        rb._evolution_guard_clear()
+    assert runs == []
+
+
+def test_phase2_modules_do_not_construct_backtest_engine():
+    """#411 modules go through evolution_engine, not BacktestEngine(...)."""
+    from pathlib import Path
+    root = Path("src/evolution")
+    for name in (
+        "family_roster.py", "memory.py", "probes.py",
+        "research_team.py", "paper_gate.py",
+    ):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "BacktestEngine(" not in text, name
+        assert "default_cost_for_point_value" not in text, name
+
+
+def test_d12_uses_deployed_params_and_master_fill(tmp_path, monkeypatch):
+    """D12 trades match a backtest of the deployed kwargs, not class defaults."""
+    from src.backtest.strategy import BacktestStrategy
+    from src.evolution.fill_model import evolution_engine
+    from src.evolution.paper_gate import (
+        design_trades_with_backtest_fallback, evolution_backtest_result)
+
+    class _Bias(BacktestStrategy):
+        kline_type = 0
+        kline_minute = 60
+
+        def __init__(self, **kwargs):
+            self.bias = int(kwargs.get("bias", 0))
+
+        def required_bars(self):
+            return 1
+
+        def on_bar(self, bar, data_store, broker):
+            if not self.bias:
+                return
+            if broker.position_size == 0:
+                broker.entry("H", OrderSide.LONG)
+            else:
+                broker.close("H")
+
+    bars = _memory_bars()
+    deployed = _Bias(bias=5)
+    runner = types.SimpleNamespace(strategy=deployed, bot_dir=str(tmp_path))
+    params = rb._deployed_constructor_params(runner)
+    assert params == {"bias": 5}
+
+    seen = {}
+    real = evolution_engine
+
+    def _spy(cls, feed, point_value, **kwargs):
+        seen["kwargs"] = kwargs
+        eng = real(cls, feed, point_value, **kwargs)
+        seen["fill_mode"] = eng.broker.fill_mode
+        seen["policy"] = eng.broker.ambiguous_bar_policy
+        seen["cost"] = eng.broker.cost_enabled
+        return eng
+
+    monkeypatch.setattr("src.evolution.fill_model.evolution_engine", _spy)
+    trades, origin = design_trades_with_backtest_fallback(
+        [], _Bias, bars, min_design_trades=1, holdout_days=14, point_value=1,
+        param_overrides=params, require_deployed_params=True,
+    )
+    assert origin == "backtest_fallback"
+    assert seen["kwargs"]["param_overrides"] == {"bias": 5}
+    assert seen["fill_mode"] == "on_close"
+    assert seen["policy"] == "limit_first"
+    assert seen["cost"] is False
+    direct = evolution_backtest_result(
+        _Bias, bars, 1, param_overrides={"bias": 5})
+    assert [t.pnl for t in trades] == [
+        t.pnl for t in direct.trades
+        if t.exit_dt and t.exit_dt < (
+            bars[-1].dt - timedelta(days=14)
+        ).strftime("%Y-%m-%d %H:%M")
+    ]
+    empty, origin_unknown = design_trades_with_backtest_fallback(
+        [], _Bias, bars, min_design_trades=1, holdout_days=14, point_value=1,
+        param_overrides=None, require_deployed_params=True,
+    )
+    assert origin_unknown == "live"
+    assert empty == []
+
+
+def test_forward_ledger_skips_research_team_rows():
+    from src.evolution.history import build_evolution_record
+    rows = [
+        build_evolution_record(
+            ts="2026-05-01T08:00:00", bot="B", final_status="pass",
+            reason_kind="research_team"),
+        build_evolution_record(
+            ts="2026-05-08T08:00:00", bot="B", final_status="fail",
+            reason_kind="validation"),
+    ]
+    entries = entries_from_history(rows)
+    assert [e.reason_kind for e in entries] == ["validation"]

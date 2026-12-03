@@ -25,10 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from ..backtest.broker import default_cost_for_point_value
-from ..backtest.engine import BacktestEngine
 from ..backtest.metrics import calculate_metrics
-from .pipeline import bars_for_strategy
+from .paper_gate import evolution_backtest_result
 
 
 def classify_strategy_family(cls_or_name: Any) -> str:
@@ -294,12 +292,8 @@ def score_family_roster(
     lookback_days: int = 60,
     capital_base: float = 100_000.0,
 ) -> FamilyRosterReport:
-    """Re-score every strategy in *strategies* with honest next_open + cost backtesting."""
-    cost = (
-        float(cost_per_rt_twd)
-        if cost_per_rt_twd is not None
-        else default_cost_for_point_value(point_value)
-    )
+    """Re-score every strategy through the evolution fill model."""
+    del cost_per_rt_twd  # cost follows evolution.fill_model
     as_of_dt = bars[-1].dt if bars else datetime.now()
     as_of_date = as_of_dt.strftime("%Y-%m-%d")
     lookback_cutoff = (as_of_dt - timedelta(days=max(1, int(lookback_days)))).strftime("%Y-%m-%d")
@@ -308,16 +302,8 @@ def score_family_roster(
     for name, cls in sorted(strategies.items()):
         fam = classify_strategy_family(name or cls)
         try:
-            strat = cls()
-            strat_bars = bars_for_strategy(cls, bars)
-            engine = BacktestEngine(
-                strat,
-                point_value=point_value,
-                fill_mode="next_open",
-                cost_per_rt_twd=cost,
-                ambiguous_bar_policy="stop_first",
-            )
-            res = engine.run(strat_bars)
+            res = evolution_backtest_result(
+                cls, bars, point_value, capital_base=int(capital_base))
             m = calculate_metrics(res.trades, res.equity_curve, initial_balance=capital_base)
             d_pnl = daily_pnl_series(res.trades)
             trailing = sum(v for d, v in d_pnl.items() if d >= lookback_cutoff)
@@ -326,7 +312,7 @@ def score_family_roster(
                     name=name,
                     family=fam,
                     total_trades=m.total_trades,
-                    total_pnl=float(m.net_profit),
+                    total_pnl=float(m.total_pnl),
                     trailing_pnl=float(trailing),
                     profit_factor=float(m.profit_factor),
                     win_rate_pct=float(m.win_rate),

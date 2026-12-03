@@ -50,8 +50,6 @@ from ..ai.code_sandbox import (
     extract_python_code,
     load_strategy_from_source,
 )
-from ..backtest.broker import default_cost_for_point_value
-from ..backtest.engine import BacktestEngine
 from .family_roster import (
     FamilyRosterReport,
     build_market_family_brief,
@@ -65,8 +63,8 @@ from .paper_gate import (
     DEFAULT_SHADOW_MIN_REJECT_WEEKS,
     DEFAULT_SHADOW_WEEKS,
     check_absolute_holdout_floor,
+    evolution_backtest_result,
 )
-from .pipeline import bars_for_strategy
 from .probes import (
     MechanicalProbeReport,
     PatchApplyError,
@@ -248,11 +246,7 @@ class ShadowLedger:
         cand = next((c for c in self.candidates if c.candidate_id == candidate_id), None)
         if cand is None:
             return None
-        cost = (
-            float(cost_per_rt_twd)
-            if cost_per_rt_twd is not None
-            else default_cost_for_point_value(point_value)
-        )
+        del cost_per_rt_twd  # cost follows evolution.fill_model
         ref_now = now or (bars[-1].dt if bars else datetime.now(_TZ_TPE))
         created_dt = datetime.fromisoformat(cand.created_at.replace("Z", "+00:00"))
         if created_dt.tzinfo is None:
@@ -263,16 +257,9 @@ class ShadowLedger:
         cutoff_str = created_dt.astimezone(_TZ_TPE).strftime("%Y-%m-%d %H:%M")
 
         def _forward_pnl(cls: type) -> tuple[float, int]:
-            s_bars = bars_for_strategy(cls, bars)
-            eng = BacktestEngine(
-                cls(),
-                point_value=point_value,
-                fill_mode="next_open",
-                cost_per_rt_twd=cost,
-                ambiguous_bar_policy="stop_first",
-            )
-            res = eng.run(s_bars)
-            fwd = [t for t in res.trades if (t.entry_dt or "") > cutoff_str]
+            res = evolution_backtest_result(cls, bars, point_value)
+            trades = list(res.trades) if res is not None else []
+            fwd = [t for t in trades if (t.entry_dt or "") > cutoff_str]
             return float(sum(t.pnl for t in fwd)), len(fwd)
 
         inc_pnl, _ = _forward_pnl(parent_cls)
@@ -488,11 +475,7 @@ class ResearchTeamOrchestrator:
         moment = now or (bars[-1].dt if bars else datetime.now(_TZ_TPE))
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=_TZ_TPE)
-        cost = (
-            float(cfg.cost_per_rt_twd)
-            if cfg.cost_per_rt_twd is not None
-            else default_cost_for_point_value(cfg.point_value)
-        )
+        # Cost follows evolution.fill_model. cfg.cost_per_rt_twd is not applied.
 
         # ── Stage 1: Deterministic Quant & Family Brief ──
         if not bars or len(bars) < 50:
@@ -520,7 +503,7 @@ class ResearchTeamOrchestrator:
             roster_map,
             design_bars,
             point_value=cfg.point_value,
-            cost_per_rt_twd=cost,
+            cost_per_rt_twd=cfg.cost_per_rt_twd,
             capital_base=cfg.capital_base,
         )
         brief = build_market_family_brief(
@@ -599,7 +582,7 @@ class ResearchTeamOrchestrator:
                 cand_cls,
                 design_bars,
                 point_value=cfg.point_value,
-                cost_per_rt_twd=cost,
+                cost_per_rt_twd=cfg.cost_per_rt_twd,
                 disable_kwargs=disable_kwargs,
             )
             if not inv.passed:
@@ -621,7 +604,7 @@ class ResearchTeamOrchestrator:
             cand_source=cand_source,
             parent_source=parent_source,
             point_value=cfg.point_value,
-            cost_per_rt_twd=cost,
+            cost_per_rt_twd=cfg.cost_per_rt_twd,
             min_neighbour_fraction=cfg.min_neighbour_fraction,
             plateau_band=cfg.plateau_band,
         )
@@ -656,15 +639,8 @@ class ResearchTeamOrchestrator:
         holdout_str = holdout_cutoff.strftime("%Y-%m-%d %H:%M")
 
         def _full_trades(cls: type) -> list:
-            s_bars = bars_for_strategy(cls, bars)
-            eng = BacktestEngine(
-                cls(),
-                point_value=cfg.point_value,
-                fill_mode="next_open",
-                cost_per_rt_twd=cost,
-                ambiguous_bar_policy="stop_first",
-            )
-            return eng.run(s_bars).trades
+            res = evolution_backtest_result(cls, bars, cfg.point_value)
+            return list(res.trades) if res is not None else []
 
         inc_all = _full_trades(parent_cls)
         cand_all = _full_trades(cand_cls)

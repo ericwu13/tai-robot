@@ -244,7 +244,7 @@ def update_bot_evolution_memory(
     extra_source_dirs: tuple[str | os.PathLike, ...] = (),
     changelog_path: str | os.PathLike | None = None,
     point_value: int = 10,
-    fill_mode: str = "next_open",
+    fill_mode: str | None = None,
     ts_offset_hours: float = 0.0,
     max_entries: int = 30,
     as_of_ts: datetime | None = None,

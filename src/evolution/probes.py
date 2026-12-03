@@ -30,9 +30,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..backtest.broker import default_cost_for_point_value
-from ..backtest.engine import BacktestEngine
-from .pipeline import bars_for_strategy
+from .paper_gate import evolution_backtest_result
 
 
 class PatchApplyError(ValueError):
@@ -249,21 +247,14 @@ def _run_honest_backtest(
     bars: list,
     *,
     point_value: int,
-    cost_per_rt_twd: float,
+    cost_per_rt_twd: float | None = None,
     kwargs: dict[str, Any] | None = None,
 ) -> tuple[list, float]:
-    strat = strategy_cls(**(kwargs or {}))
-    s_bars = bars_for_strategy(strategy_cls, bars)
-    eng = BacktestEngine(
-        strat,
-        point_value=point_value,
-        fill_mode="next_open",
-        cost_per_rt_twd=cost_per_rt_twd,
-        ambiguous_bar_policy="stop_first",
-    )
-    res = eng.run(s_bars)
-    pnl = float(sum(t.pnl for t in res.trades))
-    return res.trades, pnl
+    del cost_per_rt_twd  # cost follows evolution.fill_model
+    res = evolution_backtest_result(
+        strategy_cls, bars, point_value, param_overrides=kwargs or {})
+    trades = list(res.trades) if res is not None else []
+    return trades, float(sum(t.pnl for t in trades))
 
 
 @dataclass(frozen=True)
@@ -289,14 +280,11 @@ def check_trade_invariance(
     the patched branch; if omitted, compares both classes directly on *bars*
     (useful when testing on a sub-window where the new condition never fires).
     """
-    cost = (
-        float(cost_per_rt_twd)
-        if cost_per_rt_twd is not None
-        else default_cost_for_point_value(point_value)
-    )
-    p_trades, _ = _run_honest_backtest(parent_cls, bars, point_value=point_value, cost_per_rt_twd=cost)
+    p_trades, _ = _run_honest_backtest(
+        parent_cls, bars, point_value=point_value, cost_per_rt_twd=cost_per_rt_twd)
     c_trades, _ = _run_honest_backtest(
-        cand_cls, bars, point_value=point_value, cost_per_rt_twd=cost, kwargs=disable_kwargs
+        cand_cls, bars, point_value=point_value,
+        cost_per_rt_twd=cost_per_rt_twd, kwargs=disable_kwargs,
     )
     p_sig = _trade_signature(p_trades)
     c_sig = _trade_signature(c_trades)
@@ -393,13 +381,10 @@ def run_mechanical_probes(
     max_params: int = 12,
 ) -> MechanicalProbeReport:
     """Phase 3.4 mechanical probes: OAT ±1 sweep, dead-condition gate, N3 spike rejection."""
-    cost = (
-        float(cost_per_rt_twd)
-        if cost_per_rt_twd is not None
-        else default_cost_for_point_value(point_value)
-    )
-    p_trades, p_pnl = _run_honest_backtest(parent_cls, bars, point_value=point_value, cost_per_rt_twd=cost)
-    c_trades, c_pnl = _run_honest_backtest(cand_cls, bars, point_value=point_value, cost_per_rt_twd=cost)
+    p_trades, p_pnl = _run_honest_backtest(
+        parent_cls, bars, point_value=point_value, cost_per_rt_twd=cost_per_rt_twd)
+    c_trades, c_pnl = _run_honest_backtest(
+        cand_cls, bars, point_value=point_value, cost_per_rt_twd=cost_per_rt_twd)
     c_sig = _trade_signature(c_trades)
     c_delta = c_pnl - p_pnl
 
@@ -423,7 +408,7 @@ def run_mechanical_probes(
                     cand_cls,
                     bars,
                     point_value=point_value,
-                    cost_per_rt_twd=cost,
+                    cost_per_rt_twd=cost_per_rt_twd,
                     kwargs={spec.name: nv},
                 )
                 n_sig = _trade_signature(n_trades)
