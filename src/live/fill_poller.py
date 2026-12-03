@@ -49,8 +49,8 @@ class FillTimeoutResult:
     # deal row may lift the downgrade. A resumed book must not.
     order_seq: str = ""
     restorable: bool = False
-    # Shared book: the order was neither proven filled nor proven
-    # unfilled. The guard is halted and no fill was assumed.
+    # Shared book, or a limit exit cancelled on timeout: the fill was
+    # not proven. The guard is halted and no fill was assumed.
     position_unknown: bool = False
 
 
@@ -417,16 +417,38 @@ class FillPoller:
             position_unknown=False,
         )
 
-    def _maybe_cancel_resting_limit(self) -> None:
-        """Best-effort cancel for a timed-out resting ROD limit order."""
+    def _maybe_cancel_resting_limit(self) -> bool:
+        """Best-effort cancel of a timed-out resting ROD limit.
+
+        Returns True when a cancel was attempted. The order is then not
+        known to be resting, so the caller must not assume it filled.
+        """
         if not self._is_limit_order or not self._order_seq:
-            return
+            return False
         fn = self._cancel_order_fn
-        if callable(fn):
-            try:
-                fn(self._order_seq)
-            except Exception:
-                pass
+        if not callable(fn):
+            return False
+        try:
+            fn(self._order_seq)
+        except Exception:
+            pass
+        return True
+
+    def _halt_position_unknown(
+            self, action_type: str, *, reason: str, message: str,
+    ) -> FillTimeoutResult:
+        """Shared-book timeout and a cancelled limit exit. Assume nothing."""
+        self._active = False
+        self._guard.on_position_unknown(reason)
+        return FillTimeoutResult(
+            action_type=action_type,
+            timeout_seconds=self.FILL_POLL_TIMEOUT,
+            message=message,
+            new_trading_mode="semi_auto",
+            order_seq=self._order_seq,
+            restorable=False,
+            position_unknown=True,
+        )
 
     def timeout(self) -> FillTimeoutResult:
         """Handle fill timeout. Clears pending state, returns downgrade info.
@@ -438,35 +460,37 @@ class FillPoller:
         A resumed entry whose side was not seen is not assumed filled.
         The gate stays up so the deferred close cannot be replayed.
 
-        On a shared book nothing is assumed either way: an assumed entry
-        lets a later exit offset another bot's position, and an assumed
-        exit can leave this bot's own lot open. The guard is halted with
-        the position unknown, and a person checks the account.
+        Nothing is assumed on a shared book, or when this timeout
+        cancelled a limit exit: an assumed exit would leave the real lot
+        open with no stop. The guard is halted with the position
+        unknown, and a person checks the account.
         """
         action_type = self._action_type
-        self._maybe_cancel_resting_limit()
+        cancelled_limit = self._maybe_cancel_resting_limit()
 
-        if self._shared_book:
-            self._active = False
+        if self._shared_book or (action_type == "exit" and cancelled_limit):
             timeout_s = self.FILL_POLL_TIMEOUT
-            self._guard.on_position_unknown(
-                f"shared book: {action_type} seq={self._order_seq or '?'} "
-                f"has no own fill row after {timeout_s:.0f}s")
-            return FillTimeoutResult(
-                action_type=action_type,
-                timeout_seconds=timeout_s,
-                message=(f"成交超時 Fill timeout: {action_type} seq="
-                         f"{self._order_seq or '?'} 無本機器人成交回報 no own "
-                         f"fill row after {timeout_s:.0f}s. 帳戶有其他部位 "
-                         f"Another position is on this product, so the "
-                         f"account net cannot confirm it. 持倉未知，實單已停止 "
-                         f"Position UNKNOWN, real orders halted. 請人工核對 "
-                         f"Check the account by hand."),
-                new_trading_mode="semi_auto",
-                order_seq=self._order_seq,
-                restorable=False,
-                position_unknown=True,
-            )
+            seq = self._order_seq or "?"
+            if self._shared_book:
+                reason = (
+                    f"shared book: {action_type} seq={seq} "
+                    f"has no own fill row after {timeout_s:.0f}s")
+                message = (
+                    f"成交超時 Fill timeout: {action_type} seq={seq} "
+                    f"無本機器人成交回報 no own fill row after "
+                    f"{timeout_s:.0f}s. 帳戶有其他部位 Another position is "
+                    f"on this product, so the account net cannot confirm "
+                    f"it. 持倉未知，實單已停止 Position UNKNOWN, real orders "
+                    f"halted. 請人工核對 Check the account by hand.")
+            else:
+                reason = f"limit exit cancelled on timeout seq={seq}"
+                message = (
+                    f"成交超時 Fill timeout: limit exit seq={seq} cancelled "
+                    f"after {timeout_s:.0f}s. 持倉未知，實單已停止 "
+                    f"Position UNKNOWN, real orders halted. 請人工核對 "
+                    f"Check the account by hand.")
+            return self._halt_position_unknown(
+                action_type, reason=reason, message=message)
 
         if (action_type == "entry" and self._resumed
                 and not self._resumed_entry_may_confirm()):

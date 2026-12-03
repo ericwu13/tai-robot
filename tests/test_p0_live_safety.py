@@ -96,8 +96,57 @@ class TestCancelOrderAndRejectFastFail:
             order_seq="2315618298422",
             is_limit_order=True,
         )
-        poller.timeout()
+        result = poller.timeout()
         assert cancelled == ["2315618298422"]
+        assert result.position_unknown is True
+        assert result.restorable is False
+        assert guard.halted is True
+        assert guard.real_entry_confirmed is False
+        assert guard.decide("auto", "ENTRY_FILL", "LONG")[0] == guard.BLOCK_HALTED
+
+    def test_single_book_rod_exit_timeout_does_not_mark_flat(self):
+        """A cancelled take-profit is not a fill. The guard stays halted."""
+        seq = "2315618298422"
+        guard = TradingGuard()
+        guard.on_entry_sent()
+        guard.on_fill_pending("exit")
+        poller = FillPoller(guard, cancel_order_fn=lambda _seq: None)
+        poller.start(
+            "exit", current_position=1, com_available=True,
+            order_seq=seq, is_limit_order=True,
+        )
+        result = poller.timeout()
+        assert result.position_unknown is True
+        assert guard.halted is True
+        assert guard.real_entry_confirmed is False
+        assert guard.fill_pending is False
+        assert guard.decide("auto", "ENTRY_FILL", "LONG")[0] == guard.BLOCK_HALTED
+        assert guard.decide("semi_auto", "TRADE_CLOSE", "LONG")[0] == guard.BLOCK_HALTED
+        assert guard.decide("semi_auto", "FORCE_CLOSE", "LONG")[0] == guard.SKIP_EXIT
+        frozen = (
+            guard.halted, guard.real_entry_confirmed, guard.halt_reason,
+            guard.fill_pending, poller.active,
+        )
+        assert poller.on_order_rejected(seq, "type=C err=N") is None
+        assert (
+            guard.halted, guard.real_entry_confirmed, guard.halt_reason,
+            guard.fill_pending, poller.active,
+        ) == frozen
+
+    def test_limit_exit_without_a_cancel_still_assumes_closed(self):
+        """No cancel was sent, so the resting order can still fill."""
+        guard = TradingGuard()
+        guard.on_entry_sent()
+        guard.on_fill_pending("exit")
+        poller = FillPoller(guard)
+        poller.start(
+            "exit", current_position=1, com_available=True,
+            order_seq="2315618298422", is_limit_order=True,
+        )
+        result = poller.timeout()
+        assert result.position_unknown is False
+        assert guard.halted is False
+        assert guard.real_entry_confirmed is False
 
     def test_fill_poller_does_not_cancel_ioc_market_on_timeout(self):
         cancelled = []
@@ -160,6 +209,63 @@ class TestCancelOrderAndRejectFastFail:
         assert res.position_unknown is True
         assert guard.real_entry_confirmed is False
         assert guard.halted is True
+
+
+def test_single_book_rod_timeout_halts_bot_and_late_cancel_is_inert(monkeypatch):
+    """App path: cancel the ROD, halt, and ignore our own later C row."""
+    from tests.test_fill_report import make_row
+    from tests.test_fill_timeout_restore import SEQ, _make_app
+
+    app = _make_app(monkeypatch)
+    cancelled = []
+    app._fill_poller = FillPoller(
+        app._trading_guard, cancel_order_fn=lambda seq: cancelled.append(seq))
+    unknown = []
+    app._discord_spy.fill_timeout_position_unknown = (
+        lambda action, timeout_s, seq: unknown.append((action, timeout_s, seq)))
+    app._fill_tracker.set_on_order_rejected(app._on_real_order_rejected)
+    app._fill_tracker.register_order(SEQ, "exit", bar_index=1, sim_price=40000)
+
+    guard = app._trading_guard
+    guard.on_entry_sent()
+    guard.on_fill_pending("exit")
+    app._fill_poller.start(
+        "exit", 1, com_available=True, order_seq=SEQ, is_limit_order=True)
+    app._on_fill_timeout()
+
+    assert cancelled == [SEQ]
+    assert guard.halted is True
+    assert guard.real_entry_confirmed is False
+    assert app._trading_mode == "semi_auto"
+    assert app._live_runner.trading_mode == "semi_auto"
+    assert app._fill_timeout_restore_marker is None
+    assert any(a == "FILL_TIMEOUT_POSITION_UNKNOWN" and SEQ in r
+               for a, r in app._decisions)
+    assert not any(a == "FILL_TIMEOUT_DOWNGRADE" for a, _r in app._decisions)
+    assert unknown == [("exit", 10.0, SEQ)]
+    assert guard.decide("auto", "ENTRY_FILL", "LONG")[0] == guard.BLOCK_HALTED
+
+    frozen = (
+        app._trading_mode,
+        app._live_runner.trading_mode,
+        guard.halted,
+        guard.real_entry_confirmed,
+        guard.halt_reason,
+        guard.fill_pending,
+        app.trading_mode_var.get(),
+        app._fill_poller.active,
+    )
+    app._on_new_data(make_row(seq=SEQ, typ="C", err="N"))
+    assert (
+        app._trading_mode,
+        app._live_runner.trading_mode,
+        guard.halted,
+        guard.real_entry_confirmed,
+        guard.halt_reason,
+        guard.fill_pending,
+        app.trading_mode_var.get(),
+        app._fill_poller.active,
+    ) == frozen
 
 
 class _DummyStatefulStrategy(BacktestStrategy):

@@ -206,7 +206,8 @@ class TradingGuard:
         self._deferred_close = None  # discard — system is halting
 
     def on_position_unknown(self, reason: str) -> None:
-        """Shared book: this bot's own fill was not proven either way.
+        """Shared book, or a limit exit cancelled on timeout: the fill
+        was not proven either way.
 
         Blocks every real order. ``real_entry_confirmed`` is cleared, so
         not even a FORCE_CLOSE (which bypasses ``halted``) can send a
