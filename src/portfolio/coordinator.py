@@ -301,6 +301,8 @@ class PortfolioCoordinator:
         for runner in self.sleeves.values():
             if runner.state != LiveState.RUNNING:
                 runner.state = LiveState.RUNNING
+            # stop() releases this lock. Acquire here so the two match.
+            runner.acquire_lock()
         self.refresh_inv_vol_weights(now=now)
 
     def set_suppress_strategy(self, suppress: bool) -> None:

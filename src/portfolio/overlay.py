@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from ..evolution.family_roster import classify_strategy_family
 from .models import (
@@ -32,18 +32,19 @@ from .models import (
     SleeveSpec,
 )
 
-_TZ_TPE = timezone(timedelta(hours=8))
-
-
 def session_from_dt(dt: datetime | None) -> str:
-    """Return ``'DAY'`` (08:45-13:45 TPE) or ``'NIGHT'`` (15:00-05:00 TPE), or ``''``."""
-    if dt is None:
+    """``DAY`` or ``NIGHT`` only while that session is open, else ``''``.
+
+    ``session_for`` is the clock: the afternoon gap, 05:00–08:45, and a
+    weekend outside the Friday-night tail are closed.
+    """
+    from ..live.live_runner import session_for
+
+    key = session_for(dt)
+    if not key:
         return ""
-    local = dt.astimezone(_TZ_TPE) if dt.tzinfo is not None else dt
-    hhmm = local.hour * 100 + local.minute
-    if 845 <= hhmm <= 1345:
-        return "DAY"
-    return "NIGHT"
+    slot = key.rsplit("|", 1)[-1].strip().upper()
+    return slot if slot in ("DAY", "NIGHT") else ""
 
 
 def compute_causal_inv_vol_multipliers(
@@ -227,9 +228,14 @@ def compute_net_target(
         n4_m = _n4_multiplier(risk_cfg, overlay, family)
         iv_m = _inv_vol_multiplier(risk_cfg, overlay, spec.sleeve_id)
 
-        # Session gate check (DAY vs NIGHT)
+        # Session gate. An empty label is closed, not "in every session":
+        # a single-session sleeve is gated out, a dual-session sleeve is not.
         allowed = tuple(s.strip().upper() for s in (spec.allowed_sessions or ()) if s.strip())
-        gated_out = bool(sess_now and allowed and sess_now not in allowed)
+        dual = "DAY" in allowed and "NIGHT" in allowed
+        if not sess_now:
+            gated_out = not dual
+        else:
+            gated_out = bool(allowed) and sess_now not in allowed
 
         # Paper sleeves, flat sleeves, or session-gated sleeves contribute 0.0 to real target
         if spec.execution_mode != "real" or raw_pos == 0 or gated_out:
