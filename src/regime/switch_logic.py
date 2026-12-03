@@ -9,8 +9,8 @@ keeps a single stable identity — e.g. the night opening Tue 15:00 and
 closing Wed 05:00 is ``("<Tue date>", "NIGHT")`` throughout. This is the
 key used for classification dedup, P&L recording, and history rows.
 (``session_slot`` below predates this and returns the CALENDAR date at
-the queried moment; it is kept for the daily-report session key where
-calendar-date semantics are fine.)
+the queried moment. It is not the daily-report key: a closed gap uses
+``last_completed_session``.)
 """
 
 from __future__ import annotations
@@ -242,6 +242,35 @@ def last_completed_night(now: datetime | None = None) -> SessionInfo | None:
     if now >= sess.close_dt:
         return sess
     return latest_night_session(sess.open_dt - timedelta(minutes=1))
+
+
+def last_completed_session(now: datetime | None = None) -> SessionInfo | None:
+    """The DAY or NIGHT session that closed most recently at ``now``.
+
+    The night candidate is ``last_completed_night``. The day candidate
+    is the latest session on a non-closed trading day (``_is_closed_day``)
+    whose 13:45 close is at or before ``now``, over the same 14-day
+    lookback as the night helpers. The later close wins. This is the
+    daily-report key when no session is open — not ``session_slot``'s
+    calendar fallback.
+    """
+    now = _norm_tpe(now)
+    night = last_completed_night(now)
+    day = None
+    for back in range(15):
+        d = now.date() - timedelta(days=back)
+        if _is_closed_day(d):
+            continue
+        close_dt = datetime(d.year, d.month, d.day, 13, 45, tzinfo=_TZ_TAIPEI)
+        if close_dt <= now:
+            open_dt = datetime(d.year, d.month, d.day, 8, 45, tzinfo=_TZ_TAIPEI)
+            day = SessionInfo(d.isoformat(), "DAY", open_dt, close_dt)
+            break
+    if day is None:
+        return night
+    if night is None or day.close_dt >= night.close_dt:
+        return day
+    return night
 
 
 def classification_due(

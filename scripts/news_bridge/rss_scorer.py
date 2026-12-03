@@ -1776,7 +1776,7 @@ def _run_v2_live(
     state["v2_partial"] = [
         {"title": c.representative_title[:80], "direction": c.classified_direction,
          "materiality": c.classified_materiality, "tier": c.source_tier,
-         "outlets": len(c.outlets), "weight": c.applied_weight, "full": c.full_weight}
+         "outlets": c.breadth_count(), "weight": c.applied_weight, "full": c.full_weight}
         for c in pipe.clusterer.active
         if c.routed and abs(c.applied_weight) < abs(c.full_weight)
     ][:10]
