@@ -176,16 +176,83 @@ def portfolio_order_prefix(symbol: str) -> str:
 
 
 def auto_start_block_reason(monitor, symbol: str) -> str:
-    """Refuse auto when the product is already on the account, or the book is unknown."""
-    from src.live.account_monitor import FUTURES_OI_MARKET
+    """Refuse auto only when the OpenInterest snapshot has not arrived.
 
+    A non-zero book is not a refuse: start compares it to the persisted
+    net and either resumes or halts. ``symbol`` is unused here; the
+    compare lives in ``resume_real_book``.
+    """
+    del symbol
     if not getattr(monitor, "oi_snapshot_received", False):
         return "OpenInterest snapshot not received — refusing auto start"
-    qty = int(monitor.get_signed_position(
-        portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET) or 0)
-    if qty != 0:
-        return f"account already holds {symbol} ({qty:+d}) — refusing auto start"
     return ""
+
+
+def raise_order_send_floor(coord, monitor) -> int:
+    """Floor rises to the OpenInterest generation already in hand when we send."""
+    gen = int(monitor.oi_query_generation)
+    coord.note_book_change(gen)
+    return gen
+
+
+def deal_row_floor_gen(monitor) -> int:
+    """Generation stamped on an own fill from the monitor that saw the row."""
+    return int(monitor.oi_query_generation)
+
+
+def portfolio_fill_poll_query(
+    monitor,
+    broker,
+    *,
+    com_available: bool,
+    futures_account: str,
+    user_id: str,
+):
+    """Start a fresh OpenInterest query, then ask the broker.
+
+    ``begin_oi_query`` runs before ``get_open_interest`` so the reply is
+    tagged with a generation newer than the book we already hold.
+    """
+    if not (com_available and broker is not None and futures_account):
+        return None
+    gen = monitor.begin_oi_query()
+    broker.get_open_interest(user_id, futures_account, 1)
+    return gen
+
+
+def observe_portfolio_broker_loss(coord, monitor, baseline, now):
+    """Feed ``loss_today`` the way ``BacktestApp._observe_loss_baseline`` does.
+
+    Returns None when there is no tracker or no rights dict. Simulated
+    P&L is not passed to the guard.
+    """
+    rights = getattr(monitor, "rights", None)
+    if baseline is None or not isinstance(rights, dict) or not rights:
+        return None
+    try:
+        view = baseline.observe(rights, now)
+    except Exception:
+        return None
+    coord.note_broker_loss(view.loss_today, day_key=view.day_key)
+    return int(view.loss_today)
+
+
+def real_mode_ack_error(mode: str, ack: str) -> str:
+    """``--mode auto`` requires the dashboard ``實單`` token. Paper does not."""
+    from scripts.dashboard.control import REAL_ACK
+
+    if str(mode) != "auto":
+        return ""
+    if ack != REAL_ACK:
+        return f"--mode auto requires --real-ack {REAL_ACK}"
+    return ""
+
+
+def portfolio_broker_net(monitor, symbol: str) -> int:
+    from src.live.account_monitor import FUTURES_OI_MARKET
+
+    return int(monitor.get_signed_position(
+        portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET) or 0)
 
 
 def reconcile_fresh_open_interest(coord, monitor, symbol: str):
@@ -293,7 +360,9 @@ def handle_portfolio_new_data(
     fill = tracker.on_new_data(raw)
     if fill is None:
         return
-    if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen):
+    if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty):
+        return
+    if getattr(coord, "_pending_order", None) is not None:
         return
     if poller is None or not poller.active:
         return
@@ -477,7 +546,7 @@ def _run_live_single_skcom(
             )
             coord = self._portfolio_coord
             if seq and coord is not None:
-                coord.note_oi_floor(self._account_monitor.oi_query_generation)
+                raise_order_send_floor(coord, self._account_monitor)
                 poller = self._portfolio_fill_poller
                 if poller is not None and poller.active:
                     self._schedule_portfolio_fill_poll(poller.INITIAL_POLL_DELAY_MS)
@@ -491,15 +560,31 @@ def _run_live_single_skcom(
             pending = coord._pending_order is not None
             handle_portfolio_new_data(
                 coord, tracker, self._portfolio_fill_poller, raw,
-                oi_gen=self._account_monitor.oi_query_generation,
+                oi_gen=deal_row_floor_gen(self._account_monitor),
             )
             if release_portfolio_fill_wait(
                 coord, self._portfolio_fill_poller, was_pending=pending,
             ):
                 self._cancel_portfolio_fill_poll()
 
+        def _observe_portfolio_loss(self) -> None:
+            coord = self._portfolio_coord
+            baseline = getattr(self, "_portfolio_loss_baseline", None)
+            if coord is None or baseline is None:
+                return
+            seq = int(getattr(self._account_monitor, "rights_seq", 0) or 0)
+            if seq == getattr(self, "_portfolio_rights_seen", -1):
+                return
+            if not getattr(self._account_monitor, "rights", None):
+                return
+            self._portfolio_rights_seen = seq
+            observe_portfolio_broker_loss(
+                coord, self._account_monitor, baseline, rb._taipei_now(),
+            )
+
         def _process_ui_queue(self) -> None:
             super()._process_ui_queue()
+            self._observe_portfolio_loss()
             coord = self._portfolio_coord
             if not self._portfolio_reconcile or coord is None:
                 return
@@ -532,9 +617,13 @@ def _run_live_single_skcom(
                 return
             try:
                 if rb._com_available and rb.skO is not None and self._futures_account:
-                    self._account_monitor.begin_oi_query()
-                    rb._broker.get_open_interest(
-                        self.login_user_var.get().strip(), self._futures_account, 1)
+                    portfolio_fill_poll_query(
+                        self._account_monitor,
+                        rb._broker,
+                        com_available=True,
+                        futures_account=self._futures_account,
+                        user_id=self.login_user_var.get().strip(),
+                    )
             except Exception as exc:
                 rb._log(f"[PORTFOLIO] FILL POLL GetOpenInterestGW error: {exc}")
             self._portfolio_fill_poll_id = self.root.after(
@@ -591,6 +680,16 @@ def _run_live_single_skcom(
 
     root = tk.Tk()
     app = _PortfolioSkcomApp(root)
+    from src.live.loss_baseline import DailyLossBaseline
+    app._portfolio_loss_baseline = DailyLossBaseline(
+        str(Path(opts["state_dir"]) / "loss_baseline.json"),
+        str(opts.get("state_dir") or "portfolio"),
+    )
+    app._portfolio_rights_seen = -1
+    try:
+        app._portfolio_loss_baseline.load(rb._taipei_now())
+    except Exception:
+        pass
     driver = _Driver(app)
     coord = build_coordinator_from_config(
         config_path,
@@ -619,7 +718,7 @@ def _run_live_single_skcom(
                 except OSError:
                     pass
             app._live_tick_active = False
-            coord.stop_all(keep_position=False)
+            coord.stop_all(keep_position=False)  # explicit operator stop flattens
             driver.finish(EXIT_OK, "stopped by STOP file or signal")
             return
         coord.on_streaming_poll()
@@ -635,7 +734,13 @@ def _run_live_single_skcom(
         n_reloaded = coord.reload_saved_bars()
         if n_reloaded > 0:
             rb._log(f"[PORTFOLIO] Reloaded {n_reloaded} saved 1m bars across sleeves")
-        coord.start_all()
+        if mode_override == "auto":
+            coord.start_all(
+                broker_net_qty=portfolio_broker_net(app._account_monitor, risk_cfg.symbol),
+                oi_known=True,
+            )
+        else:
+            coord.start_all()
         if not app.subscribe_portfolio_ticks():
             driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
             return
@@ -679,7 +784,8 @@ def _run_live_single_skcom(
         root.mainloop()
     finally:
         app._live_tick_active = False
-        coord.stop_all(keep_position=False)
+        # Crash / mainloop exit keeps the position. Only the STOP file flattens.
+        coord.stop_all(keep_position=True)
     return int(driver.exit_code or 0)
 
 
@@ -690,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replay-csv", default="", help="1-min OHLCV CSV path for --mode replay")
     parser.add_argument("--status", action="store_true", help="Print latest portfolio_state.json and exit")
     parser.add_argument("--login-timeout", type=int, default=60, help="SKCOM login/quote ready timeout (sec)")
+    parser.add_argument("--real-ack", default="", help="Required with --mode auto: 實單")
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
@@ -697,6 +804,11 @@ def main(argv: list[str] | None = None) -> int:
         level=getattr(logging, args.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    ack_err = real_mode_ack_error(args.mode, args.real_ack)
+    if ack_err:
+        print(ack_err, file=sys.stderr)
+        return 2
 
     if args.status:
         _, _, _, opts = load_portfolio_config(args.config)

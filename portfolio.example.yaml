@@ -22,14 +22,14 @@ risk:
   daily_loss_limit_ntd: 20000     # unified account-level daily loss limit (NTD)
   cost_per_rt_twd: 70.0           # TMF=70, MTX=175, TX=350 (round-trip fee+slippage)
   rounding_mode: "half_away_from_zero"
-  # Causal Inverse-Volatility Risk Parity (auto-equalizes risk across sleeves!)
-  enable_inv_vol_weights: true
+  # Causal Inverse-Volatility Risk Parity (off: each sleeve trades its own 1 lot)
+  enable_inv_vol_weights: false
   inv_vol_lookback_days: 20
   inv_vol_min_daily_sd_twd: 500.0
   inv_vol_min_mult: 0.4
   inv_vol_max_mult: 2.0
-  # Staircase Portfolio Drawdown Throttle (auto-deleveraging + hysteresis recovery)
-  dd_throttle_enabled: true
+  # Staircase Portfolio Drawdown Throttle (off by default)
+  dd_throttle_enabled: false
   dd_throttle_l1_twd: 15000.0     # DD >= 15k NTD -> 0.50x
   dd_throttle_l1_mult: 0.5
   dd_throttle_l2_twd: 30000.0     # DD >= 30k NTD -> 0.25x
@@ -38,9 +38,8 @@ risk:
   enable_n4_weights: false        # keep false until 8 shadow weeks complete
 
 regime_overlay:
-  # Mode B S6 Asymmetric Soft-Tilt (100% hands-free, BOTH Long & Short stay ON!):
-  # Set `enabled: false` if you prefer pure S4 Always-On Risk Parity with zero regime tilt.
-  enabled: true
+  # Mode B S6 Asymmetric Soft-Tilt. Off: each sleeve trades its strategy's 1 lot.
+  enabled: false
   adx_enter: 25.0
   adx_exit: 20.0
   adx_strong: 30.0
@@ -71,7 +70,7 @@ regime_overlay:
 
 streaming:
   enabled: false                  # file gate only: signal.json + events.json
-  risk_gate_enabled: true         # bearish risk_off clamps net long <= 0 (keeps shorts!)
+  risk_gate_enabled: false        # off: a risk_off file does not resize the book
   signal_path: "data/news_bridge/signal.json"
   events_path: "data/news_bridge/events.json"
   regime_vote_path: "data/news_bridge/regime_vote.json"

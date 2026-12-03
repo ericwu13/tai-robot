@@ -642,6 +642,9 @@ class TestGlobalDrawdownThrottle:
         assert tmf.overlay.dd_throttle_mult == pytest.approx(0.5)
         assert mgc.overlay.dd_throttle_mult == pytest.approx(0.25)
 
+        # The portfolio throttle is off unless this book opts in. The supervisor
+        # still writes the multiplier; the flag is what lets it change size.
+        tmf.risk_cfg.dd_throttle_enabled = True
         # Verify TMF rebalance actually scales down target from 4 lots -> 2 lots (4 * 0.5)!
         t0 = datetime(2026, 12, 1, 9, 0, tzinfo=TZ_TPE)
         tmf.on_1m_bar(Bar("TMF00", t0, 41000, 41010, 40990, 41000, 10, 60))

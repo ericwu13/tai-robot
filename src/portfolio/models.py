@@ -122,7 +122,7 @@ class PortfolioRiskConfig:
     max_gross_lots: int = 6
     max_same_strategy_lots: int = 1
     daily_loss_limit_ntd: int = 20_000
-    enable_regime_overlay: bool = True
+    enable_regime_overlay: bool = False
     regime_multipliers: dict[str, dict[str, float]] = field(
         default_factory=lambda: {
             k: dict(v) for k, v in DEFAULT_REGIME_MULTIPLIERS.items()
@@ -130,19 +130,19 @@ class PortfolioRiskConfig:
     )
     enable_n4_weights: bool = False
     # Causal Inverse-Volatility Risk Parity across real sleeves
-    enable_inv_vol_weights: bool = True
+    enable_inv_vol_weights: bool = False
     inv_vol_lookback_days: int = 20
     inv_vol_min_daily_sd_twd: float = 500.0
     inv_vol_min_mult: float = 0.4
     inv_vol_max_mult: float = 2.0
     # Staircase Portfolio Drawdown Throttle (auto-deleveraging + hysteresis recovery)
-    dd_throttle_enabled: bool = True
+    dd_throttle_enabled: bool = False
     dd_throttle_l1_twd: float = 15_000.0
     dd_throttle_l1_mult: float = 0.5
     dd_throttle_l2_twd: float = 30_000.0
     dd_throttle_l2_mult: float = 0.25
     dd_throttle_recovery_ratio: float = 0.5
-    enable_streaming_risk_gate: bool = True
+    enable_streaming_risk_gate: bool = False
     rounding_mode: str = "half_away_from_zero"  # half_away_from_zero | truncate
     cost_per_rt_twd: float = 70.0
 
@@ -157,6 +157,7 @@ class PortfolioOverlayState:
     risk_off_direction: str = ""      # "" | "bearish" | "bullish" | "both"
     risk_off_reason: str = ""
     risk_off_source: str = ""
+    risk_off_issued_at: str = ""      # signal issued_at; age expires on its own clock
     calendar_sit_out: bool = False
     calendar_event_name: str = ""
     n4_family_multipliers: dict[str, float] = field(default_factory=dict)
@@ -174,6 +175,7 @@ class PortfolioOverlayState:
             "risk_off_direction": self.risk_off_direction,
             "risk_off_reason": self.risk_off_reason,
             "risk_off_source": self.risk_off_source,
+            "risk_off_issued_at": self.risk_off_issued_at,
             "calendar_sit_out": self.calendar_sit_out,
             "calendar_event_name": self.calendar_event_name,
             "n4_family_multipliers": dict(self.n4_family_multipliers),
