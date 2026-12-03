@@ -50,9 +50,9 @@ from datetime import timedelta
 from typing import Any
 
 from ..ai.chat_client import PROVIDER_GOOGLE, model_for_tier
-from ..backtest.engine import BacktestEngine
 from ..ai.code_sandbox import load_strategy_from_source
 from ..backtest.broker import SimulatedBroker
+from .fill_model import FillModel, evolution_engine
 from ..daily_report.report_generator import generate_report_from_backtest
 from ..live.session_store import load_session
 from ..market_data.models import Bar
@@ -336,20 +336,28 @@ def _run_backtest(
     fill_mode: str = "on_close",
     param_overrides: dict[str, Any] | None = None,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
+    model: FillModel | None = None,
 ) -> Any:
     """Single backtest run. Returns the engine's BacktestResult.
 
     ``capital_base`` (TWD) seeds the metrics' starting equity so
     ``max_drawdown_pct`` is a percentage of capital rather than of the
     peak of cumulative P&L (issue #119).
+
+    The engine is ``evolution_engine``. ``model`` overrides
+    ``evolution.fill_model``. The default ``fill_mode="on_close"`` does
+    not pin the settings block back to master; pass ``model`` to force
+    a fill mode.
     """
-    strategy = _instantiate(strategy_cls, param_overrides)
-    engine = BacktestEngine(
-        strategy,
-        point_value=point_value,
+    engine = evolution_engine(
+        strategy_cls,
+        bars,
+        point_value,
         max_bars=max(5000, len(bars)),
+        capital_base=capital_base,
+        param_overrides=param_overrides,
+        model=model,
         fill_mode=fill_mode,
-        initial_balance=capital_base,
     )
     return engine.run(bars)
 
@@ -372,6 +380,7 @@ def _backtest_with_reports(
     save_reports: bool,
     param_overrides: dict[str, Any] | None = None,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
+    model: FillModel | None = None,
 ) -> tuple[Any, list[dict]]:
     """Run a backtest AND route the trades through the daily-report
     pipeline so each evaluation produces the same artifact shape as a
@@ -382,7 +391,8 @@ def _backtest_with_reports(
     pass ``False`` to keep the throwaway pass cheap.
     """
     result = _run_backtest(strategy_cls, bars, point_value, fill_mode,
-                           param_overrides, capital_base=capital_base)
+                           param_overrides, capital_base=capital_base,
+                           model=model)
     highs, lows, closes = _ohlc_arrays(bars)
     reports = generate_report_from_backtest(
         trades=result.trades,
@@ -420,6 +430,7 @@ def monte_carlo_robustness(
     trials: int = MC_TRIALS,
     seed: int | None = 42,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
+    model: FillModel | None = None,
 ) -> tuple[float, float]:
     """Run ``trials`` backtests with ±10% jittered numeric params.
 
@@ -444,6 +455,7 @@ def monte_carlo_robustness(
                 fill_mode=fill_mode,
                 param_overrides=overrides,
                 capital_base=capital_base,
+                model=model,
             )
             fit = compute_fitness(result)
             composites.append(fit.composite)
@@ -471,6 +483,7 @@ def evaluate_screen(
     days: int = SCREEN_DAYS,
     save_reports: bool = False,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
+    model: FillModel | None = None,
 ) -> list[EvalResult]:
     """Cheap pass: 30-day in-sample backtest, regime-aware fitness, no
     persistence by default.
@@ -490,7 +503,7 @@ def evaluate_screen(
             cls = load_strategy_from_source(source)
             _, reports = _backtest_with_reports(
                 cls, window, name, point_value, fill_mode, save_reports,
-                capital_base=capital_base,
+                capital_base=capital_base, model=model,
             )
             fit = compute_fitness_from_reports(
                 reports, capital_base=capital_base)
@@ -528,6 +541,7 @@ def evaluate_deep(
     monte_carlo: bool = True,
     save_reports: bool = True,
     capital_base: int = DEFAULT_CAPITAL_BASE_TWD,
+    model: FillModel | None = None,
 ) -> list[EvalResult]:
     """Full pass: 3-month in-sample + 3-month walk-forward + (optional)
     Monte Carlo robustness. ``walkforward_fitness`` on the returned
@@ -550,14 +564,14 @@ def evaluate_deep(
 
             _, train_reports = _backtest_with_reports(
                 cls, train, name, point_value, fill_mode, save_reports,
-                capital_base=capital_base,
+                capital_base=capital_base, model=model,
             )
             train_fit = compute_fitness_from_reports(
                 train_reports, capital_base=capital_base)
 
             _, test_reports = _backtest_with_reports(
                 cls, test, name, point_value, fill_mode, save_reports,
-                capital_base=capital_base,
+                capital_base=capital_base, model=model,
             )
             test_fit = compute_fitness_from_reports(
                 test_reports, capital_base=capital_base)
@@ -570,7 +584,7 @@ def evaluate_deep(
                 # reports would clutter the data directory.
                 _, mc_var = monte_carlo_robustness(
                     cls, train, point_value, fill_mode,
-                    capital_base=capital_base,
+                    capital_base=capital_base, model=model,
                 )
                 fragile = mc_var > MC_FRAGILE_VARIANCE
 
