@@ -26,6 +26,9 @@ settings.yaml
 # A missing file is normal. Do not commit real closure dates.
 taifex_closures.yaml
 
+# Local multi-sleeve portfolio config (copy from portfolio.example.yaml).
+portfolio.yaml
+
 # Logs and data
 logs/
 *.log
