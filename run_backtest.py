@@ -10008,8 +10008,21 @@ class BacktestApp:
             "Real orders stay blocked until it confirms or times out.",
             "status",
         )
+        guard = self._trading_guard
+        seq = str(getattr(guard, "order_seq", "") or "").strip()
+        is_limit = getattr(guard, "is_limit_order", False) is True
+        if not seq and self._live_runner is not None:
+            broker = self._live_runner.broker
+            saved = (getattr(broker, "entry_order_seq", "")
+                     if action_type == "entry"
+                     else getattr(broker, "pending_exit_order_seq", ""))
+            seq = str(saved or "").strip()
         self._start_fill_polling(
-            action_type, expected_sign=expected_sign, resumed=True)
+            action_type, expected_sign=expected_sign, resumed=True,
+            order_seq=seq, is_limit_order=is_limit)
+        tracker = getattr(self, "_fill_tracker", None)
+        if seq and tracker is not None:
+            tracker.register_order(seq, action_type, 0, 0)
         # Still pending: the poller is armed and the gate is held on
         # purpose. Say so. A log line alone is how this used to stick.
         # Headless records ``_alert`` and does not block on a dialog.
@@ -12809,6 +12822,9 @@ class BacktestApp:
                             order_seq: str = "",
                             is_limit_order: bool = False) -> None:
         """Start polling OpenInterest for position change after order sent."""
+        seq = str(order_seq or "").strip()
+        self._trading_guard.order_seq = seq
+        self._trading_guard.is_limit_order = bool(is_limit_order)
         com_ok = _com_available and skO is not None and bool(self._futures_account)
         # Snapshot broker.entry_bar_index so _on_fill_confirmed can later
         # verify that a late entry-fill callback still belongs to the
@@ -12821,9 +12837,9 @@ class BacktestApp:
             entry_bar_index=entry_bar_idx,
             expected_sign=expected_sign,
             resumed=resumed,
-            order_seq=order_seq,
+            order_seq=seq,
             shared_book=bool(shared_reason),
-            is_limit_order=is_limit_order)
+            is_limit_order=bool(is_limit_order))
 
         if action.type == "no_com":
             _log(f"FILL POLL: {action.message}")

@@ -391,10 +391,12 @@ class FillPoller:
         if not self._active:
             return None
         seq = str(seq_no or "").strip()
-        if self._order_seq and seq != self._order_seq:
+        ours = str(self._order_seq or "").strip()
+        # A blank poller seq is not "match anything". Only our known seq.
+        if not ours or seq != ours:
             logger.warning(
-                "ignored foreign cancel/error row seq=%s ours=%s",
-                seq or "?", self._order_seq)
+                "ignored cancel/error row seq=%s ours=%s",
+                seq or "?", ours or "?")
             return None
         action_type = self._action_type
         self._active = False
@@ -432,14 +434,17 @@ class FillPoller:
 
         False when this is not a limit exit, there is no seq, there is
         no cancel callback, the callback raises, or it does not report
-        success. The caller halts either way and does not assume a fill.
+        success. ``_cancel_attempted`` is True only when the callback
+        was invoked. The caller halts either way and does not assume a fill.
         """
+        self._cancel_attempted = False
         if (self._action_type != "exit" or not self._is_limit_order
                 or not self._order_seq):
             return False
         fn = self._cancel_order_fn
         if not callable(fn):
             return False
+        self._cancel_attempted = True
         try:
             result = fn(self._order_seq)
         except Exception:
@@ -519,9 +524,14 @@ class FillPoller:
                     f"cancel not confirmed after {timeout_s:.0f}s. "
                     f"持倉未知，實單已停止 Position UNKNOWN, real orders "
                     f"halted. 請人工核對 Check the account by hand.")
+            if self._shared_book:
+                kind = ""
+            elif self._cancel_attempted:
+                kind = "limit_exit"
+            else:
+                kind = "limit_exit_no_send"
             return self._halt_position_unknown(
-                action_type, reason=reason, message=message,
-                kind="" if self._shared_book else "limit_exit")
+                action_type, reason=reason, message=message, kind=kind)
 
         if (action_type == "entry" and self._resumed
                 and not self._resumed_entry_may_confirm()):

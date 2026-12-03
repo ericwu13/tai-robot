@@ -53,6 +53,10 @@ class TradingGuard:
         # Fill confirmation gate (auto mode only)
         self.fill_pending: bool = False
         self.fill_pending_type: str = ""  # "entry" or "exit"
+        # The order this in-flight poll is watching. Empty / False on a
+        # session written before these keys existed.
+        self.order_seq: str = ""
+        self.is_limit_order: bool = False
         self.halted: bool = False
         self.halt_reason: str = ""
         # Process-level link gate (#157 P2). Not cleared by reset(): a
@@ -85,6 +89,8 @@ class TradingGuard:
             "fill_pending": bool(self.fill_pending),
             "fill_pending_type": self.fill_pending_type if self.fill_pending else "",
             "deferred_close": dict(deferred) if keep_close else None,
+            "order_seq": str(self.order_seq or ""),
+            "is_limit_order": bool(self.is_limit_order),
         }
 
     def restore_inflight(self, data: dict) -> None:
@@ -111,6 +117,9 @@ class TradingGuard:
             self._deferred_close = dict(deferred)
         else:
             self._deferred_close = None
+        # Missing keys (sessions from before this snapshot) stay blank.
+        self.order_seq = str(data.get("order_seq") or "").strip()
+        self.is_limit_order = data.get("is_limit_order") is True
 
     def reset(self) -> None:
         """Reset all state (called on new deploy)."""
@@ -120,6 +129,8 @@ class TradingGuard:
         self._last_net_pnl = 0
         self.fill_pending = False
         self.fill_pending_type = ""
+        self.order_seq = ""
+        self.is_limit_order = False
         self.halted = False
         self.halt_reason = ""
         self._deferred_close = None
