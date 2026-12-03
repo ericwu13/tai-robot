@@ -7293,7 +7293,6 @@ class BacktestApp:
             # is unchanged, and the automatic return does not advance the
             # watermark.
             from src.evolution.fitness import MIN_TRADES
-            from src.evolution.structural_lane import lane_config_from_settings
 
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
@@ -7314,23 +7313,9 @@ class BacktestApp:
             _holdout_cut = (
                 _snap_bars[-1].dt - timedelta(days=holdout_days)
                 if _snap_bars else None)
-            # D12 stays on unless this Saturday's structural run will launch.
-            _lane_cfg = lane_config_from_settings(self._settings)
+            # The lane stays behind the live sample floor, so a thin
+            # sample is never this Saturday's structural run.
             _lane_blocks_d12 = structural_only
-            if (not _lane_blocks_d12 and auto_run
-                    and _lane_cfg.get("enabled")):
-                from src.evolution.structural_lane import (
-                    admission_decision, load_ledger)
-                _lane_blocks_d12 = admission_decision(
-                    enabled=True, ineligible=False,
-                    fallback=str(self._settings.get(
-                        "evolution_knob_ineligible_fallback") or ""),
-                    bot_id=BacktestApp._structural_bot_id(self),
-                    month=_taipei_now().strftime("%Y-%m"),
-                    ledger=load_ledger(
-                        BacktestApp._structural_ledger_path(self)),
-                    config=_lane_cfg,
-                ).admit
             _defer_d12 = (
                 min_design > 0
                 and cut_idx < min_design
@@ -7482,7 +7467,8 @@ class BacktestApp:
                 lane_config_from_settings(self._settings).get("enabled"))
             launched = False
             if (auto and est <= self._REVIEW_SINGLE_SHOT_CHAR_LIMIT
-                    and auto_run and (structural_only or _lane_on)):
+                    and auto_run and not _sample_snapshot.get("d12")
+                    and (structural_only or _lane_on)):
                 # The monthly structural turn is a different lane from
                 # the knob grid. It uses the same in-process guard
                 # (guard_held) and the same history append. A class
