@@ -1286,6 +1286,31 @@ def check_absolute_holdout_floor(
     return True, f"N6 holdout floor passed ({c:+,.0f} >= {floor:+,.0f})"
 
 
+def evolution_backtest_result(
+    cls, bars, point_value, *, param_overrides: dict | None = None,
+    capital_base: int = 0,
+):
+    """One evolution backtest through ``evolution_engine``.
+
+    No ``model`` and no ``fill_mode`` override: missing settings stay on
+    master (``on_close``, ``limit_first``, cost off). ``max_bars`` is the
+    whole feed, at least 5000, the same window the forward ledger uses.
+    """
+    from .fill_model import evolution_engine
+    from .forward_ledger import bars_for_strategy
+
+    feed = bars_for_strategy(cls, bars)
+    if not feed:
+        return None
+    engine = evolution_engine(
+        cls, feed, int(point_value),
+        max_bars=max(5000, len(feed)),
+        capital_base=int(capital_base),
+        param_overrides=param_overrides,
+    )
+    return engine.run(feed)
+
+
 def design_trades_with_backtest_fallback(
     live_design_trades: list,
     strategy_cls: type | None,
@@ -1295,16 +1320,23 @@ def design_trades_with_backtest_fallback(
     holdout_days: int = DEFAULT_HOLDOUT_DAYS,
     point_value: int = 10,
     cost_per_rt_twd: float | None = None,
+    param_overrides: dict | None = None,
+    require_deployed_params: bool = False,
 ) -> tuple[list, str]:
-    """D12: fall back to cost-aware next_open backtest trades when live count is thin.
+    """D12: backtest the design window when the live sample is thin.
 
-    Low-frequency winners (e.g. BollingerBreakoutATRShortOnly ~1 trade/week)
-    otherwise never reach ``min_design_trades`` on live paper bars alone.
-    Excludes the trailing ``holdout_days`` window so holdout bars never leak
-    into the design sample.
+    The engine is ``evolution_engine`` (master fill model unless settings
+    say otherwise). ``param_overrides`` are the deployed constructor
+    kwargs. When ``require_deployed_params`` is set and those kwargs are
+    unknown, the live trades are returned and a line is logged — the
+    class defaults are not substituted.
 
-    Returns ``(trades, origin)`` where ``origin`` is ``"live"`` or ``"backtest_fallback"``.
+    ``cost_per_rt_twd`` is accepted and ignored; cost follows the fill model.
+
+    Returns ``(trades, origin)`` where ``origin`` is ``"live"`` or
+    ``"backtest_fallback"``.
     """
+    del cost_per_rt_twd  # fill model owns cost
     if len(live_design_trades) >= int(min_design_trades):
         return list(live_design_trades), "live"
     if strategy_cls is None or not bars:
@@ -1312,16 +1344,12 @@ def design_trades_with_backtest_fallback(
     from ..backtest.strategy import BacktestStrategy
     if not (isinstance(strategy_cls, type) and issubclass(strategy_cls, BacktestStrategy)):
         return list(live_design_trades), "live"
+    if require_deployed_params and param_overrides is None:
+        _log_d12("deployed constructor params unknown; using live design trades")
+        return list(live_design_trades), "live"
 
-    from ..backtest.broker import default_cost_for_point_value
-    from ..backtest.engine import BacktestEngine
-    from .pipeline import bars_for_strategy
+    from .forward_ledger import bars_for_strategy
 
-    cost = (
-        float(cost_per_rt_twd)
-        if cost_per_rt_twd is not None
-        else default_cost_for_point_value(point_value)
-    )
     strat_bars = bars_for_strategy(strategy_cls, bars)
     if not strat_bars:
         return list(live_design_trades), "live"
@@ -1329,14 +1357,12 @@ def design_trades_with_backtest_fallback(
     cutoff_dt = strat_bars[-1].dt - timedelta(days=max(1, int(holdout_days)))
     cutoff_str = cutoff_dt.strftime("%Y-%m-%d %H:%M")
 
-    eng = BacktestEngine(
-        strategy_cls(),
-        point_value=point_value,
-        fill_mode="next_open",
-        cost_per_rt_twd=cost,
-        ambiguous_bar_policy="stop_first",
+    res = evolution_backtest_result(
+        strategy_cls, strat_bars, point_value,
+        param_overrides=param_overrides or {},
     )
-    res = eng.run(strat_bars)
+    if res is None:
+        return list(live_design_trades), "live"
     bt_design = [
         t for t in res.trades
         if (getattr(t, "exit_dt", "") or "") and str(t.exit_dt) < cutoff_str
@@ -1344,3 +1370,8 @@ def design_trades_with_backtest_fallback(
     if len(bt_design) > len(live_design_trades):
         return bt_design, "backtest_fallback"
     return list(live_design_trades), "live"
+
+
+def _log_d12(message: str) -> None:
+    import logging
+    logging.getLogger(__name__).info("D12 %s", message)

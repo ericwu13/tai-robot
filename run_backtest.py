@@ -832,6 +832,178 @@ def _evolution_omitted_count(total_trades: int, watermark: dict | None) -> int:
     return min(int(watermark.get("trade_count", 0) or 0), total_trades)
 
 
+def _deployed_constructor_params(runner) -> dict | None:
+    """Kwargs the live strategy was deployed with, or None if unknown.
+
+    A saved dict under ``constructor_params``, ``strategy_params``, or
+    ``deploy_params`` wins. Otherwise the attributes on the live instance
+    that match its constructor parameters. No instance and no saved dict
+    is unknown — the class defaults are not substituted.
+    """
+    if runner is None:
+        return None
+    from src.live.session_store import load_session
+    path = getattr(runner, "_session_path", None)
+    if not path:
+        bot_dir = getattr(runner, "bot_dir", None)
+        if bot_dir:
+            path = os.path.join(os.fspath(bot_dir), "session.json")
+    session = load_session(os.fspath(path)) if path else None
+    if isinstance(session, dict):
+        for key in ("constructor_params", "strategy_params", "deploy_params"):
+            raw = session.get(key)
+            if isinstance(raw, dict):
+                return dict(raw)
+    strat = getattr(runner, "strategy", None)
+    if strat is None:
+        return None
+    import inspect
+    from src.evolution.evaluator import (
+        _kwargs_get_numeric_defaults, _signature_numeric_defaults)
+    cls = type(strat)
+    names = set(_kwargs_get_numeric_defaults(cls))
+    names.update(_signature_numeric_defaults(cls))
+    if not names:
+        try:
+            sig = inspect.signature(cls.__init__)
+        except (TypeError, ValueError):
+            return {}
+        missing = [
+            name for name, param in sig.parameters.items()
+            if name != "self"
+            and param.default is inspect.Parameter.empty
+            and param.kind in (
+                param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY)
+        ]
+        return None if missing else {}
+    out = {}
+    for name in names:
+        if not hasattr(strat, name):
+            return None
+        out[name] = getattr(strat, name)
+    return out
+
+
+def _refresh_offthread_sample(*, context: str, source_section: str,
+                              preamble: str, snapshot: dict | None) -> dict:
+    """D12 backtest and forward-memory refresh. Evolution worker only.
+
+    The Tk thread passes a copy of the bars, the holdout cut, and the
+    settings. This function is what actually calls
+    ``design_trades_with_backtest_fallback`` and
+    ``update_bot_evolution_memory``.
+    """
+    out = {"context": context, "notes": [], "skip": None, "status": None}
+    if not snapshot:
+        return out
+    preamble_now = preamble
+    lines = list(snapshot.get("sent_lines") or [])
+    changed = False
+
+    d12 = snapshot.get("d12")
+    if d12:
+        from src.evolution.paper_gate import design_trades_with_backtest_fallback
+        from src.evolution.pipeline import plan_sample_rule
+        try:
+            trades, origin = design_trades_with_backtest_fallback(
+                d12["live_trades"],
+                d12["strategy_cls"],
+                d12["bars"],
+                min_design_trades=d12["min_design_trades"],
+                holdout_days=d12["holdout_days"],
+                point_value=d12["point_value"],
+                param_overrides=d12["param_overrides"],
+                require_deployed_params=True,
+            )
+        except Exception as exc:
+            _log(f"EVO D12 backtest design fallback skipped: {exc}")
+            trades, origin = list(d12["live_trades"]), "live"
+        min_design = int(d12["min_design_trades"])
+        used = origin == "backtest_fallback" and len(trades) >= min_design
+        sample_n = len(trades) if used else int(d12["live_count"])
+        if min_design > 0 and sample_n < min_design:
+            if d12.get("auto_run"):
+                out["skip"] = (
+                    f"🧬 EVO: 設計窗只有 {sample_n} 筆交易，未達 "
+                    f"min_design_trades={min_design}，本次不呼叫 AI，水位線不變。\n"
+                    f"waiting for sample: {sample_n}/{min_design}\n"
+                    f"Design window has {sample_n} trades, below "
+                    f"min_design_trades={min_design}. No AI plan call; "
+                    f"watermark unchanged.")
+                out["status"] = (
+                    f"🧬 EVO: waiting for sample: {sample_n}/{min_design}")
+                return out
+            out["notes"].append(
+                "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
+                f"below min_design_trades ({sample_n}/{min_design}), "
+                f"manual override")
+        if used:
+            lines = review_payload.trade_lines(trades)
+            new_rule = plan_sample_rule(len(trades), len(lines))
+            old_rule = snapshot.get("sample_rule") or ""
+            if old_rule and old_rule in preamble_now:
+                preamble_now = preamble_now.replace(old_rule, new_rule, 1)
+            d_eq, d_cum = [], 0
+            for trade in trades:
+                d_cum += trade.pnl
+                d_eq.append(d_cum)
+            new_report = format_report(
+                snapshot.get("report_title")
+                or "設計窗 design window (holdout excluded)",
+                calculate_metrics(
+                    trades, d_eq,
+                    initial_balance=int(snapshot.get("capital_base") or 0)))
+            old_report = snapshot.get("report") or ""
+            if old_report and old_report in preamble_now:
+                preamble_now = preamble_now.replace(old_report, new_report, 1)
+            out["notes"].append(
+                "🧬 EVO (D12): 實盤設計窗樣本不足，改用回測設計窗交易 "
+                f"({len(trades)} trades).")
+            changed = True
+
+    memory = snapshot.get("memory")
+    if memory and memory.get("bars") and memory.get("bot_dir"):
+        hist = os.path.join(os.fspath(memory["bot_dir"]), "evolution_history.jsonl")
+        if os.path.isfile(hist):
+            try:
+                from src.evolution.memory import (
+                    format_ledger_discord_summary, update_bot_evolution_memory)
+                bars = list(memory["bars"])
+                cut = memory.get("holdout_cut")
+                if cut is not None:
+                    bars = [b for b in bars if b.dt < cut]
+                _md, summary, _scores = update_bot_evolution_memory(
+                    memory["bot_dir"], bars,
+                    point_value=int(memory.get("point_value") or 10),
+                )
+                line = format_ledger_discord_summary(summary)
+                if line:
+                    out["notes"].append(line)
+                if _md:
+                    marker = "## Required output structure"
+                    block = (
+                        "## Evolution Forward Memory "
+                        "(Do NOT repeat failed ideas)\n"
+                        f"{_md}\n\n")
+                    if marker in preamble_now:
+                        preamble_now = preamble_now.replace(
+                            marker, block + marker, 1)
+                    else:
+                        preamble_now = preamble_now + "\n" + block
+                    changed = True
+            except Exception as exc:
+                _log(f"EVO forward memory refresh skipped: {exc}")
+
+    if changed:
+        out["context"] = (
+            preamble_now
+            + f"交易明細 Trade Details ({len(lines)} trades):\n"
+            + "\n".join(lines)
+            + source_section
+        )
+    return out
+
+
 def _persist_evolution_history(bot_dir, **fields) -> None:
     """Append one evolution-history line. Never raises and never logs success.
 
@@ -7121,48 +7293,39 @@ class BacktestApp:
             # is unchanged, and the automatic return does not advance the
             # watermark.
             from src.evolution.fitness import MIN_TRADES
-            from src.evolution.paper_gate import design_trades_with_backtest_fallback
+            from src.evolution.structural_lane import lane_config_from_settings
 
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
                 MIN_TRADES)
             # cut_idx stays the live design/holdout split (context, watermark,
-            # history). _design_n is only the sample the min-design check and
-            # the plan's sample-size rule measure. A backtest fallback must
-            # not be written back into cut_idx.
-            _d12_design_override = None
+            # history). The backtest count is applied on the evolution worker,
+            # never on this Tk thread.
             _design_n = cut_idx
-            if (
+            _live_r = getattr(self, "_live_runner", None)
+            _snap_bars = (
+                list(_live_r.get_bars())
+                if (_live_r is not None and hasattr(_live_r, "get_bars"))
+                else []
+            )
+            _snap_pv = (
+                int(getattr(_live_r, "point_value", 10) or 10)
+                if _live_r is not None else 10)
+            _holdout_cut = (
+                _snap_bars[-1].dt - timedelta(days=holdout_days)
+                if _snap_bars else None)
+            # The structural lane stays behind the live sample floor.
+            # D12 may fill that floor only on the normal pipeline path.
+            _lane_blocks_d12 = structural_only or bool(
+                lane_config_from_settings(self._settings).get("enabled"))
+            _defer_d12 = (
                 min_design > 0
                 and cut_idx < min_design
                 and self._settings.get("evolution_backtest_design_fallback", True)
                 and _evo_cls is not None
-            ):
-                try:
-                    _live_r = getattr(self, "_live_runner", None)
-                    _d12_bars = list(_live_r.get_bars()) if (_live_r is not None and hasattr(_live_r, "get_bars")) else []
-                    _d12_pv = int(getattr(_live_r, "point_value", 10) or 10)
-                    _bt_trades, _bt_origin = design_trades_with_backtest_fallback(
-                        result.trades[:cut_idx],
-                        _evo_cls,
-                        _d12_bars,
-                        min_design_trades=min_design,
-                        holdout_days=holdout_days,
-                        point_value=_d12_pv,
-                    )
-                    if _bt_origin == "backtest_fallback" and len(_bt_trades) >= min_design:
-                        _d12_design_override = _bt_trades
-                        sent_lines = review_payload.trade_lines(_bt_trades)
-                        _design_n = len(_bt_trades)
-                        self._append_chat(
-                            "system",
-                            f"🧬 EVO (D12): 實盤設計窗樣本不足，改用回測設計窗交易 "
-                            f"({len(_bt_trades)} trades, next_open, cost-adjusted).",
-                        )
-                except Exception as _d12_exc:
-                    _log(f"EVO D12 backtest design fallback skipped: {_d12_exc}")
-
-            if min_design > 0 and _design_n < min_design:
+                and not _lane_blocks_d12
+            )
+            if min_design > 0 and _design_n < min_design and not _defer_d12:
                 if not auto_run:
                     self._append_chat(
                         "system",
@@ -7188,13 +7351,10 @@ class BacktestApp:
                     _remember("skip", reason_kind="min_design_trades", reason=msg)
                     return
 
-            # Rebuild the metrics report from design-known trades only — the
-            # full-history report would leak holdout aggregates into design.
-            design_known = (
-                _d12_design_override
-                if _d12_design_override is not None
-                else result.trades[:cut_idx]
-            )
+            # Rebuild the metrics report from live design trades. The worker
+            # replaces this report when the off-thread D12 sample is used.
+            # Holdout trades stay out of the prompt.
+            design_known = result.trades[:cut_idx]
             d_eq, d_cum = [], 0
             for t in design_known:
                 d_cum += t.pnl
@@ -7212,42 +7372,42 @@ class BacktestApp:
                 design_upto=cut_idx, holdout_count=holdout_count,
                 holdout_days=holdout_days)
 
-            # Phase 2: refresh & inject point-in-time evolution_memory.md (zero LLM)
-            if self._settings.get("evolution_forward_memory_enabled", True) and bot_dir:
-                try:
-                    from src.evolution.memory import (
-                        format_ledger_discord_summary,
-                        load_evolution_memory,
-                        update_bot_evolution_memory,
-                    )
-                    _live_r = getattr(self, "_live_runner", None)
-                    _mem_bars = (
-                        list(_live_r.get_bars())
-                        if (_live_r is not None and hasattr(_live_r, "get_bars"))
-                        else []
-                    )
-                    if _mem_bars and os.path.isfile(os.path.join(bot_dir, "evolution_history.jsonl")):
-                        # Same holdout_days as this run. Bars at or after the
-                        # holdout start would put holdout P&L into the prompt.
-                        _mem_cut = _mem_bars[-1].dt - timedelta(days=holdout_days)
-                        _mem_bars = [b for b in _mem_bars if b.dt < _mem_cut]
-                        _mem_pv = int(getattr(_live_r, "point_value", 10) or 10)
-                        _mem_md, _mem_summary, _ = update_bot_evolution_memory(
-                            bot_dir, _mem_bars, point_value=_mem_pv
-                        )
-                        _ledger_line = format_ledger_discord_summary(_mem_summary)
-                        if _ledger_line:
-                            self._append_chat("system", _ledger_line)
-                    else:
-                        _mem_md = load_evolution_memory(bot_dir)
-                    if _mem_md:
-                        evolution_context = (
-                            f"{evolution_context}\n"
-                            f"## Evolution Forward Memory (Do NOT repeat failed ideas)\n"
-                            f"{_mem_md}\n\n"
-                        )
-                except Exception as _mem_exc:
-                    _log(f"EVO forward memory refresh skipped: {_mem_exc}")
+            # Bars, holdout cut, and settings are snapshotted here. The
+            # backtest and the memory rescore run on the evolution worker.
+            _sample_snapshot = {
+                "sent_lines": list(sent_lines),
+                "design_n": _design_n,
+                "sample_rule": plan_sample_rule(_design_n, len(sent_lines)),
+                "report": report,
+                "report_title": (
+                    f"{result.strategy_name} — 設計窗 design window "
+                    f"(holdout excluded)"),
+                "capital_base": self._evolution_capital_base(),
+                "settings": dict(self._settings),
+                "d12": None,
+                "memory": None,
+            }
+            if _defer_d12:
+                _sample_snapshot["d12"] = {
+                    "live_trades": list(result.trades[:cut_idx]),
+                    "strategy_cls": _evo_cls,
+                    "bars": list(_snap_bars),
+                    "min_design_trades": min_design,
+                    "holdout_days": holdout_days,
+                    "point_value": _snap_pv,
+                    "param_overrides": _deployed_constructor_params(_live_r),
+                    "auto_run": auto_run,
+                    "live_count": cut_idx,
+                }
+            if (self._settings.get("evolution_forward_memory_enabled", True)
+                    and bot_dir):
+                _sample_snapshot["memory"] = {
+                    "bot_dir": bot_dir,
+                    "bars": list(_snap_bars),
+                    "holdout_cut": _holdout_cut,
+                    "point_value": _snap_pv,
+                }
+            self._evo_sample_snapshot = _sample_snapshot
 
             preamble = (
                 f"🧬 Bot Evolution — 策略演化計畫\n"
@@ -7747,7 +7907,11 @@ class BacktestApp:
             def ui(fn, *args):
                 self.root.after(0, fn, *args)
 
+            sample_snapshot = getattr(self, "_evo_sample_snapshot", None)
+            self._evo_sample_snapshot = None
+
             def _worker():
+                nonlocal context
                 from src.evolution.pipeline import (
                     check_candidate_name, plan_unusable_reason,
                     parse_plan_directives, next_candidate_name, run_ab_backtest,
@@ -7926,6 +8090,24 @@ class BacktestApp:
                     )
 
                 try:
+                    refreshed = _refresh_offthread_sample(
+                        context=context,
+                        source_section=source_section,
+                        preamble=preamble,
+                        snapshot=sample_snapshot,
+                    )
+                    for _note in refreshed["notes"]:
+                        ui(self._append_chat, "system", _note)
+                    if refreshed["skip"]:
+                        ui(self._append_chat, "system", refreshed["skip"])
+                        if refreshed["status"]:
+                            ui(self.set_status, refreshed["status"])
+                        if auto_run:
+                            _notify_discord(refreshed["skip"])
+                        _remember(
+                            "skip", "min_design_trades", refreshed["skip"])
+                        return
+                    context = refreshed["context"]
                     # ── Phase 1: grid search, or the evolution plan ──
                     # Eligible knob classes are scored on a pre-registered
                     # grid. The model does not pick the setting. llm_one and
