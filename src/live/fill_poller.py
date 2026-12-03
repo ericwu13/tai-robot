@@ -55,6 +55,7 @@ class FillTimeoutResult:
     # Shared book, a limit-exit timeout, or a rejected exit: the fill
     # was not proven. The guard is halted and no fill was assumed.
     position_unknown: bool = False
+    unknown_kind: str = ""
 
 
 class FillPoller:
@@ -413,6 +414,7 @@ class FillPoller:
                 order_seq=seq or self._order_seq,
                 restorable=False,
                 position_unknown=True,
+                unknown_kind="rejected_exit",
             )
         return FillTimeoutResult(
             action_type=action_type,
@@ -455,6 +457,7 @@ class FillPoller:
 
     def _halt_position_unknown(
             self, action_type: str, *, reason: str, message: str,
+            kind: str = "",
     ) -> FillTimeoutResult:
         """Shared-book timeout and a limit exit. Assume nothing."""
         self._active = False
@@ -467,6 +470,7 @@ class FillPoller:
             order_seq=self._order_seq,
             restorable=False,
             position_unknown=True,
+            unknown_kind=kind,
         )
 
     def timeout(self) -> FillTimeoutResult:
@@ -502,12 +506,12 @@ class FillPoller:
                     f"it. 持倉未知，實單已停止 Position UNKNOWN, real orders "
                     f"halted. 請人工核對 Check the account by hand.")
             elif cancel_acked:
-                reason = f"limit exit cancelled on timeout seq={seq}"
+                reason = f"limit exit cancel sent, not confirmed seq={seq}"
                 message = (
-                    f"成交超時 Fill timeout: limit exit seq={seq} cancelled "
-                    f"after {timeout_s:.0f}s. 持倉未知，實單已停止 "
-                    f"Position UNKNOWN, real orders halted. 請人工核對 "
-                    f"Check the account by hand.")
+                    f"成交超時 Fill timeout: limit exit seq={seq} "
+                    f"cancel sent but not confirmed after {timeout_s:.0f}s. "
+                    f"持倉未知，實單已停止 Position UNKNOWN, real orders "
+                    f"halted. 請人工核對 Check the account by hand.")
             else:
                 reason = f"limit exit timeout seq={seq} cancel not acked"
                 message = (
@@ -516,7 +520,8 @@ class FillPoller:
                     f"持倉未知，實單已停止 Position UNKNOWN, real orders "
                     f"halted. 請人工核對 Check the account by hand.")
             return self._halt_position_unknown(
-                action_type, reason=reason, message=message)
+                action_type, reason=reason, message=message,
+                kind="" if self._shared_book else "limit_exit")
 
         if (action_type == "entry" and self._resumed
                 and not self._resumed_entry_may_confirm()):
