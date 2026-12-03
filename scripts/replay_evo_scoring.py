@@ -1,28 +1,40 @@
-"""Replay recorded evolution attempts under two fill models.
+"""Replay evolution scoring under two fill models.
 
 Read-only: this tool never writes under ``data/``, a bot directory, or
-settings. It does not apply a promotion threshold. Each attempt on the
-given TPE Saturdays is scored twice — master (``on_close``,
-``limit_first``, cost off) and the #410b model (``next_open``,
-``stop_first``, cost on). The report gives the verdict and failing
-gate before and after, pass counts per Saturday, composite and rank,
-every flip with its cause, trade-count and net-P&L deltas, and runtime.
+settings. It does not apply a promotion threshold.
 
-The master run is compared with the recorded verdict. Below a 90%
-reproduction rate the harness is marked INVALID and the mismatches are
+The before/after comparison (master ``on_close`` / ``limit_first`` /
+cost off, versus #410b ``next_open`` / ``stop_first`` / cost on) runs
+on every requested Saturday from the bars. The default set is the ten
+Saturdays 2026-09-26 through 2026-11-28. A Saturday with no bars in its
+week is ``missing input``. A Saturday with bars but no recorded
+pass/fail is ``no recorded baseline`` and is still compared when an
+earlier attempt's strategies can be scored on those bars.
+``--stale-input DATE`` (repeatable) labels a Saturday ``stale-input``
+and still runs it.
+
+Reproduction is checked only on ``--validate-weeks`` (default
+2026-10-31, 11-07, 11-14, 11-21, 11-28), and only against the final
+run of a Saturday that has several re-runs. The harness is VALID when
+master reproduces at least 90% of those verdicts. Mismatches are
 listed. That 90% checks the harness, not a candidate.
 
-Default Saturdays: 2026-09-26, 10-03, 10-10, 10-17, 10-24, 10-31,
-11-07, 11-14, 11-21, 11-28.
+``--deployed-commits FILE`` is a CSV (``week,commit``). A missing week
+or the value ``unknown`` is shown as unknown.
 
     python -m scripts.replay_evo_scoring <data_dir>
         [--saturday YYYY-MM-DD ...]
+        [--validate-weeks YYYY-MM-DD ...]
+        [--stale-input YYYY-MM-DD ...]
+        [--deployed-commits weeks.csv]
         [--symbol TMF00 | --point-value N]
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import os
 import sys
 import time
@@ -45,6 +57,10 @@ from src.market_data.kline_config import SYMBOL_CONFIG  # noqa: E402
 
 DEFAULT_SATURDAYS = (
     "2026-09-26", "2026-10-03", "2026-10-10", "2026-10-17", "2026-10-24",
+    "2026-10-31", "2026-11-07", "2026-11-14", "2026-11-21", "2026-11-28",
+)
+# Reproduction is checked on these weeks only, against each bot's final run.
+DEFAULT_VALIDATE_WEEKS = (
     "2026-10-31", "2026-11-07", "2026-11-14", "2026-11-21", "2026-11-28",
 )
 _TPE_OFFSET_MIN = 480
@@ -116,6 +132,51 @@ def bars_asof(bars, ts, offset_min) -> list:
         offset = _TPE_OFFSET_MIN
     cut = stamp + timedelta(minutes=_TPE_OFFSET_MIN - offset)
     return [bar for bar in bars or [] if getattr(bar, "dt", None) is not None and bar.dt <= cut]
+
+
+def week_cutoff(saturday: str) -> datetime:
+    """Saturday 05:00, the close the evolution run sees."""
+    return datetime.strptime(saturday, "%Y-%m-%d").replace(hour=5, minute=0)
+
+
+def week_has_bars(bars, saturday: str) -> bool:
+    """True when the week ending Saturday 05:00 contains at least one bar."""
+    try:
+        end = week_cutoff(saturday)
+    except ValueError:
+        return False
+    start = end - timedelta(days=7)
+    for bar in bars or []:
+        dt = getattr(bar, "dt", None)
+        if dt is not None and start < dt <= end:
+            return True
+    return False
+
+
+def load_deployed_commits(path) -> dict[str, str]:
+    """``week,commit`` CSV. ``unknown`` and a missing file stay unknown.
+
+    A header row is skipped. A blank commit is ``unknown``. Bad lines
+    are skipped. This only reads.
+    """
+    if not path:
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    for row in csv.reader(io.StringIO(text)):
+        if not row or not str(row[0]).strip():
+            continue
+        cell = str(row[0]).strip()
+        if cell.lower() in ("week", "saturday", "date"):
+            continue
+        day = cell[:10]
+        commit = str(row[1]).strip() if len(row) > 1 else ""
+        found[day] = commit or "unknown"
+    return found
 
 
 def _int_or(value, default: int) -> int:
@@ -286,122 +347,214 @@ def _gate_name(text: str) -> str:
     return (text or "").split(":", 1)[0].strip()
 
 
-def replay(*, bot_dirs, bars, saturdays=None, point_value: int = 10,
-           capital_base: int = 100_000) -> dict:
-    """Score the recorded attempts. Does not write."""
-    started = time.perf_counter()
-    wanted = tuple(saturdays or DEFAULT_SATURDAYS)
-    dates = set(wanted)
-    resolver = SourceResolver(bot_dirs=bot_dirs)
+def _record_offset(record) -> int | None:
+    offset = record.get("ts_utc_offset_min")
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        return None
+    return offset
+
+
+def _load_records(bot_dirs) -> list[dict]:
     records = []
-    for bot_dir in bot_dirs:
+    for bot_dir in bot_dirs or []:
         for record in load_evolution_history(evolution_history_path(bot_dir)):
             if not isinstance(record, dict):
                 continue
             if str(record.get("final_status") or "") not in _VERDICTS:
                 continue
-            offset = record.get("ts_utc_offset_min")
-            if isinstance(offset, bool) or not isinstance(offset, int):
-                offset = None
-            if tpe_date(record.get("ts"), offset) not in dates:
-                continue
             item = dict(record)
-            item["_offset"] = offset
+            item["_offset"] = _record_offset(record)
+            item["_day"] = tpe_date(record.get("ts"), item["_offset"])
             records.append(item)
     records.sort(key=lambda row: (str(row.get("ts") or ""), str(row.get("bot") or "")))
+    return records
 
+
+def _final_by_bot(records: list[dict]) -> list[dict]:
+    """Last run per bot. ``records`` are already in timestamp order."""
+    by_bot: dict[str, dict] = {}
+    for record in records:
+        by_bot[str(record.get("bot") or "")] = record
+    return list(by_bot.values())
+
+
+def _score_record(record, window, *, resolver, point_value, capital_base,
+                  validate_target: bool, show_recorded: bool = False) -> dict:
+    """One master-vs-#410b comparison. Never raises."""
+    label = f"{record.get('bot') or '?'} @ {record.get('ts')}"
+    day = record.get("_day") or tpe_date(record.get("ts"), record.get("_offset"))
+    recorded = str(record.get("final_status") or "")
+    base = {
+        "bot": str(record.get("bot") or ""),
+        "ts": str(record.get("ts") or ""),
+        "saturday": day,
+        "recorded": recorded if (validate_target or show_recorded) else "",
+        "validate_target": validate_target,
+        "scored": False,
+        "matched": False,
+    }
+    try:
+        baseline_cls, candidate_cls, detail = _load_pair(record, resolver)
+        if baseline_cls is None or candidate_cls is None:
+            raise RuntimeError(detail or "source unavailable")
+        if not window:
+            raise RuntimeError("no bars at or before the attempt")
+        t0 = time.perf_counter()
+        master, master_base, master_cand = score_attempt(
+            record, window, point_value=point_value, model=MASTER_FILL_MODEL,
+            capital_base=capital_base, baseline_cls=baseline_cls,
+            candidate_cls=candidate_cls)
+        honest, honest_base, honest_cand = score_attempt(
+            record, window, point_value=point_value, model=HONEST_FILL_MODEL,
+            capital_base=capital_base, baseline_cls=baseline_cls,
+            candidate_cls=candidate_cls)
+        elapsed = time.perf_counter() - t0
+    except Exception as exc:
+        base["error"] = f"{type(exc).__name__}: {exc}"
+        base["mismatch"] = (
+            f"{label}: not re-scored ({base['error']})"
+            + (f", recorded {recorded}" if validate_target else ""))
+        return base
+    m_status = "pass" if master.verdict.passed else "fail"
+    b_status = "pass" if honest.verdict.passed else "fail"
+    m_gate = failing_gate(master)
+    b_gate = failing_gate(honest)
+    m_n, m_pnl, m_comp = _side_numbers(master_cand)
+    b_n, b_pnl, b_comp = _side_numbers(honest_cand)
+    m_base_n, m_base_pnl, _m_base_comp = _side_numbers(master_base)
+    b_base_n, b_base_pnl, _b_base_comp = _side_numbers(honest_base)
+    matched = m_status == recorded
+    mismatch = ""
+    if validate_target and not matched:
+        mismatch = (
+            f"{label}: recorded {recorded}, master re-run {m_status}"
+            + (f" ({m_gate})" if m_gate else ""))
+    flip = m_status != b_status or _gate_name(m_gate) != _gate_name(b_gate)
+    cause = ""
+    if flip:
+        cause = (
+            f"{m_status}→{b_status}; gate {m_gate or '-'} → {b_gate or '-'}; "
+            f"cand trades {m_n}→{b_n} (Δ {b_n - m_n}); "
+            f"cand pnl {m_pnl}→{b_pnl} (Δ {b_pnl - m_pnl})"
+        )
+    base.update({
+        "scored": True,
+        "matched": matched if validate_target else False,
+        "master_status": m_status,
+        "honest_status": b_status,
+        "master_gate": m_gate,
+        "honest_gate": b_gate,
+        "master_trades": m_n,
+        "honest_trades": b_n,
+        "master_pnl": m_pnl,
+        "honest_pnl": b_pnl,
+        "master_composite": m_comp,
+        "honest_composite": b_comp,
+        "trade_delta": b_n - m_n,
+        "pnl_delta": b_pnl - m_pnl,
+        "baseline_trade_delta": b_base_n - m_base_n,
+        "baseline_pnl_delta": b_base_pnl - m_base_pnl,
+        "flip": flip,
+        "cause": cause,
+        "seconds": elapsed,
+        "mismatch": mismatch,
+        "recorded": recorded if (validate_target or show_recorded) else "",
+        "matched": matched if validate_target else False,
+    })
+    return base
+
+
+def replay(*, bot_dirs, bars, saturdays=None, validate_weeks=None,
+           stale_inputs=None, deployed_commits=None, point_value: int = 10,
+           capital_base: int = 100_000) -> dict:
+    """Score every Saturday from the bars. Does not write.
+
+    ``deployed_commits`` is a ``{week: commit}`` map. Missing weeks are
+    ``unknown``. Reproduction uses only ``validate_weeks`` that have a
+    recorded final run.
+    """
+    started = time.perf_counter()
+    wanted = tuple(saturdays or DEFAULT_SATURDAYS)
+    validate = tuple(validate_weeks or DEFAULT_VALIDATE_WEEKS)
+    validate_set = set(validate)
+    stale = set(stale_inputs or ())
+    deployed = dict(deployed_commits or {})
+    resolver = SourceResolver(bot_dirs=bot_dirs)
+    records = _load_records(bot_dirs)
+    weeks = []
     rows = []
     mismatches = []
-    for record in records:
-        label = f"{record.get('bot') or '?'} @ {record.get('ts')}"
-        window = bars_asof(bars, record.get("ts"), record.get("_offset"))
-        try:
-            baseline_cls, candidate_cls, detail = _load_pair(record, resolver)
-            if baseline_cls is None or candidate_cls is None:
-                raise RuntimeError(detail or "source unavailable")
-            if not window:
-                raise RuntimeError("no bars at or before the attempt")
-            t0 = time.perf_counter()
-            master, master_base, master_cand = score_attempt(
-                record, window, point_value=point_value, model=MASTER_FILL_MODEL,
-                capital_base=capital_base, baseline_cls=baseline_cls,
-                candidate_cls=candidate_cls)
-            honest, honest_base, honest_cand = score_attempt(
-                record, window, point_value=point_value, model=HONEST_FILL_MODEL,
-                capital_base=capital_base, baseline_cls=baseline_cls,
-                candidate_cls=candidate_cls)
-            elapsed = time.perf_counter() - t0
-        except Exception as exc:
-            mismatches.append(f"{label}: not re-scored ({type(exc).__name__}: {exc})")
-            rows.append({
-                "bot": str(record.get("bot") or ""),
-                "ts": str(record.get("ts") or ""),
-                "saturday": tpe_date(record.get("ts"), record.get("_offset")),
-                "recorded": str(record.get("final_status") or ""),
-                "error": f"{type(exc).__name__}: {exc}",
-                "scored": False,
+    for day in wanted:
+        labels = []
+        if day in stale:
+            labels.append("stale-input")
+        commit = deployed.get(day, "unknown") or "unknown"
+        if not week_has_bars(bars, day):
+            labels.append("missing input")
+            finals = [r for r in records if r.get("_day") == day]
+            week_rows = []
+            if day in validate_set:
+                for record in _final_by_bot(finals):
+                    label = f"{record.get('bot') or '?'} @ {record.get('ts')}"
+                    text = (f"{label}: missing input, recorded "
+                            f"{record.get('final_status')}")
+                    mismatches.append(text)
+                    week_rows.append({
+                        "bot": str(record.get("bot") or ""),
+                        "ts": str(record.get("ts") or ""),
+                        "saturday": day,
+                        "recorded": str(record.get("final_status") or ""),
+                        "validate_target": True,
+                        "scored": False,
+                        "matched": False,
+                        "error": "missing input",
+                        "mismatch": text,
+                    })
+            weeks.append({
+                "saturday": day, "labels": labels, "deployed": commit,
+                "rows": week_rows,
             })
+            rows.extend(week_rows)
             continue
-        m_status = "pass" if master.verdict.passed else "fail"
-        b_status = "pass" if honest.verdict.passed else "fail"
-        m_gate = failing_gate(master)
-        b_gate = failing_gate(honest)
-        m_n, m_pnl, m_comp = _side_numbers(master_cand)
-        b_n, b_pnl, b_comp = _side_numbers(honest_cand)
-        m_base_n, m_base_pnl, _m_base_comp = _side_numbers(master_base)
-        b_base_n, b_base_pnl, _b_base_comp = _side_numbers(honest_base)
-        recorded = str(record.get("final_status") or "")
-        matched = m_status == recorded
-        if not matched:
-            mismatches.append(
-                f"{label}: recorded {recorded}, master re-run {m_status}"
-                + (f" ({m_gate})" if m_gate else ""))
-        flip = m_status != b_status or _gate_name(m_gate) != _gate_name(b_gate)
-        cause = ""
-        if flip:
-            cause = (
-                f"{m_status}→{b_status}; gate {m_gate or '-'} → {b_gate or '-'}; "
-                f"cand trades {m_n}→{b_n} (Δ {b_n - m_n}); "
-                f"cand pnl {m_pnl}→{b_pnl} (Δ {b_pnl - m_pnl})"
-            )
-        rows.append({
-            "bot": str(record.get("bot") or ""),
-            "ts": str(record.get("ts") or ""),
-            "saturday": tpe_date(record.get("ts"), record.get("_offset")),
-            "recorded": recorded,
-            "scored": True,
-            "matched": matched,
-            "master_status": m_status,
-            "honest_status": b_status,
-            "master_gate": m_gate,
-            "honest_gate": b_gate,
-            "master_trades": m_n,
-            "honest_trades": b_n,
-            "master_pnl": m_pnl,
-            "honest_pnl": b_pnl,
-            "master_composite": m_comp,
-            "honest_composite": b_comp,
-            "trade_delta": b_n - m_n,
-            "pnl_delta": b_pnl - m_pnl,
-            "baseline_trade_delta": b_base_n - m_base_n,
-            "baseline_pnl_delta": b_base_pnl - m_base_pnl,
-            "flip": flip,
-            "cause": cause,
-            "seconds": elapsed,
+        on_day = [r for r in records if r.get("_day") == day]
+        finals = _final_by_bot(on_day)
+        show_recorded = bool(finals)
+        if not finals:
+            labels.append("no recorded baseline")
+            prior = [r for r in records if r.get("_day") and r["_day"] < day]
+            finals = _final_by_bot(prior)
+        window = bars_asof(bars, f"{day}T05:00:00", _TPE_OFFSET_MIN)
+        week_rows = []
+        for record in finals:
+            scored = _score_record(
+                record, window, resolver=resolver, point_value=point_value,
+                capital_base=capital_base,
+                validate_target=show_recorded and day in validate_set,
+                show_recorded=show_recorded)
+            scored["saturday"] = day
+            if scored.get("validate_target") and scored.get("mismatch"):
+                mismatches.append(scored["mismatch"])
+            week_rows.append(scored)
+        weeks.append({
+            "saturday": day, "labels": labels, "deployed": commit,
+            "rows": week_rows,
         })
+        rows.extend(week_rows)
     _assign_ranks(rows)
-    scored_rows = [row for row in rows if row.get("scored")]
-    matches = sum(1 for row in scored_rows if row.get("matched"))
+    targets = [row for row in rows if row.get("validate_target")]
+    matches = sum(1 for row in targets if row.get("matched"))
     elapsed = time.perf_counter() - started
     return {
         "rows": rows,
+        "weeks": weeks,
         "mismatches": mismatches,
         "matches": matches,
-        "scored": len(scored_rows),
-        "recorded": len(records),
-        "invalid": harness_invalid(matches, len(scored_rows)),
+        "scored": len(targets),
+        "recorded": len(targets),
+        "invalid": harness_invalid(matches, len(targets)),
         "seconds": elapsed,
         "saturdays": wanted,
+        "validate_weeks": validate,
         "point_value": point_value,
     }
 
@@ -423,51 +576,82 @@ def _assign_ranks(rows: list[dict]) -> None:
                 row[rank_key] = index
 
 
+def _week_rows(report: dict) -> list[dict]:
+    weeks = report.get("weeks")
+    if weeks:
+        return weeks
+    grouped: dict[str, dict] = {}
+    for row in report.get("rows") or []:
+        day = row["saturday"]
+        grouped.setdefault(day, {
+            "saturday": day, "labels": [], "deployed": "unknown", "rows": [],
+        })["rows"].append(row)
+    return [grouped[day] for day in report.get("saturdays") or grouped
+            if day in grouped]
+
+
 def format_report(report: dict) -> str:
     """Text report. No threshold is applied to a candidate."""
     lines = [
         "replay evo scoring (read-only, no threshold applied)",
         f"point value {report['point_value']}",
         "saturdays: " + ", ".join(report["saturdays"]),
-        f"recorded attempts {report['recorded']}, re-scored {report['scored']}",
+        "validate weeks: " + ", ".join(report.get("validate_weeks") or ()),
+        (f"validate-week finals {report['recorded']}, "
+         f"reproduced {report['matches']}"),
         f"runtime {report['seconds']:.2f}s",
         "",
     ]
     passes: dict[str, list[int]] = {}
-    for row in report["rows"]:
-        day = row["saturday"]
-        if row.get("error"):
-            lines.append(f"{day}  {row['bot']}  {row['ts']}")
-            lines.append(f"  recorded {row['recorded']}  NOT SCORED {row['error']}")
-            lines.append("")
-            continue
-        passes.setdefault(day, [0, 0])
-        passes[day][0] += row["master_status"] == "pass"
-        passes[day][1] += row["honest_status"] == "pass"
-        comp_m = _fmt_comp(row["master_composite"])
-        comp_b = _fmt_comp(row["honest_composite"])
-        lines.append(f"{day}  {row['bot']}  {row['ts']}  ({row['seconds']:.2f}s)")
-        lines.append(f"  recorded {row['recorded']}")
-        lines.append(
-            f"  master {row['master_status']}  gate {row['master_gate'] or '-'}")
-        lines.append(
-            f"  410b   {row['honest_status']}  gate {row['honest_gate'] or '-'}")
-        lines.append(
-            f"  composite master {comp_m} rank {row.get('master_rank')}  "
-            f"410b {comp_b} rank {row.get('honest_rank')}")
-        lines.append(
-            f"  cand trades Δ {row['trade_delta']:+d}  "
-            f"cand net P&L Δ {row['pnl_delta']:+d}  "
-            f"base trades Δ {row['baseline_trade_delta']:+d}  "
-            f"base net P&L Δ {row['baseline_pnl_delta']:+d}")
+    weeks = _week_rows(report)
+    for week in weeks:
+        day = week["saturday"]
+        labels = "  ".join(week.get("labels") or [])
+        head = f"{day}  deployed {week.get('deployed', 'unknown')}"
+        if labels:
+            head += f"  {labels}"
+        lines.append(head)
+        for row in week.get("rows") or []:
+            if row.get("error") and not row.get("scored"):
+                lines.append(f"  {row.get('bot') or ''}  {row.get('ts') or ''}")
+                lines.append(
+                    f"  recorded {row.get('recorded') or '-'}  "
+                    f"NOT SCORED {row['error']}")
+                continue
+            if not row.get("scored"):
+                continue
+            passes.setdefault(day, [0, 0])
+            passes[day][0] += row["master_status"] == "pass"
+            passes[day][1] += row["honest_status"] == "pass"
+            comp_m = _fmt_comp(row["master_composite"])
+            comp_b = _fmt_comp(row["honest_composite"])
+            lines.append(
+                f"  {row['bot']}  {row['ts']}  ({row.get('seconds', 0):.2f}s)")
+            if row.get("recorded"):
+                lines.append(f"  recorded {row['recorded']}")
+            lines.append(
+                f"  master {row['master_status']}  gate {row['master_gate'] or '-'}")
+            lines.append(
+                f"  410b   {row['honest_status']}  gate {row['honest_gate'] or '-'}")
+            lines.append(
+                f"  composite master {comp_m} rank {row.get('master_rank')}  "
+                f"410b {comp_b} rank {row.get('honest_rank')}")
+            lines.append(
+                f"  cand trades Δ {row['trade_delta']:+d}  "
+                f"cand net P&L Δ {row['pnl_delta']:+d}  "
+                f"base trades Δ {row['baseline_trade_delta']:+d}  "
+                f"base net P&L Δ {row['baseline_pnl_delta']:+d}")
         lines.append("")
     lines.append("pass counts per Saturday (master / 410b):")
-    for day in report["saturdays"]:
+    for week in weeks:
+        day = week["saturday"]
+        labels = week.get("labels") or []
+        extra = "".join(f"  {label}" for label in labels)
         count = passes.get(day)
         if count is None:
-            lines.append(f"  {day}  —")
+            lines.append(f"  {day}  —{extra}")
         else:
-            lines.append(f"  {day}  {count[0]} / {count[1]}")
+            lines.append(f"  {day}  {count[0]} / {count[1]}{extra}")
     flips = [row for row in report["rows"] if row.get("flip")]
     lines.append(f"flips {len(flips)}:")
     if not flips:
@@ -514,6 +698,9 @@ def run(argv=None, out=print) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("data_dir")
     parser.add_argument("--saturday", action="append", default=None)
+    parser.add_argument("--validate-weeks", action="append", default=None)
+    parser.add_argument("--stale-input", action="append", default=None)
+    parser.add_argument("--deployed-commits", default="")
     parser.add_argument("--symbol", default="TMF00", choices=sorted(SYMBOL_CONFIG))
     parser.add_argument("--point-value", type=int, default=0)
     parser.add_argument("--capital-base", type=int, default=100_000)
@@ -521,9 +708,13 @@ def run(argv=None, out=print) -> int:
     bot_dirs = discover_bot_dirs(args.data_dir)
     point_value = args.point_value or int(SYMBOL_CONFIG[args.symbol]["pv"])
     saturdays = tuple(args.saturday) if args.saturday else DEFAULT_SATURDAYS
+    validate = (tuple(args.validate_weeks) if args.validate_weeks
+                else DEFAULT_VALIDATE_WEEKS)
     bars = _merged_bars(bot_dirs, args.symbol) if bot_dirs else []
     report = replay(
         bot_dirs=bot_dirs, bars=bars, saturdays=saturdays,
+        validate_weeks=validate, stale_inputs=tuple(args.stale_input or ()),
+        deployed_commits=load_deployed_commits(args.deployed_commits),
         point_value=point_value, capital_base=args.capital_base)
     out(format_report(report))
     return 0

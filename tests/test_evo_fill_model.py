@@ -432,7 +432,7 @@ def test_replay_harness_reproduces_and_stays_read_only(tmp_path):
     before = _tree(str(tmp_path))
     report = replay(
         bot_dirs=[str(bot)], bars=bars, saturdays=("2026-10-10",),
-        point_value=200)
+        validate_weeks=("2026-10-10",), point_value=200)
     assert _tree(str(tmp_path)) == before
     assert report["scored"] == 1
     assert report["matches"] == 1
@@ -457,7 +457,7 @@ def test_replay_harness_reproduces_and_stays_read_only(tmp_path):
     before2 = _tree(str(tmp_path / "other"))
     bad = replay(
         bot_dirs=[str(nested)], bars=bars2, saturdays=("2026-10-10",),
-        point_value=200)
+        validate_weeks=("2026-10-10",), point_value=200)
     assert _tree(str(tmp_path / "other")) == before2
     assert bad["invalid"] is True
     assert bad["matches"] == 0
@@ -465,3 +465,114 @@ def test_replay_harness_reproduces_and_stays_read_only(tmp_path):
     assert "HARNESS INVALID" in bad_text
     assert "replay-bot" in bad_text
     assert any("recorded" in line for line in bad["mismatches"])
+
+
+def _bars_at(day: str, n: int = 24, price: int = 20000) -> list[Bar]:
+    start = datetime.strptime(day, "%Y-%m-%d").replace(hour=10)
+    return [
+        Bar("TX", start + timedelta(minutes=i), price, price, price, price, 1, 60)
+        for i in range(n)
+    ]
+
+
+def _history_line(bot, inc, cand, ts, status) -> dict:
+    record = build_evolution_record(
+        ts=ts, bot="replay-bot", class_name="ReplayBase", source_hash=inc,
+        candidate_class="ReplayCand", candidate_source_hash=cand,
+        final_status=status,
+        thresholds={"paper_gate": "absolute", "real_gate": "absolute",
+                    "relative": {"fold_days": 14}},
+        gates={"promotion_gate": {"mode": "absolute"}},
+        directives={"action": "change"},
+    )
+    record["ts_utc_offset_min"] = 480
+    return record
+
+
+def test_replay_week_rules_on_a_synthetic_fixture(tmp_path):
+    """Validation weeks, the final re-run, missing input, and stale input."""
+    import json
+    from scripts.replay_evo_scoring import (
+        DEFAULT_SATURDAYS,
+        bars_asof,
+        format_report,
+        load_deployed_commits,
+        replay,
+        score_attempt,
+    )
+    from src.ai.code_sandbox import load_strategy_from_source
+
+    bot = tmp_path / "replay-bot"
+    bot.mkdir()
+    inc = store_source(str(bot), _BASE_SRC)
+    cand = store_source(str(bot), _CAND_SRC)
+    bars = (_bars_at("2026-10-16") + _bars_at("2026-10-23")
+            + _bars_at("2026-10-30"))
+    skeleton = {
+        "thresholds": {"paper_gate": "absolute", "real_gate": "absolute",
+                       "relative": {"fold_days": 14}},
+        "gates": {"promotion_gate": {"mode": "absolute"}},
+        "directives": {"action": "change"},
+    }
+    assembled, _b, _c = score_attempt(
+        skeleton, bars_asof(bars, "2026-10-31T05:00:00", 480),
+        point_value=200, model=MASTER_FILL_MODEL, capital_base=100_000,
+        baseline_cls=load_strategy_from_source(_BASE_SRC),
+        candidate_cls=load_strategy_from_source(_CAND_SRC))
+    real = "pass" if assembled.verdict.passed else "fail"
+    flipped = "fail" if real == "pass" else "pass"
+    lines = [
+        _history_line(bot, inc, cand, "2026-10-17T05:06:00", flipped),
+        _history_line(bot, inc, cand, "2026-10-31T05:01:00", flipped),
+        _history_line(bot, inc, cand, "2026-10-31T05:20:00", real),
+    ]
+    (bot / "evolution_history.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in lines), encoding="utf-8")
+    commits = tmp_path / "deployed.csv"
+    commits.write_text(
+        "week,commit\n2026-10-31,abc123\n2026-11-07,unknown\n",
+        encoding="utf-8")
+    assert load_deployed_commits(commits) == {
+        "2026-10-31": "abc123", "2026-11-07": "unknown",
+    }
+    before = _tree(str(tmp_path))
+    report = replay(
+        bot_dirs=[str(bot)], bars=bars,
+        stale_inputs=("2026-10-24",),
+        deployed_commits=load_deployed_commits(commits),
+        point_value=200)
+    assert _tree(str(tmp_path)) == before
+    by_day = {week["saturday"]: week for week in report["weeks"]}
+    assert [week["saturday"] for week in report["weeks"]] == list(DEFAULT_SATURDAYS)
+    assert "missing input" in by_day["2026-10-03"]["labels"]
+    assert "missing input" in by_day["2026-10-10"]["labels"]
+    assert "no recorded baseline" in by_day["2026-10-24"]["labels"]
+    assert "stale-input" in by_day["2026-10-24"]["labels"]
+    assert by_day["2026-10-24"]["rows"]
+    assert by_day["2026-10-24"]["rows"][0]["scored"] is True
+    assert by_day["2026-10-31"]["deployed"] == "abc123"
+    assert by_day["2026-11-07"]["deployed"] == "unknown"
+    assert by_day["2026-09-26"]["deployed"] == "unknown"
+    final = by_day["2026-10-31"]["rows"][0]
+    assert final["ts"].startswith("2026-10-31T05:20:00")
+    assert final["recorded"] == real
+    assert final["matched"] is True
+    assert report["invalid"] is False
+    assert report["scored"] == 1
+    text = format_report(report)
+    assert "missing input" in text
+    assert "no recorded baseline" in text
+    assert "stale-input" in text
+    assert "2026-10-31T05:01:00" not in "\n".join(report["mismatches"])
+    assert "2026-10-17" not in "\n".join(report["mismatches"])
+
+    lines[-1]["final_status"] = flipped
+    (bot / "evolution_history.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in lines), encoding="utf-8")
+    bad = replay(
+        bot_dirs=[str(bot)], bars=bars,
+        stale_inputs=("2026-10-24",), point_value=200)
+    assert bad["invalid"] is True
+    assert any("2026-10-31T05:20:00" in line for line in bad["mismatches"])
+    assert all("2026-10-31T05:01:00" not in line for line in bad["mismatches"])
+    assert "HARNESS INVALID" in format_report(bad)
