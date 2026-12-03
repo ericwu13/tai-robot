@@ -724,6 +724,7 @@ def test_plain_suppression_round_trip_uses_event_time(tmp_path, monkeypatch):
         strategy=_MinimalStrategy(), symbol="TMF00", point_value=10,
         bot_name="resumed", log_dir=str(tmp_path / "resumed"),
     )
+    resumed.attach_streaming_client(host="", port=0, breaker_enabled=True)
     resumed.restore_session(saved)
     assert resumed.news_idle is True
     assert resumed._stream_news_idle_session == "2026-12-01|NIGHT"
@@ -736,5 +737,97 @@ def test_plain_suppression_round_trip_uses_event_time(tmp_path, monkeypatch):
         strategy=_MinimalStrategy(), symbol="TMF00", point_value=10,
         bot_name="later", log_dir=str(tmp_path / "later"),
     )
+    later.attach_streaming_client(host="", port=0, breaker_enabled=True)
     later.restore_session(saved)
     assert later.news_idle is False
+
+
+def test_breaker_off_does_not_restore_or_flatten(tmp_path, monkeypatch):
+    """A saved sit-out is ignored when the plain breaker is off."""
+    import src.live.live_runner as lr
+    now = datetime(2026, 12, 1, 21, 15, tzinfo=TZ_TPE)
+    monkeypatch.setattr(lr, "_taipei_now", lambda: now)
+    saved = {
+        "broker": {
+            "position_size": 1,
+            "position_side": "LONG",
+            "entry_price": 41000,
+            "entry_tag": "Leg",
+            "entry_bar_index": 1,
+            "point_value": 10,
+        },
+        "bar_index": 1,
+        "exit_levels": {
+            "stop": 40900, "limit": None, "from_entry": "Leg", "tag": "Stop",
+        },
+        "plain_suppression": {
+            "reason": "[W2 risk_off] crash",
+            "session_key": "2026-12-01|NIGHT",
+            "direction": "bearish",
+        },
+    }
+    runner = LiveRunner(
+        strategy=_MinimalStrategy(), symbol="TMF00", point_value=10,
+        bot_name="off", log_dir=str(tmp_path),
+    )
+    runner.attach_streaming_client(host="", port=0, breaker_enabled=False)
+    runner.restore_session(saved)
+    assert runner.news_idle is False
+    assert runner._stream_manual_suppressed is False
+    runner._aggregated_bars.append(
+        Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41050, 40980, 41000, 100, 3600)
+    )
+    runner.on_streaming_poll(now=now)
+    assert runner.broker.position_size == 1
+
+    runner.broker.position_size = 0
+    runner.broker.position_side = None
+
+    def _enter(bar, _store, broker):
+        if broker.position_size == 0:
+            broker.entry("Again", OrderSide.LONG)
+
+    runner.strategy.required_bars = lambda: 1
+    runner.strategy.on_bar = _enter
+    runner._process_aggregated_bar(
+        Bar("TMF00", datetime(2026, 12, 1, 21, 1), 41010, 41040, 41000, 41020, 50, 3600)
+    )
+    assert runner.broker.position_size == 1
+    assert runner.broker.entry_tag == "Again"
+
+
+def test_restored_directional_sitout_does_not_flatten_the_kept_side(tmp_path, monkeypatch):
+    """Resume widens a missing scope to both; the kept short must stay."""
+    import src.live.live_runner as lr
+    now = datetime(2026, 12, 1, 21, 15, tzinfo=TZ_TPE)
+    monkeypatch.setattr(lr, "_taipei_now", lambda: now)
+    first = LiveRunner(
+        strategy=_MinimalStrategy(), symbol="TMF00", point_value=10,
+        bot_name="kept", log_dir=str(tmp_path / "a"),
+    )
+    first.attach_streaming_client(
+        push_client=_ScriptedPush([[_risk_off(now, "keep-short")]]),
+        breaker_enabled=True, suppress_scope="conflicting_leg",
+    )
+    _hold(first, OrderSide.SHORT)
+    first.on_streaming_poll(now=now)
+    assert first.broker.position_size == 1
+    assert first.news_idle is True
+    saved = first._base_session_data()
+    assert "news_suppress_scope" not in saved
+
+    resumed = LiveRunner(
+        strategy=_MinimalStrategy(), symbol="TMF00", point_value=10,
+        bot_name="kept", log_dir=str(tmp_path / "b"),
+    )
+    resumed.attach_streaming_client(
+        host="", port=0, breaker_enabled=True, suppress_scope="both",
+    )
+    resumed._aggregated_bars.append(
+        Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41050, 40980, 41000, 100, 3600)
+    )
+    resumed.restore_session(saved)
+    resumed.on_streaming_poll(now=now)
+    assert resumed.news_idle is True
+    assert resumed.broker.position_size == 1
+    assert resumed.broker.position_side == OrderSide.SHORT
