@@ -435,9 +435,11 @@ class TestPortfolioCoordinatorEndToEnd:
         self, tmp_path
     ):
         sent_orders: list[NetOrderIntent] = []
+        holder: dict = {}
 
         def _exec(intent: NetOrderIntent) -> str:
             sent_orders.append(intent)
+            holder["coord"].acknowledge_simulated_fill()
             return f"SEQ-{len(sent_orders)}"
 
         # Use 1m bars for fast deterministic end-to-end sleeve execution in coordinator
@@ -474,6 +476,7 @@ class TestPortfolioCoordinatorEndToEnd:
             execution_mode="auto",
             net_broker_executor=_exec,
         )
+        holder["coord"] = coord
         coord.start_all()
         coord.set_regime("range-bound", source="test")
 

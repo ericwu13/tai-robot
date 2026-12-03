@@ -122,14 +122,23 @@ def _make_coordinator(
         enable_inv_vol_weights=False,
         enable_streaming_risk_gate=enable_streaming_risk_gate,
     )
+    holder: dict = {}
+
+    def _exec(intent: NetOrderIntent):
+        seq = (executor if executor is not None else _default_exec)(intent)
+        if seq is not None and mode == "auto":
+            holder["coord"].acknowledge_simulated_fill()
+        return seq
+
     coord = PortfolioCoordinator(
         risk_config=cfg,
         specs=[spec],
         sleeves={sid: runner},
         state_dir=tmp_path / f"state_{name}",
         execution_mode=mode,
-        net_broker_executor=executor if executor is not None else _default_exec,
+        net_broker_executor=_exec,
     )
+    holder["coord"] = coord
     coord.start_all()
     return coord, sent
 

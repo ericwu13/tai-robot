@@ -141,6 +141,14 @@ class PortfolioCoordinator:
         self._bars_1m: list[Bar] = []
         self._last_price: int = 0
         self.current_real_net_qty: int = 0
+        # Accepted real order whose fill is not confirmed yet. The net book
+        # stays put until a seq-matched deal or a fresh OpenInterest read.
+        self._pending_order: dict[str, Any] | None = None
+        # Set by a test executor that stands in for an already-filled order.
+        self._accept_as_fill: bool = False
+        # OpenInterest generations at or below this are not newer than our
+        # last own fill (or the snapshot already in hand when we sent).
+        self._oi_trusted_gen: int = -1
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
         self._last_plan: NetAllocationPlan | None = None
@@ -626,11 +634,24 @@ class PortfolioCoordinator:
 
         # Unified TradingGuard checks:
         # - Halted (unknown position / broker desync) blocks ALL automatic orders.
+        # - fill_pending blocks entries and exits, the same gate TradingGuard.decide
+        #   uses, until the accepted order is confirmed or rejected.
         # - Paused (daily loss limit) / link_entries_blocked blocks risk-INCREASING
         #   orders, while ALWAYS allowing risk-REDUCING orders & flattens!
         if self.guard.halted:
             self._stats["blocked_orders"] += 1
             self._emit("on_status", f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}")
+            self.persist_state(now=moment)
+            return None
+
+        if self._pending_order is not None or self.guard.fill_pending:
+            self._stats["blocked_orders"] += 1
+            kind = "risk-increasing" if not reducing else "risk-reducing"
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] BLOCKED ({kind}) fill pending "
+                f"seq={self._pending_order['seq'] if self._pending_order else '?'}",
+            )
             self.persist_state(now=moment)
             return None
 
@@ -656,43 +677,177 @@ class PortfolioCoordinator:
             plan_summary=plan.to_dict(),
         )
 
-        # Dispatch to the single net broker executor when in auto mode
+        # Dispatch to the single net broker executor when in auto mode.
+        # An accepted seq is not a fill: the net moves in ``_commit_book``
+        # only (paper, a simulated fill, a seq-matched deal, or a fresh OI read).
         seq_no = ""
         if self.execution_mode == "auto" and self._executor is not None:
+            self._accept_as_fill = False
             res_seq = self._executor(intent)
-            if res_seq is None:
+            simulate = self._accept_as_fill
+            self._accept_as_fill = False
+            if not res_seq:
                 self._stats["blocked_orders"] += 1
                 self._emit("on_status", f"[PORTFOLIO] Executor declined net order: {intent.buy_sell} {intent.qty}")
                 self.persist_state(now=moment)
                 return None
             seq_no = str(res_seq)
+            if not simulate:
+                self._arm_pending(seq_no, intent, moment)
+                return intent
 
-        # Update consolidated net book
-        self._update_simulated_net_pnl(delta, intent.price_hint, moment)
-        self.current_real_net_qty = plan.target_net_qty
+        self._commit_book(intent, seq_no, moment)
+        return intent
+
+    def acknowledge_simulated_fill(self) -> None:
+        """The executor represents an order that already filled.
+
+        Unit tests use this so one call still moves the net book. A live
+        accept leaves it unset.
+        """
+        self._accept_as_fill = True
+
+    def note_oi_floor(self, reply_gen: int) -> None:
+        """Ignore OpenInterest replies at or before ``reply_gen``.
+
+        Called when we send, and again when our own fill lands, so a snapshot
+        that was already in flight cannot halt the book.
+        """
+        gen = int(reply_gen)
+        if gen > self._oi_trusted_gen:
+            self._oi_trusted_gen = gen
+
+    def note_seq_fill(
+        self,
+        seq_no: str,
+        fill_price: int,
+        *,
+        oi_gen: int | None = None,
+        now: datetime | None = None,
+    ) -> bool:
+        """Move the net by the pending order when ``seq_no`` matches it."""
+        pending = self._pending_order
+        seq = str(seq_no or "").strip()
+        if pending is None or seq != pending["seq"]:
+            return False
+        price = int(fill_price or 0)
+        if price <= 0:
+            price = int(pending["price"] or 0)
+        self._commit_book(pending["intent"], seq, _now_tpe(now), fill_price=price)
+        self._finish_fill_guard(pending["action"])
+        if oi_gen is not None:
+            self.note_oi_floor(oi_gen)
+        return True
+
+    def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
+        """C/Y reject: net stays, pending clears. Does not assume a fill."""
+        pending = self._pending_order
+        seq = str(seq_no or "").strip()
+        if pending is None or seq != pending["seq"]:
+            return False
+        self._pending_order = None
+        if self.guard.fill_pending:
+            self.guard.fill_pending = False
+            self.guard.fill_pending_type = ""
+        self.persist_state(now=_now_tpe(now))
+        return True
+
+    def _arm_pending(self, seq_no: str, intent: NetOrderIntent, moment: datetime) -> None:
+        action = "exit" if intent.is_risk_reducing else "entry"
+        self._pending_order = {
+            "seq": str(seq_no).strip(),
+            "delta": int(intent.delta_qty),
+            "target": int(intent.target_net_qty),
+            "price": int(intent.price_hint or 0),
+            "action": action,
+            "intent": intent,
+        }
+        self.guard.on_fill_pending(action)
+        self._emit(
+            "on_status",
+            f"[PORTFOLIO] fill pending {action} seq={seq_no} "
+            f"{intent.buy_sell} x{intent.qty}",
+        )
+        self.persist_state(now=moment)
+
+    def _finish_fill_guard(self, action: str) -> None:
+        self.guard.on_fill_confirmed()
+        if action == "entry":
+            self.guard.on_entry_sent()
+        else:
+            self.guard.on_exit_sent()
+        # A timeout halt means the fill was unknown. This confirm is the proof.
+        if self.guard.halted:
+            self.guard.clear_halt()
+
+    def _commit_book(
+        self,
+        intent: NetOrderIntent,
+        seq_no: str,
+        moment: datetime,
+        *,
+        fill_price: int | None = None,
+    ) -> None:
+        price = intent.price_hint if fill_price is None else int(fill_price)
+        self._update_simulated_net_pnl(int(intent.delta_qty), int(price or 0), moment)
+        self.current_real_net_qty = int(intent.target_net_qty)
+        self._pending_order = None
         self._stats["net_orders_emitted"] += 1
-        self._stats["net_lots_traded"] += intent.qty
+        self._stats["net_lots_traded"] += int(intent.qty)
         saved_legs = max(0, self._stats["gross_sleeve_transitions"] - self._stats["net_lots_traded"])
         self._stats["estimated_cost_saved_twd"] = round(
             (saved_legs / 2.0) * float(self.risk_cfg.cost_per_rt_twd), 2
         )
-
         self._append_net_order_log(intent, seq_no=seq_no)
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
-        return intent
 
-    def reconcile_account_net(self, broker_net_qty: int, *, now: datetime | None = None) -> bool:
-        """Sole-owner reconciliation against the single SKCOM AccountMonitor net OI."""
-        if int(broker_net_qty) == self.current_real_net_qty:
+    def reconcile_account_net(
+        self,
+        broker_net_qty: int,
+        *,
+        reply_gen: int | None = None,
+        now: datetime | None = None,
+    ) -> bool | None:
+        """Compare the net book to one OpenInterest read.
+
+        Returns True when it matches, False when the guard halts, or None
+        when the reply is not newer than our last own fill (or the order is
+        still pending and this read is still the pre-fill book). A pending
+        order whose target qty is on this read is confirmed, including on the
+        generation that was in flight when we sent.
+        """
+        broker_net = int(broker_net_qty)
+        moment = _now_tpe(now)
+        pending = self._pending_order
+        if pending is not None and broker_net == int(pending["target"]):
+            if reply_gen is not None and int(reply_gen) < self._oi_trusted_gen:
+                return None
+            self._commit_book(
+                pending["intent"], pending["seq"], moment,
+                fill_price=int(pending["price"] or 0),
+            )
+            self._finish_fill_guard(pending["action"])
+            if reply_gen is not None:
+                self.note_oi_floor(reply_gen)
+            return True
+        if reply_gen is not None and int(reply_gen) <= self._oi_trusted_gen:
+            return None
+        if pending is not None and broker_net == self.current_real_net_qty:
+            return None
+        if broker_net == self.current_real_net_qty:
+            if reply_gen is not None:
+                self.note_oi_floor(reply_gen)
             return True
         msg = (
-            f"Account net OI mismatch: broker={broker_net_qty} vs "
+            f"Account net OI mismatch: broker={broker_net} vs "
             f"coordinator={self.current_real_net_qty} — halting automatic orders"
         )
         self.guard.on_position_unknown(msg)
         self._emit("on_status", f"[PORTFOLIO HALT] {msg}")
-        self.persist_state(now=_now_tpe(now))
+        if reply_gen is not None:
+            self.note_oi_floor(reply_gen)
+        self.persist_state(now=moment)
         return False
 
     def stop_all(self, *, keep_position: bool = False, now: datetime | None = None) -> PortfolioSnapshot:
@@ -711,7 +866,15 @@ class PortfolioCoordinator:
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
 
-        if not keep_position and self.current_real_net_qty != 0 and not self.guard.halted:
+        # on_position_unknown clears real_entry_confirmed, and LiveRunner's
+        # FORCE_CLOSE then becomes SKIP_EXIT. Do not flatten that book here.
+        # An in-flight accept is not a position we can stack another order on.
+        if (
+            not keep_position
+            and self.current_real_net_qty != 0
+            and not self.guard.halted
+            and self._pending_order is None
+        ):
             delta = -self.current_real_net_qty
             intent = NetOrderIntent(
                 symbol=self.risk_cfg.symbol,
@@ -725,11 +888,22 @@ class PortfolioCoordinator:
                 reason="coordinator_stop_flatten",
                 ts=moment.isoformat(timespec="seconds"),
             )
+            book = True
+            seq_no = "stop"
             if self.execution_mode == "auto" and self._executor is not None:
-                self._executor(intent)
-            self._update_simulated_net_pnl(delta, self._last_price, moment)
-            self.current_real_net_qty = 0
-            self._append_net_order_log(intent, seq_no="stop")
+                self._accept_as_fill = False
+                res_seq = self._executor(intent)
+                simulate = self._accept_as_fill
+                self._accept_as_fill = False
+                if not res_seq:
+                    book = False
+                else:
+                    seq_no = str(res_seq)
+                    if not simulate:
+                        self._arm_pending(seq_no, intent, moment)
+                        book = False
+            if book:
+                self._commit_book(intent, seq_no, moment)
 
         return self.persist_state(now=moment)
 

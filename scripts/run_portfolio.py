@@ -168,6 +168,147 @@ def run_replay(
     return snap.to_dict()
 
 
+def portfolio_order_prefix(symbol: str) -> str:
+    """Same 2-character order-symbol prefix ``BacktestApp._get_signed_position`` uses."""
+    import run_backtest as rb
+    order_symbol = rb.resolve_order_symbol(symbol)
+    return order_symbol[:2] if order_symbol else ""
+
+
+def auto_start_block_reason(monitor, symbol: str) -> str:
+    """Refuse auto when the product is already on the account, or the book is unknown."""
+    from src.live.account_monitor import FUTURES_OI_MARKET
+
+    if not getattr(monitor, "oi_snapshot_received", False):
+        return "OpenInterest snapshot not received — refusing auto start"
+    qty = int(monitor.get_signed_position(
+        portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET) or 0)
+    if qty != 0:
+        return f"account already holds {symbol} ({qty:+d}) — refusing auto start"
+    return ""
+
+
+def reconcile_fresh_open_interest(coord, monitor, symbol: str):
+    """Reconcile only a received snapshot. An empty unread book is not flat."""
+    from src.live.account_monitor import FUTURES_OI_MARKET
+
+    if not getattr(monitor, "oi_snapshot_received", False):
+        return None
+    oi_net = monitor.get_signed_position(
+        portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET)
+    return coord.reconcile_account_net(
+        oi_net, reply_gen=int(monitor.oi_query_generation))
+
+
+def bind_portfolio_rejection(coord, tracker, poller) -> None:
+    """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
+
+    def _reject(rej) -> None:
+        reason = f"type={rej.row_type} err={rej.order_err}"
+        if poller is not None:
+            poller.on_order_rejected(rej.seq_no, reason)
+        coord.note_order_rejected(rej.seq_no)
+
+    tracker.set_on_order_rejected(_reject)
+
+
+def handle_portfolio_new_data(coord, tracker, poller, raw: str) -> None:
+    """Seq-matched deal row. Rejects are delivered by the tracker's callback."""
+    fill = tracker.on_new_data(raw)
+    if fill is None:
+        return
+    if not coord.note_seq_fill(fill.seq_no, fill.price):
+        return
+    if poller is None or not poller.active:
+        return
+    if fill.action_type != poller.action_type:
+        return
+    if poller.on_deal_confirmed(fill.action_type) is not None:
+        poller.confirm()
+
+
+def place_portfolio_net_order(
+    intent: NetOrderIntent,
+    *,
+    futures_account: str,
+    user_id: str,
+    max_net_lots: int,
+    broker,
+    order_factory,
+    com_available: bool = True,
+    account_monitor=None,
+    tracker=None,
+    poller=None,
+) -> str | None:
+    """Send one net order. ``resolve_order_symbol`` is not inside the COM try.
+
+    A missing symbol helper propagates. A broker/COM failure returns None
+    so the coordinator does not treat it as an accept.
+    """
+    import run_backtest as rb
+    from src.live.trading_guard import TradingGuard
+
+    if not com_available or broker is None or not futures_account:
+        rb._log("[PORTFOLIO] Order skipped: COM or futures account unavailable")
+        return None
+    order_symbol = rb.resolve_order_symbol(intent.symbol)
+    rights = getattr(account_monitor, "rights", None) if account_monitor is not None else None
+    if not intent.is_risk_reducing and rights:
+        try:
+            available = float(rights.get("available", "0"))
+            cfg = rb.SYMBOL_CONFIG.get(intent.symbol, {})
+            req_one, margin_src = rb._margin_table.initial_margin(
+                cfg.get("taifex_id", ""),
+                path=rb._margin_table.default_cache_path(),
+                fallback=cfg.get("init_margin", 0),
+            )
+            allowed, reason = TradingGuard.check_margin(available, req_one * intent.qty)
+            if not allowed:
+                rb._log(f"[PORTFOLIO] Margin block ({margin_src}): {reason}")
+                return None
+        except (ValueError, TypeError):
+            pass
+    try:
+        o_order = order_factory()
+        o_order.bstrFullAccount = futures_account
+        o_order.bstrStockNo = order_symbol
+        o_order.sBuySell = 0 if intent.buy_sell == "BUY" else 1
+        o_order.sTradeType = 1   # IOC market for deterministic net rebalance
+        o_order.bstrPrice = "M"
+        o_order.sDayTrade = 0
+        o_order.nQty = max(1, min(int(intent.qty), max(1, max_net_lots * 2)))
+        o_order.sNewClose = 2    # TAIFEX auto open/close netting
+        o_order.sReserved = 0
+        msg, code = broker.place_order(user_id, o_order, False)
+        rb._log(
+            f"[PORTFOLIO ORDER] {intent.buy_sell} x{o_order.nQty} {o_order.bstrStockNo} "
+            f"code={code} msg={msg}"
+        )
+        if code != 0:
+            return None
+        seq = str(msg).strip()
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] Order exception: [{type(exc).__name__}] {exc}")
+        return None
+    if not seq:
+        return None
+    action = "exit" if intent.is_risk_reducing else "entry"
+    if tracker is not None:
+        tracker.register_order(
+            seq, action, 0, int(intent.price_hint or 0),
+            product=order_symbol,
+            side="B" if intent.buy_sell == "BUY" else "S",
+            new_close="O" if action == "exit" else "N",
+            qty=int(intent.qty),
+        )
+    if poller is not None:
+        poller.start(
+            action, int(intent.current_net_qty),
+            com_available=True, order_seq=seq,
+        )
+    return seq
+
+
 def _run_live_single_skcom(
     config_path: str | os.PathLike,
     mode_override: str,
@@ -178,10 +319,10 @@ def _run_live_single_skcom(
     import time
     import tkinter as tk
     import run_backtest as rb
-    from src.live.account_monitor import FUTURES_OI_MARKET
+    from src.live.fill_poller import FillPoller
+    from src.live.fill_report import RealFillTracker
     from src.live.headless import EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK, HeadlessPolicy
     from src.live.headless_app import HeadlessBotApp, _Driver
-    from src.live.trading_guard import TradingGuard
     from src.market_data.bar_builder import BarBuilder
     from src.market_data.models import Tick
     from src.utils.time_utils import combine_sk_datetime
@@ -198,6 +339,10 @@ def _run_live_single_skcom(
             self._portfolio_price_scale = 100.0
             self._portfolio_tick_com_symbol = tick_com_symbol
             self._portfolio_history_done = False
+            self._portfolio_fill_poller = None
+            self._portfolio_fill_tracker = None
+            self._portfolio_reconcile = False
+            self._portfolio_fill_poll_id = None
 
         def subscribe_portfolio_ticks(self) -> bool:
             """Subscribe ONE SKCOM tick + Best-5 stream for all sleeves."""
@@ -239,47 +384,83 @@ def _run_live_single_skcom(
                 self.subscribe_portfolio_ticks()
 
         def send_portfolio_net_order(self, intent: NetOrderIntent) -> str | None:
-            if not rb._com_available or rb.skO is None or not self._futures_account:
-                rb._log("[PORTFOLIO] Order skipped: COM or futures account unavailable")
-                return None
-            # Margin check for risk-increasing net orders
-            if not intent.is_risk_reducing and self._account_monitor.rights:
-                try:
-                    available = float(self._account_monitor.rights.get("available", "0"))
-                    cfg = rb.SYMBOL_CONFIG.get(intent.symbol, {})
-                    req_one, margin_src = rb._margin_table.initial_margin(
-                        cfg.get("taifex_id", ""),
-                        path=rb._margin_table.default_cache_path(),
-                        fallback=cfg.get("init_margin", 0),
-                    )
-                    allowed, reason = TradingGuard.check_margin(available, req_one * intent.qty)
-                    if not allowed:
-                        rb._log(f"[PORTFOLIO] Margin block ({margin_src}): {reason}")
-                        return None
-                except (ValueError, TypeError):
-                    pass
-            try:
+            def _order():
                 import comtypes.gen.SKCOMLib as sk
-                o_order = sk.FUTUREORDER()
-                o_order.bstrFullAccount = self._futures_account
-                o_order.bstrStockNo = self._resolve_order_symbol(intent.symbol)
-                o_order.sBuySell = 0 if intent.buy_sell == "BUY" else 1
-                o_order.sTradeType = 1   # IOC market for deterministic net rebalance
-                o_order.bstrPrice = "M"
-                o_order.sDayTrade = 0
-                o_order.nQty = max(1, min(int(intent.qty), max(1, risk_cfg.max_net_lots * 2)))
-                o_order.sNewClose = 2    # TAIFEX auto open/close netting
-                o_order.sReserved = 0
-                user_id = self.login_user_var.get().strip()
-                msg, code = rb._broker.place_order(user_id, o_order, False)
-                rb._log(
-                    f"[PORTFOLIO ORDER] {intent.buy_sell} x{o_order.nQty} {o_order.bstrStockNo} "
-                    f"code={code} msg={msg}"
+                return sk.FUTUREORDER()
+
+            seq = place_portfolio_net_order(
+                intent,
+                futures_account=self._futures_account,
+                user_id=self.login_user_var.get().strip(),
+                max_net_lots=risk_cfg.max_net_lots,
+                broker=rb._broker,
+                order_factory=_order,
+                com_available=bool(rb._com_available and rb.skO is not None),
+                account_monitor=self._account_monitor,
+                tracker=self._portfolio_fill_tracker,
+                poller=self._portfolio_fill_poller,
+            )
+            coord = self._portfolio_coord
+            if seq and coord is not None:
+                coord.note_oi_floor(self._account_monitor.oi_query_generation)
+                poller = self._portfolio_fill_poller
+                if poller is not None and poller.active:
+                    self._schedule_portfolio_fill_poll(poller.INITIAL_POLL_DELAY_MS)
+            return seq
+
+        def _on_new_data(self, raw: str) -> None:
+            coord = self._portfolio_coord
+            tracker = self._portfolio_fill_tracker
+            if coord is None or tracker is None:
+                return super()._on_new_data(raw)
+            pending = coord._pending_order is not None
+            handle_portfolio_new_data(coord, tracker, self._portfolio_fill_poller, raw)
+            if pending and coord._pending_order is None:
+                self._cancel_portfolio_fill_poll()
+
+        def _process_ui_queue(self) -> None:
+            super()._process_ui_queue()
+            coord = self._portfolio_coord
+            if self._portfolio_reconcile and coord is not None:
+                reconcile_fresh_open_interest(coord, self._account_monitor, risk_cfg.symbol)
+
+        def _cancel_portfolio_fill_poll(self) -> None:
+            if self._portfolio_fill_poll_id:
+                try:
+                    self.root.after_cancel(self._portfolio_fill_poll_id)
+                except Exception:
+                    pass
+                self._portfolio_fill_poll_id = None
+
+        def _schedule_portfolio_fill_poll(self, delay_ms: int) -> None:
+            self._cancel_portfolio_fill_poll()
+            self._portfolio_fill_poll_id = self.root.after(delay_ms, self._poll_portfolio_fill)
+
+        def _poll_portfolio_fill(self) -> None:
+            self._portfolio_fill_poll_id = None
+            poller = self._portfolio_fill_poller
+            coord = self._portfolio_coord
+            if poller is None or coord is None or not poller.active:
+                return
+            action = poller.check_poll()
+            if action.type == "timeout":
+                # FillPoller.timeout() assumes a silent order filled. This book
+                # moves only on a deal row or a newer OpenInterest read, so a
+                # timeout leaves the position unknown instead of booking it.
+                result = poller.timeout()
+                coord.guard.on_position_unknown(
+                    f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
                 )
-                return str(msg) if code == 0 else None
+                rb._log(f"[PORTFOLIO] {result.message}")
+                return
+            try:
+                if rb._com_available and rb.skO is not None and self._futures_account:
+                    rb._broker.get_open_interest(
+                        self.login_user_var.get().strip(), self._futures_account, 1)
             except Exception as exc:
-                rb._log(f"[PORTFOLIO] Order exception: [{type(exc).__name__}] {exc}")
-                return None
+                rb._log(f"[PORTFOLIO] FILL POLL GetOpenInterestGW error: {exc}")
+            self._portfolio_fill_poll_id = self.root.after(
+                action.delay_ms, self._poll_portfolio_fill)
 
         def _on_com_tick(
             self, date: int, time_hms: int, time_millismicros: int,
@@ -329,6 +510,9 @@ def _run_live_single_skcom(
         net_broker_executor=app.send_portfolio_net_order if mode_override == "auto" else None,
     )
     app._portfolio_coord = coord
+    app._portfolio_fill_poller = FillPoller(coord.guard)
+    app._portfolio_fill_tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, app._portfolio_fill_tracker, app._portfolio_fill_poller)
     coord.on("on_status", lambda msg: rb._log(msg))
     coord.on("on_net_order", lambda it: rb._log(
         f"[PORTFOLIO NET ORDER] {it.buy_sell} {it.qty} {it.symbol} "
@@ -362,12 +546,6 @@ def _run_live_single_skcom(
         if driver.exit_code is not None:
             return
         coord.on_regime_poll()
-        # Sole-owner OI reconciliation on auto mode when account monitor has a snapshot
-        if mode_override == "auto" and getattr(app, "_account_monitor", None) is not None:
-            prefix = risk_cfg.symbol[:3]
-            oi_net = app._account_monitor.get_signed_position(prefix, market=FUTURES_OI_MARKET)
-            if oi_net is not None:
-                coord.reconcile_account_net(oi_net)
         root.after(30_000, _slow_tick)
 
     def _start_portfolio():
@@ -386,6 +564,20 @@ def _run_live_single_skcom(
         root.after(250, _fast_tick)
         root.after(30_000, _slow_tick)
 
+    def _start_auto_after_book():
+        # Query OpenInterest and FutureRights before any order. The 30s poll
+        # is the same ``_start_account_polling`` the GUI deploy uses.
+        app._query_real_account()
+        app._wait_oi_snapshot_blocking()
+        reason = auto_start_block_reason(app._account_monitor, risk_cfg.symbol)
+        if reason:
+            rb._log(f"[PORTFOLIO] {reason}")
+            driver.finish(EXIT_DEPLOY_REFUSED, reason)
+            return
+        app._portfolio_reconcile = True
+        app._start_account_polling()
+        _start_portfolio()
+
     def _wait_account():
         if mode_override == "paper":
             _start_portfolio()
@@ -396,7 +588,7 @@ def _run_live_single_skcom(
             if driver.exit_code is not None:
                 return
             if app._futures_account:
-                _start_portfolio()
+                _start_auto_after_book()
             elif time.monotonic() > deadline:
                 driver.finish(EXIT_LOGIN, "futures account not received — refusing auto mode")
             else:
