@@ -104,6 +104,8 @@ class BacktestEngine:
         max_bars: int = 5000,
         fill_mode: str = "on_close",
         initial_balance: int = 0,
+        cost_enabled: bool = False,
+        ambiguous_bar_policy: str = "limit_first",
     ):
         # Starting equity the drawdown PERCENTAGE is measured against.
         # 0 (the default) keeps every pre-existing backtest byte-identical:
@@ -114,7 +116,12 @@ class BacktestEngine:
         # dd% is a real percentage of capital (issue #119).
         self.initial_balance = int(initial_balance)
         self.strategy = strategy
-        self.broker = SimulatedBroker(point_value=point_value, fill_mode=fill_mode)
+        self.broker = SimulatedBroker(
+            point_value=point_value,
+            fill_mode=fill_mode,
+            cost_enabled=cost_enabled,
+            ambiguous_bar_policy=ambiguous_bar_policy,
+        )
         self.broker.trade_source = "backtest"
         self.broker.strategy_label = getattr(strategy, "name", "")
         self.data_store = DataStore(max_bars=max_bars)

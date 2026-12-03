@@ -14,6 +14,90 @@ class OrderSide(Enum):
     SHORT = "SHORT"
 
 
+# Round-trip commission and slippage, TWD per lot. unsourced; owner sets.
+TMF_COMMISSION_RT: int = 16
+TMF_SLIPPAGE_RT: int = 36
+MTX_COMMISSION_RT: int = 40
+MTX_SLIPPAGE_RT: int = 90
+TX_COMMISSION_RT: int = 90
+TX_SLIPPAGE_RT: int = 160
+
+# Transaction tax is 0.002% of notional per side, in whole TWD.
+_TAX_NUMERATOR = 2
+_TAX_DENOMINATOR = 100_000
+
+VALID_AMBIGUOUS_BAR_POLICIES: tuple[str, ...] = ("limit_first", "stop_first")
+
+
+def round_half_up(value) -> int:
+    """Round a non-negative amount half away from zero to whole TWD."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return value if value > 0 else 0
+    try:
+        from decimal import Decimal, ROUND_HALF_UP
+        dec = Decimal(str(value))
+    except Exception:
+        return 0
+    if not dec.is_finite() or dec <= 0:
+        return 0
+    return int(dec.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def tax_side(price, point_value) -> int:
+    """``round_half_up(price × point_value × 0.00002)`` in TWD.
+
+    Integer arithmetic (``price * point_value * 2 / 100000``, half up)
+    so the tax does not depend on binary float rounding.
+    """
+    if isinstance(price, bool) or isinstance(point_value, bool):
+        return 0
+    try:
+        px = int(price)
+        pv = int(point_value)
+    except (TypeError, ValueError):
+        return 0
+    if px <= 0 or pv <= 0:
+        return 0
+    numer = px * pv * _TAX_NUMERATOR
+    return (numer + _TAX_DENOMINATOR // 2) // _TAX_DENOMINATOR
+
+
+def commission_slippage_rt(point_value) -> tuple[int, int]:
+    """``(commission_rt, slippage_rt)`` for one lot.
+
+    ``pv <= 0`` is ``(0, 0)``. ``pv <= 10`` is TMF, ``pv <= 50`` is MTX,
+    and anything above that is TX.
+    """
+    try:
+        pv = float(point_value or 0.0)
+    except (TypeError, ValueError):
+        return (0, 0)
+    if isinstance(point_value, bool) or pv <= 0.0:
+        return (0, 0)
+    if pv <= 10.0:
+        return (TMF_COMMISSION_RT, TMF_SLIPPAGE_RT)
+    if pv <= 50.0:
+        return (MTX_COMMISSION_RT, MTX_SLIPPAGE_RT)
+    return (TX_COMMISSION_RT, TX_SLIPPAGE_RT)
+
+
+def round_trip_cost(entry_price, exit_price, point_value, qty: int = 1) -> int:
+    """Tax on each side plus commission and slippage, times ``qty`` lots."""
+    try:
+        lots = int(qty)
+    except (TypeError, ValueError):
+        return 0
+    if isinstance(qty, bool) or lots <= 0:
+        return 0
+    commission, slippage = commission_slippage_rt(point_value)
+    per_lot = (tax_side(entry_price, point_value)
+               + tax_side(exit_price, point_value)
+               + commission + slippage)
+    return per_lot * lots
+
+
 def _opt_price(value) -> int | None:
     """Coerce a persisted price to a positive int, or None if absent/invalid."""
     if value is None or isinstance(value, bool):
@@ -114,6 +198,8 @@ class Trade:
     # (manual redeploys on regime switches), so per-trade attribution
     # can't be derived from the session-level strategy name.
     strategy: str = ""
+    # Tax + commission + slippage deducted from pnl (TWD). 0 when cost is off.
+    cost: int = 0
 
 
 class BrokerContext:
@@ -249,7 +335,10 @@ class SimulatedBroker:
         Do NOT use in live: see the on_close/LIVE note above.
 
     Common semantics (both modes):
-    - Ambiguous bar (both SL and TP hit): open <= stop -> SL first; else TP first
+    - Ambiguous bar (both SL and TP hit): ``limit_first`` (default) uses
+      the open (at or through the stop fills the stop, otherwise the
+      limit). ``stop_first`` fills the stop unless the open gapped
+      through the limit.
     - End of data: force-close any open position at last bar's close
     - ``broker.close()`` market-on-close exits always fill at the current bar's
       close (a market-on-close order is close-fill by definition)
@@ -258,9 +347,22 @@ class SimulatedBroker:
       drop all entry fills.
     """
 
-    def __init__(self, point_value: int = 1, fill_mode: str = "on_close"):
+    def __init__(
+        self,
+        point_value: int = 1,
+        fill_mode: str = "on_close",
+        cost_enabled: bool = False,
+        ambiguous_bar_policy: str = "limit_first",
+    ):
+        if ambiguous_bar_policy not in VALID_AMBIGUOUS_BAR_POLICIES:
+            raise ValueError(
+                f"ambiguous_bar_policy must be one of {VALID_AMBIGUOUS_BAR_POLICIES}, "
+                f"got {ambiguous_bar_policy!r}"
+            )
         self.fill_mode = fill_mode
         self.point_value = point_value
+        self.cost_enabled: bool = bool(cost_enabled)
+        self.ambiguous_bar_policy: str = ambiguous_bar_policy
         self.position_size: int = 0
         self.position_side: OrderSide | None = None
         self.entry_price: int = 0
@@ -500,6 +602,13 @@ class SimulatedBroker:
             limit_fill = min(open_, limit) if (limit_hit and limit is not None and open_ <= limit) else limit
 
         if limit_hit and stop_hit:
+            if self.ambiguous_bar_policy == "stop_first":
+                # Conservative: assume stop fills before limit on ambiguous bars,
+                # unless the bar gapped directly to/past the limit at the open.
+                if side == OrderSide.LONG:
+                    return limit_fill if (open_ >= limit and open_ > stop) else stop_fill
+                else:
+                    return limit_fill if (open_ <= limit and open_ < stop) else stop_fill
             if side == OrderSide.LONG:
                 return stop_fill if open_ <= stop else limit_fill
             else:
@@ -513,9 +622,17 @@ class SimulatedBroker:
     def _close_position(self, tag: str, exit_price: int | float, bar_index: int) -> None:
         exit_price = int(round(exit_price))  # TAIFEX prices are integers
         if self.position_side == OrderSide.LONG:
-            pnl = (exit_price - self.entry_price) * self.position_size * self.point_value
+            gross_pnl = (exit_price - self.entry_price) * self.position_size * self.point_value
         else:
-            pnl = (self.entry_price - exit_price) * self.position_size * self.point_value
+            gross_pnl = (self.entry_price - exit_price) * self.position_size * self.point_value
+
+        if self.cost_enabled:
+            cost = round_trip_cost(
+                self.entry_price, exit_price, self.point_value, self.position_size)
+            pnl = gross_pnl - cost
+        else:
+            cost = 0
+            pnl = gross_pnl
 
         # "real" means the trade was ACTUALLY EXECUTED at the broker, not
         # merely "the bot was in semi_auto/auto mode". In semi_auto the
@@ -554,6 +671,7 @@ class SimulatedBroker:
             entry_order_seq=self.entry_order_seq,
             exit_order_seq=self.pending_exit_order_seq,
             seq_tracked=self.entry_seq_tracked,
+            cost=cost,
         )
         self.trades.append(trade)
         self._cumulative_pnl += pnl
@@ -798,6 +916,8 @@ class SimulatedBroker:
         return {
             "point_value": self.point_value,
             "fill_mode": self.fill_mode,
+            "cost_enabled": self.cost_enabled,
+            "ambiguous_bar_policy": self.ambiguous_bar_policy,
             "position_size": self.position_size,
             "position_side": self.position_side.value if self.position_side else None,
             "entry_price": self.entry_price,
@@ -830,6 +950,7 @@ class SimulatedBroker:
                     "entry_order_seq": t.entry_order_seq,
                     "exit_order_seq": t.exit_order_seq,
                     "seq_tracked": t.seq_tracked,
+                    "cost": t.cost,
                 }
                 for t in self.trades
             ],
@@ -860,9 +981,17 @@ class SimulatedBroker:
         files (before issue #45, and before pending exits in #168) load
         without error.
         """
+        policy = data.get("ambiguous_bar_policy", "limit_first")
+        if policy not in VALID_AMBIGUOUS_BAR_POLICIES:
+            policy = "limit_first"
+        cost_enabled = data.get("cost_enabled", False)
+        if not isinstance(cost_enabled, bool):
+            cost_enabled = False
         broker = cls(
             point_value=data.get("point_value", 1),
             fill_mode=data.get("fill_mode", "on_close"),
+            cost_enabled=cost_enabled,
+            ambiguous_bar_policy=policy,
         )
         broker.position_size = data.get("position_size", 0)
         side = data.get("position_side")
@@ -908,6 +1037,7 @@ class SimulatedBroker:
                 entry_order_seq=str(t.get("entry_order_seq", "") or ""),
                 exit_order_seq=str(t.get("exit_order_seq", "") or ""),
                 seq_tracked=bool(t.get("seq_tracked", False)),
+                cost=round_half_up(t.get("cost", 0)),
             )
             for t in data.get("trades", [])
         ]
