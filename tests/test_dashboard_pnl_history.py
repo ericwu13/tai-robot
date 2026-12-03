@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -230,17 +231,65 @@ def _method_body(name: str) -> str:
     raise AssertionError(f"{name}() body did not close")
 
 
-def _pnl_legend(points: list[dict]) -> dict:
+def _function_src(name: str) -> str:
+    """A top-level ``function name(...) {...}`` of the page, verbatim."""
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    start = html.find(f"\nfunction {name}(")
+    assert start >= 0, f"function {name} not found in index.html"
+    depth = 0
+    for i in range(html.find("{", start), len(html)):
+        if html[i] == "{":
+            depth += 1
+        elif html[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start + 1:i + 1]
+    raise AssertionError(f"function {name} did not close")
+
+
+def _zh_i18n_runtime() -> str:
+    """The page's table and ``t()``, pinned to zh for the legend harness."""
+    from tests.test_dashboard_i18n import _skip_string, i18n_block
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    start = html.index("function t(key, params)")
+    i = html.index("{", start)
+    depth = 0
+    while i < len(html):
+        c = html[i]
+        if c in "\"'`":
+            i = _skip_string(html, i)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                fn = html[start:i + 1]
+                break
+        i += 1
+    else:
+        raise AssertionError("function t did not close")
+    return i18n_block(html) + "\nlet LANG = \"zh\";\n" + fn + "\n"
+
+
+def _pnl_legend(points: list[dict], market: dict | None = None, show_market: bool = True) -> dict:
     """Run the shipped ``fillPnl`` + ``pnlHover`` under node and read the legend.
 
     The chart library is stubbed. What comes back is the legend text and
     whether the solid real series received points — the two decisions the
-    legend P3s are about.
+    legend P3s are about — plus what the 台指期 overlay drew (``market`` is
+    an ``/api/pnl-market`` answer; None = not loaded).
     """
     node = shutil.which("node")
     if not node:
         pytest.skip("node unavailable — cannot execute the page legend")
+    # Legend copy goes through t(). Run it in zh so the phrases below stay
+    # the ones the page shows when 中文 is selected (the same strings as before).
     prog = (
+        _zh_i18n_runtime()
+        +
         "function el(tag, attrs, ...kids) {\n"
         "  const titles = [];\n"
         "  if (attrs && attrs.title) titles.push(attrs.title);\n"
@@ -256,6 +305,8 @@ def _pnl_legend(points: list[dict]) -> dict:
         "  const n = Math.round(Number(v) || 0);\n"
         "  return { text: (n > 0 ? '+' : '') + String(n), titles: [] };\n"
         "}\n"
+        "function fmtInt(n) { return String(Math.round(Number(n) || 0)); }\n"
+        f"{_function_src('fillPnlDays')}\n"
         "const nodes = {};\n"
         "function $(id) {\n"
         "  if (!nodes[id]) nodes[id] = { hidden: false, children: [],\n"
@@ -263,19 +314,25 @@ def _pnl_legend(points: list[dict]) -> dict:
         "  return nodes[id];\n"
         "}\n"
         "const self = {\n"
-        "  css() { return '#888'; },\n"
+        "  css(n) { return n === '--up' ? '#aa0000' : n === '--down' ? '#00aa00' : '#888888'; },\n"
+        "  rgba(hex, a) { return hex + '/' + a; },\n"
         f"  pnlHover(box, key) {{{_method_body('pnlHover')}\n}},\n"
         f"  fillPnl(box, points, legendId, emptyId, chartId, selected) {{{_method_body('fillPnl')}\n}},\n"
         "};\n"
         "globalThis.requestAnimationFrame = () => 0;\n"
-        "const points = JSON.parse(process.argv[1]);\n"
+        "const [points, market, showMkt] = JSON.parse(process.argv[process.argv.length - 1]);\n"
         "const series = () => ({ data: null, markers: null,\n"
         "  setData(d) { this.data = d; }, setMarkers(m) { this.markers = m; } });\n"
-        "const box = { sim: series(), real: series(),\n"
-        "  chart: { timeScale() { return { fitContent() {} }; } } };\n"
+        "const opts = {};\n"
+        "const box = { sim: series(), real: series(), mkt: series(), market, showMkt,\n"
+        "  chart: { timeScale() { return { fitContent() {} }; },\n"
+        "           applyOptions(o) { Object.assign(opts, o); } } };\n"
         "self.fillPnl(box, points, 'legend', 'empty', 'chart', null);\n"
         "const kids = nodes.legend.children || [];\n"
         "console.log(JSON.stringify({\n"
+        "  sim: box.sim.data || [], mkt: box.mkt.data || [],\n"
+        "  leftAxis: !!(opts.leftPriceScale && opts.leftPriceScale.visible),\n"
+        "  markers: (box.real.markers || []).concat(box.sim.markers || []),\n"
         "  realPoints: (box.real.data || []).length,\n"
         "  realMarkers: (box.real.markers || []).length,\n"
         "  simMarkers: (box.sim.markers || []).length,\n"
@@ -285,9 +342,17 @@ def _pnl_legend(points: list[dict]) -> dict:
     )
     # node always writes UTF-8; without encoding= Windows decodes with the
     # locale code page (cp950 on zh-TW) and stdout comes back None.
-    run = subprocess.run([node, "-e", prog, json.dumps(points)],
-                         capture_output=True, text=True, encoding="utf-8",
-                         timeout=30)
+    # A temp file, not node -e: the language table is larger than Windows'
+    # command-line limit.
+    fd, name = tempfile.mkstemp(suffix=".js")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(prog)
+        run = subprocess.run([node, name, json.dumps([points, market, show_market])],
+                             capture_output=True, text=True, encoding="utf-8",
+                             timeout=30)
+    finally:
+        os.remove(name)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
 
@@ -330,3 +395,189 @@ def test_pnl_legend_keys_on_any_real_fill_not_only_trusted_prices(counts, solid_
     assert phrase in got["text"]
     if not solid_line:
         assert "無實單交易" not in got["text"]
+
+
+# ── 台指期 overlay (/api/pnl-market) ───────────────────────────────────
+
+def _bars(bot_dir, rows: list[str]):
+    """1-min bars ``"YYYY-MM-DD HH:MM,o,h,l,c"`` into per-calendar-day files."""
+    by_day: dict[str, list[str]] = {}
+    for r in rows:
+        by_day.setdefault(r[:10].replace("-", ""), []).append(r + ",1")
+    for day, lines in by_day.items():
+        (bot_dir / f"bars_1m_{day}.csv").write_text(
+            "datetime,open,high,low,close,volume\n" + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+# Tue's trading day ends Wed 13:45; Wed's runs Wed 15:00 → Thu 13:45, and so on.
+WEEK = [
+    "2026-11-04 13:44,99,100,98,100",        # Tue 11-03's close: the first change's baseline
+    "2026-11-04 15:00,101,102,100,101",      # Wed night open
+    "2026-11-04 23:00,104,106,104,105",
+    "2026-11-05 02:00,104,104,103,103",      # after midnight: still Wed's trading day
+    "2026-11-05 09:00,103,110,103,109",
+    "2026-11-05 13:44,109,109,107,108",      # Wed's close
+    "2026-11-05 15:00,108,109,108,109",      # Thu night open
+    "2026-11-06 13:44,119,121,118,120",      # Thu's close
+    "2026-11-06 15:00,121,121,120,121",      # Fri night ...
+    "2026-11-07 04:59,120,120,119,119",      # ... into Sat
+    "2026-11-09 13:44,124,126,124,125",      # ... closes Mon 13:45: no weekend nights
+]
+
+
+def _days(base, since="2026-11-04", symbol=""):
+    return pnl_history.market(NOW, str(base), symbol, since)
+
+
+def test_market_trading_day_runs_night_open_to_day_close(tmp_path):
+    _bars(_bot(tmp_path, "TMF00_a", []), WEEK)
+    got = _days(tmp_path)
+    assert got["symbol"] == "TMF00"
+    assert [(d["session"], d["open"], d["high"], d["low"], d["close"], d["change"])
+            for d in got["days"]] == [
+        ("2026-11-04", 101, 110, 100, 108, 8),     # 108 vs Tue's 100, read from before `since`
+        ("2026-11-05", 108, 121, 108, 120, 12),
+        ("2026-11-06", 121, 126, 119, 125, 5),     # Fri night + Mon day
+    ]
+    assert got["days"][0]["change_pct"] == 8.0
+    # NOW is Fri 10:00: Thu night's trading day is the one in progress.
+    assert [d["session"] for d in got["days"] if d["is_current"]] == ["2026-11-05"]
+
+
+def test_market_labels_match_the_pnl_points():
+    """Every exit time and every bar inside one trading day share its label."""
+    of = pnl_history._SessionOf()
+    for row in WEEK[1:]:
+        assert of(row[:16]) == pnl_history._SessionOf().of(
+            datetime.strptime(row[:16], "%Y-%m-%d %H:%M"))
+
+
+def test_market_change_spans_a_weekend_and_a_holiday(tmp_path):
+    _bars(_bot(tmp_path, "TX00_a", []), [
+        "2026-10-23 13:44,199,200,199,200",     # Thu 10-22's close
+        "2026-10-23 15:00,201,202,201,201",     # Fri night; Mon 10-26 is closed (光復節 observed)
+        "2026-10-27 13:44,209,210,209,210",     # ... so it closes Tue 13:45
+        "2026-10-27 15:00,211,211,211,211",
+        "2026-10-28 13:44,214,215,214,215",
+    ])
+    got = _days(tmp_path, since="2026-10-23")["days"]
+    assert [(d["session"], d["close"], d["change"]) for d in got] == [
+        ("2026-10-23", 210, 10), ("2026-10-27", 215, 5)]
+
+
+def test_market_change_is_unknown_after_a_day_with_no_bars(tmp_path):
+    """A gap is not a one-day move: no change rather than a multi-day one."""
+    _bars(_bot(tmp_path, "TMF00_a", []), [r for r in WEEK if not (
+        "2026-11-05 15:00" <= r[:16] < "2026-11-06 15:00")])     # Thu's trading day missing
+    got = {d["session"]: d for d in _days(tmp_path)["days"]}
+    assert "2026-11-05" not in got
+    assert got["2026-11-06"]["change"] is None and got["2026-11-06"]["change_pct"] is None
+    assert got["2026-11-06"]["close"] == 125
+
+
+def test_market_merges_bots_on_one_symbol_and_prefers_the_asked_one(tmp_path):
+    _bars(_bot(tmp_path, "TMF00_a", []), WEEK[:6])          # stopped Thu
+    _bars(_bot(tmp_path, "TMF00_b", []), WEEK[5:])          # deployed Thu
+    _bars(_bot(tmp_path, "TX00_c", []), ["2026-11-05 09:00,1,1,1,1"])
+    got = _days(tmp_path, symbol="TMF00")
+    assert got["symbol"] == "TMF00"
+    assert [d["close"] for d in got["days"]] == [108, 120, 125]
+    assert _days(tmp_path, symbol="TX00")["symbol"] == "TX00"
+    assert _days(tmp_path, symbol="NOPE")["symbol"] == "TMF00"   # most days wins
+    assert _days(tmp_path, since="2026-13-40")["days"] == []
+
+
+def test_market_endpoint(pnl_server, tmp_path):
+    _bars(tmp_path / "TMF00_alpha", WEEK)
+    got = _get(pnl_server + "/api/pnl-market?since=2026-11-04&symbol=TMF00")
+    assert got["symbol"] == "TMF00" and len(got["days"]) == 3
+    for bad in ("", "?since=2026-11-4", "?since=2026-11-04&symbol=TMF-00",
+                "?since=2026-11-04%2F..&symbol="):
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(pnl_server + "/api/pnl-market" + bad, timeout=10)
+        assert exc.value.code == 400
+
+
+MARKET = {"symbol": "TMF00", "days": [
+    {"session": "2026-11-04", "open": 101, "high": 110, "low": 100, "close": 108,
+     "change": 8, "change_pct": 8.0, "is_current": False},
+    {"session": "2026-11-05", "open": 108, "high": 121, "low": 108, "close": 120,
+     "change": 12, "change_pct": 11.11, "is_current": False},
+    {"session": "2026-11-06", "open": 121, "high": 126, "low": 119, "close": 117,
+     "change": -3, "change_pct": -2.5, "is_current": False},
+    {"session": "2026-11-09", "open": 117, "high": 118, "low": 110, "close": 112,
+     "change": None, "change_pct": None, "is_current": True},
+]}
+
+
+def test_overlay_draws_every_market_day_and_carries_pnl_flat():
+    pts = [_legend_point(session="2026-11-04", sim_cumulative=1000, is_current=False),
+           _legend_point(session="2026-11-06", sim_cumulative=700, sim_pnl=-300, is_current=False)]
+    got = _pnl_legend(pts, MARKET)
+    assert [(p["time"], p["value"]) for p in got["sim"]] == [
+        ("2026-11-04", 1000), ("2026-11-05", 1000), ("2026-11-06", 700), ("2026-11-09", 700)]
+    assert [c["time"] for c in got["mkt"]] == ["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09"]
+    assert got["leftAxis"] is True
+    # The current-day marker moves to the quiet day the market says is current.
+    assert [m["time"] for m in got["markers"] if m["text"] == "本交易日"] == ["2026-11-09"]
+    # Not hovering: the newest day; a missing previous close shows no change.
+    assert "TMF00" in got["text"] and "收 112" in got["text"] and "漲跌 —" in got["text"]
+
+
+def test_overlay_candle_colour_follows_the_change_not_the_open():
+    """A gap-down open that rallies yet still closes below yesterday is a 跌
+    day: the candle is green, matching the legend's -3, not its open→close."""
+    day = dict(MARKET["days"][2], open=110, close=117, change=-3, change_pct=-2.5)
+    got = _pnl_legend([_legend_point(session="2026-11-06")], {"symbol": "TX00", "days": [day]})
+    assert got["mkt"][0]["color"] == got["mkt"][0]["wickColor"] == "#00aa00/0.28"
+    assert "-3" in got["text"] and "-2.50%" in got["text"]
+    # No previous close: the day's own open→close decides.
+    got = _pnl_legend([_legend_point(session="2026-11-06")],
+                      {"symbol": "TX00", "days": [dict(day, change=None, change_pct=None)]})
+    assert got["mkt"][0]["color"] == "#aa0000/0.28"
+
+
+def test_overlay_off_or_unloaded_leaves_the_chart_as_before():
+    pts = [_legend_point(session="2026-11-04"), _legend_point(session="2026-11-06")]
+    for market, on in ((MARKET, False), (None, True), ({"symbol": "", "days": []}, True)):
+        got = _pnl_legend(pts, market, on)
+        assert [p["time"] for p in got["sim"]] == ["2026-11-04", "2026-11-06"]
+        assert got["mkt"] == [] and got["leftAxis"] is False
+        assert "收 " not in got["text"]
+
+
+def test_pnl_lines_keep_their_own_range_despite_the_marker():
+    """lightweight-charts reserves room above and below any series with a
+    marker (本交易日, even inBar), sized from the bar spacing; on the demo
+    data that turned a -350..6,690 line into a -9,044..15,595 axis. Both P&L
+    series replace that margin with a fixed few pixels and keep the range."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable — cannot execute the page chart setup")
+    prog = (
+        "const made = [];\n"
+        "const chart = { addCandlestickSeries(o) { made.push(['candle', o]); return {}; },\n"
+        "  addBaselineSeries(o) { made.push(['baseline', o]); return {}; },\n"
+        "  subscribeCrosshairMove() {}, subscribeClick() {}, timeScale() { return { fitContent() {} }; } };\n"
+        "globalThis.LightweightCharts = { createChart() { return chart; } };\n"
+        "globalThis.window = { LightweightCharts: true };\n"
+        "globalThis.document = { body: {} };\n"
+        "globalThis.getComputedStyle = () => ({ fontFamily: 'x' });\n"
+        "const self = { css() { return '#888888'; }, rgba(h, a) { return h; }, pnlHover() {},\n"
+        f"  makePnlChart(container, onClick) {{{_method_body('makePnlChart')}\n}} }};\n"
+        "self.makePnlChart({}, null);\n"
+        "const wide = () => ({ priceRange: { minValue: -350, maxValue: 6690 }, margins: { above: 60, below: 60 } });\n"
+        "console.log(JSON.stringify(made.map(([kind, o]) => [kind, o.priceScaleId || 'right',\n"
+        "  o.autoscaleInfoProvider ? [o.autoscaleInfoProvider(wide), o.autoscaleInfoProvider(() => null)] : null])));\n"
+    )
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True,
+                         encoding="utf-8", timeout=30)
+    assert run.returncode == 0, run.stderr
+    made = json.loads(run.stdout)
+    assert [k for k, _, _ in made] == ["candle", "baseline", "baseline"]   # market drawn under
+    assert made[0][1] == "left" and made[0][2] is None
+    for _, scale, (capped, empty) in made[1:]:
+        assert scale == "right"
+        assert capped == {"priceRange": {"minValue": -350, "maxValue": 6690},
+                          "margins": {"above": 8, "below": 8}}
+        assert empty is None

@@ -268,10 +268,10 @@ class NewsSignalPipeline:
         for c in self.clusterer.active:
             if not (c.routed and c.full_weight and c.cluster_id not in fresh_ids):
                 continue
-            target = round(c.full_weight * self.router.breadth_multiplier(len(c.outlets)), 4)
+            target = round(c.full_weight * self.router.breadth_multiplier(c.breadth_count()), 4)
             reweight_delta = round(reweight_delta + target - c.applied_weight, 4)
             c.applied_weight = target
-        outlets_by_event = {cid: len(clusters[cid].outlets) for cid in fresh_ids if cid in clusters}
+        outlets_by_event = {cid: clusters[cid].breadth_count() for cid in fresh_ids if cid in clusters}
 
         # Layer 4: one materiality floor, outlet breadth, bearish risk_off unchanged.
         events = [ev for _, ev in classified_items]
