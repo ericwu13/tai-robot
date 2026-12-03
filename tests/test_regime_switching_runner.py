@@ -222,40 +222,67 @@ class TestClassification:
             for r in caplog.records
         )
 
-    def test_day_none_does_not_delay_night_classify(self, tmp_path):
-        """13:43 DAY None must not arm a backoff that is still up at 04:58.
-
-        With the flag on, 04:43 is still the unassessed DAY catch-up. A
-        30-minute backoff from that poll would land at 05:13 and skip the
-        04:58 NIGHT window.
-        """
-        runner = _make_runner(tmp_path, classify_day_session=True)
+    def _night_catchup(self, path, flag):
+        runner = _make_runner(path, classify_day_session=flag)
+        runner._manager._state.last_assessed = "2026-11-30|NIGHT"
         seen = []
+        votes = []
         orig = runner._manager.classify_session
+        orig_votes = runner._read_regime_vote
 
         def _spy(session_date, session_slot, **kwargs):
             seen.append((session_date, session_slot))
             return orig(session_date, session_slot, **kwargs)
 
+        def _votes(key):
+            votes.append(key)
+            return orig_votes(key)
+
         runner._manager.classify_session = _spy
+        runner._read_regime_vote = _votes
+        for hour, minute in ((14, 30), (15, 0), (15, 30)):
+            runner.on_status_poll(
+                datetime(2026, 12, 2, hour, minute, tzinfo=_TZ_TAIPEI))
+        return runner._manager._state.last_assessed, seen, votes
 
-        day_window = datetime(2026, 12, 1, 13, 43, tzinfo=_TZ_TAIPEI)
-        runner.on_status_poll(day_window)
-        assert seen[0] == ("2026-12-01", "DAY")
-        assert runner._classify_retry_after is None
-        assert runner._manager._state.last_assessed != "2026-12-01|DAY"
+    def test_day_flag_does_not_hide_missed_night(self, tmp_path):
+        """Flag on classifies 12-01 NIGHT on 12-02 14:30–15:30 like flag off.
 
-        # The poll that, with the old backoff, would push NIGHT to 05:13.
-        runner.on_status_poll(datetime(2026, 12, 2, 4, 43, tzinfo=_TZ_TAIPEI))
-        assert runner._classify_retry_after is None
-        assert ("2026-12-01", "NIGHT") not in seen
+        An unassessed DAY key must not win the sort and hide that catch-up,
+        and it must not re-read the vote ledger on the later polls.
+        """
+        on = self._night_catchup(tmp_path / "on", True)
+        off = self._night_catchup(tmp_path / "off", False)
+        assert on == off
+        assessed, seen, votes = on
+        assert assessed == "2026-12-01|NIGHT"
+        assert seen == [("2026-12-01", "NIGHT")]
+        assert votes == ["2026-12-01|NIGHT"]
 
-        lines = runner.on_status_poll(
-            datetime(2026, 12, 2, 4, 58, tzinfo=_TZ_TAIPEI))
-        assert ("2026-12-01", "NIGHT") in seen
-        assert runner._manager._state.last_assessed == "2026-12-01|NIGHT"
-        assert any("Classified" in line for line in lines)
-        assert runner._classify_retry_after is None
+    def test_day_flag_keeps_night_retry_timing(self, tmp_path):
+        """No-bars NIGHT backoff matches the flag-off path (master)."""
+        now = datetime(2026, 7, 10, 4, 58, tzinfo=_TZ_TAIPEI)
+
+        def _retry(path, flag):
+            runner = _make_runner(path, classify_day_session=flag)
+            runner._manager._bars_provider = lambda: []
+            runner.on_status_poll(now)
+            retry_after = runner._classify_retry_after
+            calls = []
+            runner._manager.classify_session = (
+                lambda *a, **k: calls.append(a) or None)
+            runner.on_status_poll(now + timedelta(seconds=30))
+            quiet = list(calls)
+            runner.on_status_poll(now + timedelta(minutes=30))
+            return retry_after, quiet, calls
+
+        flagged = _retry(tmp_path / "on", True)
+        plain = _retry(tmp_path / "off", False)
+        assert flagged == plain
+        retry_after, quiet, calls = flagged
+        assert retry_after == now + timedelta(minutes=30)
+        assert quiet == []
+        assert len(calls) == 1
 
 
 class TestApplyPending:
