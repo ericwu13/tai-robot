@@ -6,12 +6,12 @@ Covers:
 3. Same-strategy deduplication (Regime sleeve + identical static sleeve capped at 1 lot).
 4. Mode B Regime Overlay (trending-up mutes short; trending-down mutes long & scales short 1.5x;
    range-bound halves both -> fractional aggregation).
-5. Streaming <1s directional risk_off (bearish clamps net long <= 0 while keeping profitable
+5. File risk_off (signal.json: bearish clamps net long <= 0 while keeping profitable
    short sleeves intact; critical / calendar FOMC flattens everything to 0).
 6. Hard account max_net_lots cap + unified daily_loss_limit_ntd (blocks risk-increasing entries
    while ALWAYS permitting risk-reducing exits/flattens!).
 7. Multi-timeframe single-feed fan-out (1m + 15m sleeves fed from ONE on_1m_bar stream +
-   tick exit + Best-5 microstructure monitor).
+   tick exit).
 8. Paper + Real sleeves coexisting in ONE process (paper sleeves write session.json/trades
    with zero impact on real broker target).
 9. Sole-owner account OI reconciliation mismatch -> safe halt (guard.halted is True).
@@ -21,7 +21,6 @@ Covers:
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -32,7 +31,7 @@ from src.backtest.broker import BrokerContext, OrderSide
 from src.backtest.strategy import BacktestStrategy
 from src.live.live_runner import LiveRunner
 from src.market_data.models import Bar
-from src.news.streaming.bus import LocalPushServer, SignalEvent
+from src.news.signal_file import SignalLedger
 from src.portfolio.config_loader import load_portfolio_config
 from src.regime.state_machine import RegimeConfig
 from src.portfolio.coordinator import (
@@ -309,7 +308,7 @@ class TestPureOverlayAndNettingMath:
             sleeves={"s": runner},
             state_dir=tmp_path / "portfolio",
             execution_mode="paper",
-            regime_config=RegimeConfig(enabled=True, classify_day_session=True),
+            regime_config=RegimeConfig(enabled=True),
         )
         coord.start_all()
         seen: dict[str, tuple[str, str]] = {}
@@ -525,63 +524,62 @@ class TestCoordinatorEndToEndLiveSimulation:
         paper_row = next(s for s in snap.sleeves if s["sleeve_id"] == "paper_long")
         assert paper_row["virtual_position"] == 1
 
-    def test_subsecond_push_bus_risk_off_and_daily_loss_guard_allows_flatten(self, tmp_path):
-        srv = LocalPushServer(host="127.0.0.1", port=0)
-        srv.start()
-        try:
-            sent_orders: list[NetOrderIntent] = []
+    def test_signal_file_risk_off_and_daily_loss_guard_allows_flatten(self, tmp_path):
+        """risk_off arrives through read_signal (signal.json), not a push bus."""
+        sent_orders: list[NetOrderIntent] = []
 
-            def _exec(intent: NetOrderIntent) -> str:
-                sent_orders.append(intent)
-                return f"SEQ-{len(sent_orders)}"
+        def _exec(intent: NetOrderIntent) -> str:
+            sent_orders.append(intent)
+            return f"SEQ-{len(sent_orders)}"
 
-            specs = [
-                SleeveSpec("real_long", "AlwaysLong1m", family="pullback_long", execution_mode="real"),
-            ]
-            coord = self._make_coord(
-                tmp_path,
-                specs,
-                {"real_long": _AlwaysLong1m()},
-                executor=_exec,
-            )
-            coord.attach_streaming_bus(host="127.0.0.1", port=srv.port)
-            try:
-                t0 = datetime(2026, 12, 1, 21, 0)
-                coord.on_1m_bar(Bar("TMF00", t0, 41000, 41010, 40990, 41000, 50, 60))
-                assert coord.current_real_net_qty == 1
-                assert len(sent_orders) == 1
-                assert sent_orders[0].buy_sell == "BUY"
+        signal_path = tmp_path / "signal.json"
+        signal_path.write_text(
+            json.dumps({
+                "version": 1,
+                "signal_id": "port-ro-1",
+                "issued_at": "2026-12-01T21:02:00+08:00",
+                "action": "risk_off",
+                "severity": "high",
+                "source": "W2",
+                "reason": "TSM -4.5%, NQ -2.8%",
+                "direction": "bearish",
+            }),
+            encoding="utf-8",
+        )
+        specs = [
+            SleeveSpec("real_long", "AlwaysLong1m", family="pullback_long", execution_mode="real"),
+        ]
+        coord = self._make_coord(
+            tmp_path,
+            specs,
+            {"real_long": _AlwaysLong1m()},
+            executor=_exec,
+            risk_cfg=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, max_net_lots=2,
+                daily_loss_limit_ntd=5000,
+                enable_regime_overlay=False,
+                enable_streaming_risk_gate=True,
+            ),
+        )
+        coord._signal_path = str(signal_path)
+        coord._signal_ledger = SignalLedger(
+            str(tmp_path / "portfolio" / "portfolio_signal_ledger.json")
+        )
+        t0 = datetime(2026, 12, 1, 21, 0, tzinfo=TZ_TPE)
+        coord.on_1m_bar(Bar("TMF00", t0, 41000, 41010, 40990, 41000, 50, 60), now=t0)
+        assert coord.current_real_net_qty == 1
+        assert sent_orders[0].buy_sell == "BUY"
 
-                # Simulate daily loss pause -> risk-REDUCING flatten via <1s risk_off MUST STILL EXECUTE!
-                coord.guard.paused = True
-                srv.publish(
-                    SignalEvent(
-                        event_type="risk_off",
-                        source="W2",
-                        direction="bearish",
-                        severity="high",
-                        reason="TSM -4.5%, NQ -2.8%",
-                        ts="2026-12-01T21:02:00+08:00",
-                        event_id="port-ro-1",
-                    )
-                )
-                deadline = time.monotonic() + 3.0
-                intent = None
-                while time.monotonic() < deadline and intent is None:
-                    intent = coord.on_streaming_poll()
-                    time.sleep(0.02)
+        coord.guard.paused = True
+        intent = coord.on_streaming_poll(now=datetime(2026, 12, 1, 21, 2, tzinfo=TZ_TPE))
+        assert intent is not None
+        assert intent.buy_sell == "SELL"
+        assert intent.is_risk_reducing is True
+        assert coord.current_real_net_qty == 0
+        assert coord.overlay.risk_off_direction == "bearish"
+        assert (tmp_path / "portfolio" / NET_ORDERS_FILENAME).is_file()
 
-                assert intent is not None
-                assert intent.buy_sell == "SELL"
-                assert intent.is_risk_reducing is True
-                assert coord.current_real_net_qty == 0
-                assert (tmp_path / "portfolio" / NET_ORDERS_FILENAME).is_file()
-            finally:
-                coord.stop_all(keep_position=True)
-        finally:
-            srv.stop()
-
-    def test_tick_exit_best5_microstructure_and_oi_reconcile_halt(self, tmp_path):
+    def test_tick_exit_oi_reconcile_halt(self, tmp_path):
         sent_orders: list[NetOrderIntent] = []
         specs = [
             SleeveSpec("s_exit", "ExitOnDrop1m", family="pullback_long", execution_mode="real"),
@@ -603,18 +601,6 @@ class TestCoordinatorEndToEndLiveSimulation:
         assert exit_intent is not None
         assert exit_intent.buy_sell == "SELL"
         assert coord.current_real_net_qty == 0
-
-        # Best-5 callback flows cleanly into coordinator's single MicrostructureMonitor
-        raw_b5 = (
-            2, 10,
-            4089500, 2, 4089000, 2, 4088500, 2, 4088000, 2, 4087500, 2,
-            0, 0,
-            4090000, 50, 4090500, 50, 4091000, 50, 4091500, 50, 4092000, 50,
-            0, 0,
-            0,
-        )
-        coord.on_best5(raw_b5, price_scale=100.0)
-        assert coord.microstructure.latest_best5 is not None
 
         # Account OI mismatch triggers safe halt!
         assert coord.reconcile_account_net(0) is True
@@ -659,9 +645,10 @@ class TestPortfolioYamlAndReplayCLI:
         assert risk_cfg.max_net_lots == 3
         assert risk_cfg.enable_inv_vol_weights is True
         assert risk_cfg.dd_throttle_enabled is True
-        assert reg_cfg.classify_day_session is True
         assert len(specs) >= 4
-        assert opts["stream_port"] == 18765
+        assert opts["stream_enabled"] is False
+        assert "stream_port" not in opts
+        assert "stream_host" not in opts
         # Ensure built-in strategy catalog resolves every sleeve in portfolio.example.yaml!
         ex_tmp = tmp_path / "example_copy.yaml"
         ex_tmp.write_text(

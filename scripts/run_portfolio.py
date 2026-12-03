@@ -282,7 +282,8 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
             poller.on_order_rejected(rej.seq_no, reason)
         coord.note_order_rejected(rej.seq_no)
 
-    tracker.set_on_order_rejected(_reject)
+    # #411 stores the callback on the tracker. There is no setter.
+    tracker._on_order_rejected = _reject
 
 
 def handle_portfolio_new_data(
@@ -419,7 +420,7 @@ def _run_live_single_skcom(
             self._portfolio_fill_poll_id = None
 
         def subscribe_portfolio_ticks(self) -> bool:
-            """Subscribe ONE SKCOM tick + Best-5 stream for all sleeves."""
+            """Subscribe ONE SKCOM tick stream for all sleeves."""
             coord = self._portfolio_coord
             if coord is None or not rb._com_available or not self._quote_connected:
                 rb._log("[PORTFOLIO] Cannot subscribe: COM not available or quote not connected")
@@ -443,7 +444,7 @@ def _run_live_single_skcom(
                 self._tick_watchdog.active = True
                 self._drain_tick_queue()
                 rb._log(
-                    f"[PORTFOLIO] Subscribed single SKCOM tick+Best5 feed: "
+                    f"[PORTFOLIO] Subscribed single SKCOM tick feed: "
                     f"{risk_cfg.symbol} (via {self._portfolio_tick_com_symbol})"
                 )
                 return True
@@ -622,11 +623,6 @@ def _run_live_single_skcom(
             driver.finish(EXIT_OK, "stopped by STOP file or signal")
             return
         coord.on_streaming_poll()
-        while not rb._best5_queue.empty():
-            try:
-                coord.on_best5(rb._best5_queue.get_nowait())
-            except Exception:
-                break
         root.after(250, _fast_tick)
 
     def _slow_tick():
@@ -640,11 +636,6 @@ def _run_live_single_skcom(
         if n_reloaded > 0:
             rb._log(f"[PORTFOLIO] Reloaded {n_reloaded} saved 1m bars across sleeves")
         coord.start_all()
-        if opts.get("stream_enabled", True):
-            coord.attach_streaming_bus(
-                host=opts.get("stream_host", "127.0.0.1"),
-                port=int(opts.get("stream_port", 18765)),
-            )
         if not app.subscribe_portfolio_ticks():
             driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
             return

@@ -1,12 +1,11 @@
 """Single-SKCOM Multi-Sleeve Portfolio Coordinator.
 
 Replaces N redundant SKCOM processes with ONE coordinator that:
-  1. Fans out ONE 1-min bar / tick / Best-5 feed to N independent
+  1. Fans out ONE 1-min bar / tick feed to N independent
      ``LiveRunner`` / ``RegimeSwitchingRunner`` sleeves (each keeping its own
      ``data/live/<sleeve_dir>/`` for dashboard, monitor, and Saturday evo).
-  2. Runs ONE Mode B Portfolio Regime Overlay (``RegimeManager`` at NIGHT 04:58
-     and optional DAY 13:45) + ONE ``LocalPushClient`` / ``MicrostructureMonitor``
-     / ``signal.json`` / ``events.json`` risk gate.
+  2. Runs ONE Mode B Portfolio Regime Overlay (``RegimeManager`` at NIGHT 04:58)
+     and the master's ``signal.json`` / ``events.json`` risk gate.
   3. Aggregates fractional sleeve weights, deduplicates identical strategies,
      internally nets opposing longs & shorts at zero cost, enforces account-wide
      ``max_net_lots`` & ``daily_loss_limit_ntd``, and emits ONE single net
@@ -33,12 +32,6 @@ from ..market_data.models import Bar
 from ..news.event_calendar import active_event, load_events
 from ..news.regime_vote import read_all_regime_votes
 from ..news.signal_file import SignalLedger, read_signal
-from ..news.streaming.bus import LocalPushClient, SignalEvent
-from ..news.streaming.microstructure import (
-    MicrostructureConfig,
-    MicrostructureMonitor,
-    parse_com_best5_args,
-)
 from ..regime.manager import RegimeManager
 from ..regime.state_machine import RegimeConfig
 from ..regime.switch_logic import classification_due
@@ -113,7 +106,6 @@ class PortfolioCoordinator:
         execution_mode: str = "paper",      # "paper" | "auto"
         net_broker_executor: Callable[[NetOrderIntent], str | None] | None = None,
         regime_config: RegimeConfig | None = None,
-        microstructure_config: MicrostructureConfig | None = None,
         signal_path: str = "",
         events_path: str = "",
         regime_vote_path: str = "",
@@ -132,10 +124,6 @@ class PortfolioCoordinator:
         self.guard = TradingGuard(daily_loss_limit=int(risk_config.daily_loss_limit_ntd))
         self.overlay = PortfolioOverlayState()
         self._restore_drawdown_state()
-        self.microstructure = MicrostructureMonitor(
-            microstructure_config or MicrostructureConfig(),
-            symbol=risk_config.symbol,
-        )
 
         # Shared 1m bars buffer for portfolio-level Mode B RegimeManager
         self._bars_1m: list[Bar] = []
@@ -153,11 +141,9 @@ class PortfolioCoordinator:
         self._avg_real_entry_price: float = 0.0
         self._last_plan: NetAllocationPlan | None = None
         self._last_trading_day: str = ""
-        self._latest_micro_event: SignalEvent | None = None
         self._suppress_orders: bool = False
 
-        # Streaming & bridge file inputs
-        self._push_client: LocalPushClient | None = None
+        # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
         self._events_path = str(events_path or "")
         self._regime_vote_path = str(regime_vote_path or "")
@@ -168,7 +154,6 @@ class PortfolioCoordinator:
             if self._signal_path
             else None
         )
-        self._vote_ledger_path = str(self.state_dir / "portfolio_vote_ledger.json")
         self._last_file_poll_mono: float = 0.0
 
         # Mode B Portfolio RegimeManager (optional)
@@ -192,7 +177,6 @@ class PortfolioCoordinator:
         self._stats: dict[str, Any] = {
             "bars_processed": 0,
             "ticks_processed": 0,
-            "best5_processed": 0,
             "gross_sleeve_transitions": 0,
             "net_orders_emitted": 0,
             "net_lots_traded": 0,
@@ -204,10 +188,9 @@ class PortfolioCoordinator:
         self._listeners: dict[str, list[Callable]] = {
             "on_net_order": [],
             "on_status": [],
-            "on_microstructure": [],
         }
 
-    # ── Event hooks & streaming attachment ──
+    # ── Event hooks ──
 
     def on(self, event: str, cb: Callable) -> None:
         if event in self._listeners:
@@ -219,20 +202,6 @@ class PortfolioCoordinator:
                 cb(payload)
             except Exception:
                 logger.debug("PortfolioCoordinator listener %s failed", event, exc_info=True)
-
-    def attach_streaming_bus(
-        self,
-        *,
-        host: str = "127.0.0.1",
-        port: int = 18765,
-        push_client: LocalPushClient | None = None,
-    ) -> None:
-        if push_client is not None:
-            self._push_client = push_client
-        elif host and port:
-            cli = LocalPushClient(host=host, port=int(port))
-            cli.start()
-            self._push_client = cli
 
     def set_regime(self, regime: str, *, source: str = "manual", now: datetime | None = None) -> None:
         """Update Mode B portfolio regime overlay and immediately re-evaluate target."""
@@ -370,20 +339,11 @@ class PortfolioCoordinator:
         tick_dt: str = "",
         now: datetime | None = None,
     ) -> NetOrderIntent | None:
-        """Fan out ONE live tick to sleeve TP/SL monitors + MicrostructureMonitor."""
+        """Fan out ONE live tick to sleeve TP/SL monitors."""
         self._last_price = int(price)
         self._stats["ticks_processed"] += 1
         moment = _now_tpe(now)
-
-        # Microstructure aggressive sweep check (runs ONCE for the entire fleet!)
-        b5 = self.microstructure.latest_best5
-        use_bid = float(bid) if bid > 0 else (b5.best_bid if b5 else 0.0)
-        use_ask = float(ask) if ask > 0 else (b5.best_ask if b5 else 0.0)
-        if qty > 0 and (use_bid > 0 or use_ask > 0):
-            ev = self.microstructure.on_tick(float(price), int(qty), use_bid, use_ask, moment)
-            if ev is not None:
-                self._latest_micro_event = ev
-                self._emit("on_microstructure", ev)
+        del bid, ask, qty
 
         if self._suppress_orders:
             return None
@@ -404,21 +364,7 @@ class PortfolioCoordinator:
             return self.rebalance(price_hint=int(price), now=moment, trigger="tick_exit")
         return None
 
-    def on_best5(self, raw_args: tuple, *, price_scale: float = 100.0, now: datetime | None = None) -> SignalEvent | None:
-        """Process ONE SKCOM Best-5 snapshot on the main thread."""
-        self._stats["best5_processed"] += 1
-        moment = _now_tpe(now)
-        snap = parse_com_best5_args(raw_args, symbol=self.risk_cfg.symbol, price_scale=price_scale, now=moment)
-        if snap is None:
-            return None
-        ev = self.microstructure.on_best5(snap)
-        if ev is not None:
-            self._latest_micro_event = ev
-            self._emit("on_microstructure", ev)
-            self._emit("on_status", f"[PORTFOLIO MICRO] {ev.direction}: {ev.reason}")
-        return ev
-
-    # ── Streaming Risk Gate & Regime Overlay Polls ──
+    # ── File risk gate & regime overlay polls ──
 
     def _apply_risk_off_event(self, source: str, direction: str, severity: str, reason: str) -> None:
         sev = (severity or "").strip().lower()
@@ -431,31 +377,11 @@ class PortfolioCoordinator:
         self._emit("on_status", f"[PORTFOLIO] risk_off ({eff_dir}) from {source}: {reason}")
 
     def on_streaming_poll(self, *, now: datetime | None = None) -> NetOrderIntent | None:
-        """Sub-second non-blocking drain of LocalPushClient + optional bridge files."""
+        """Poll signal.json and events.json. There is no push bus."""
         moment = _now_tpe(now)
         changed = False
 
-        # 1. Drain LocalPushClient (<1s path)
-        if self._push_client is not None:
-            try:
-                events = self._push_client.drain_events()
-            except Exception:
-                events = []
-            for ev in events:
-                if ev.event_type == "risk_off":
-                    self._apply_risk_off_event(ev.source, ev.direction, ev.severity, ev.reason)
-                    changed = True
-                elif ev.event_type == "clear":
-                    self.overlay.risk_off_direction = ""
-                    self.overlay.risk_off_reason = ""
-                    self.overlay.risk_off_source = ""
-                    self._emit("on_status", f"[PORTFOLIO] clear from {ev.source}: {ev.reason}")
-                    changed = True
-                elif ev.event_type == "microstructure":
-                    self._latest_micro_event = ev
-                    self._emit("on_microstructure", ev)
-
-        # 2. File fallback (signal.json + events.json calendar)
+        # signal.json + events.json calendar (master's file path)
         mono = time.monotonic()
         if (self._signal_path or self._events_path) and (
             now is not None or (mono - self._last_file_poll_mono) >= 5.0
@@ -503,19 +429,17 @@ class PortfolioCoordinator:
         moment = _now_tpe(now)
         changed = False
 
-        # 1. Top-level Mode B portfolio regime classifier (04:58 NIGHT + optional 13:45 DAY)
+        # Mode B portfolio regime classifier. NIGHT only: classification_due
+        # is (now, last_assessed_key, window_minutes=2.0).
         if self.regime_manager is not None:
             last_key = self.regime_manager._state.last_assessed
-            # DAY catch-up in the 13:45-15:00 gap hides an unassessed NIGHT
-            # (the same bug #412 fixed). NIGHT only.
-            sess = classification_due(moment, last_key, include_day_session=False)
+            sess = classification_due(moment, last_key)
             if sess is not None:
                 votes = []
                 if self._regime_vote_path:
-                    votes, _ = read_all_regime_votes(
+                    votes = read_all_regime_votes(
                         self._regime_vote_path,
-                        now=moment,
-                        ledger_path=self._vote_ledger_path,
+                        sess.key,
                     )
                 rec = self.regime_manager.classify_session(
                     sess.open_date,
@@ -858,14 +782,8 @@ class PortfolioCoordinator:
         return False
 
     def stop_all(self, *, keep_position: bool = False, now: datetime | None = None) -> PortfolioSnapshot:
-        """Gracefully stop push bus, flatten net book (unless keep_position), and save all sleeves."""
+        """Stop sleeves and flatten the net book unless keep_position is set."""
         moment = _now_tpe(now)
-        if self._push_client is not None:
-            try:
-                self._push_client.stop()
-            except Exception:
-                pass
-            self._push_client = None
 
         for runner in self.sleeves.values():
             try:

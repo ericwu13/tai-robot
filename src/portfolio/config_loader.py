@@ -76,7 +76,6 @@ def load_portfolio_config(
         adx_strong=float(overlay_raw.get("adx_strong", 30.0)),
         confirm_sessions=int(overlay_raw.get("confirm_sessions", 2)),
         classify_interval=int(overlay_raw.get("classify_interval", 3600)),
-        classify_day_session=bool(overlay_raw.get("classify_day_session", False)),
     )
 
     specs: list[SleeveSpec] = []
@@ -131,9 +130,7 @@ def load_portfolio_config(
         "log_dir": str(p.get("log_dir", "data/live")),
         "state_dir": str(p.get("state_dir", "data/live/_portfolio")),
         "strategies_dir": str(p.get("strategies_dir", "strategies")),
-        "stream_enabled": bool(stream_raw.get("enabled", True)),
-        "stream_host": str(stream_raw.get("host", "127.0.0.1")),
-        "stream_port": int(stream_raw.get("port", 18765)),
+        "stream_enabled": bool(stream_raw.get("enabled", False)),
         "signal_path": str(stream_raw.get("signal_path", "")),
         "events_path": str(stream_raw.get("events_path", "")),
         "regime_vote_path": str(stream_raw.get("regime_vote_path", "")),
