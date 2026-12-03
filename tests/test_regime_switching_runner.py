@@ -77,8 +77,8 @@ def _klines_15m(count, base_date="2026-07-09"):
     return lines
 
 
-def _make_runner(tmp_path, bars=None):
-    cfg = _make_cfg()
+def _make_runner(tmp_path, bars=None, **cfg_overrides):
+    cfg = _make_cfg(**cfg_overrides)
     strategy = LongStrategy()
     runner = RegimeSwitchingRunner(
         strategy, "TX00", log_dir=str(tmp_path),
@@ -221,6 +221,41 @@ class TestClassification:
             and "2026-07-09|NIGHT" in r.message
             for r in caplog.records
         )
+
+    def test_day_none_does_not_delay_night_classify(self, tmp_path):
+        """13:43 DAY None must not arm a backoff that is still up at 04:58.
+
+        With the flag on, 04:43 is still the unassessed DAY catch-up. A
+        30-minute backoff from that poll would land at 05:13 and skip the
+        04:58 NIGHT window.
+        """
+        runner = _make_runner(tmp_path, classify_day_session=True)
+        seen = []
+        orig = runner._manager.classify_session
+
+        def _spy(session_date, session_slot, **kwargs):
+            seen.append((session_date, session_slot))
+            return orig(session_date, session_slot, **kwargs)
+
+        runner._manager.classify_session = _spy
+
+        day_window = datetime(2026, 12, 1, 13, 43, tzinfo=_TZ_TAIPEI)
+        runner.on_status_poll(day_window)
+        assert seen[0] == ("2026-12-01", "DAY")
+        assert runner._classify_retry_after is None
+        assert runner._manager._state.last_assessed != "2026-12-01|DAY"
+
+        # The poll that, with the old backoff, would push NIGHT to 05:13.
+        runner.on_status_poll(datetime(2026, 12, 2, 4, 43, tzinfo=_TZ_TAIPEI))
+        assert runner._classify_retry_after is None
+        assert ("2026-12-01", "NIGHT") not in seen
+
+        lines = runner.on_status_poll(
+            datetime(2026, 12, 2, 4, 58, tzinfo=_TZ_TAIPEI))
+        assert ("2026-12-01", "NIGHT") in seen
+        assert runner._manager._state.last_assessed == "2026-12-01|NIGHT"
+        assert any("Classified" in line for line in lines)
+        assert runner._classify_retry_after is None
 
 
 class TestApplyPending:

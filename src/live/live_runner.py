@@ -173,6 +173,44 @@ def session_for(dt: datetime | None = None) -> str | None:
     return key
 
 
+def _stream_session_key(now: datetime) -> str:
+    """Session a stream suppression belongs to: the open one, else the next.
+
+    Same expiry anchor as the regime breaker. A blank string means no
+    session is resolvable, and the suppression is already stale.
+    """
+    current = session_for(now)
+    if current:
+        return current
+    nxt = _next_session_open(_as_taipei(now))
+    return session_for(nxt) if nxt is not None else ""
+
+
+def _push_event_fresh(ts: object, now: datetime, max_age_sec: int) -> bool:
+    """True when *ts* is the event's own stamp and still actionable.
+
+    Missing, naive, and unparsable stamps are stale. The push server
+    replays its ring on every connect, so a replay with no age must not
+    force-close a resumed position. Same window as ``read_signal``:
+    strictly younger than *max_age_sec*, and at most ``CLOCK_SKEW_SEC``
+    in the future.
+    """
+    if not isinstance(ts, str) or not ts.strip():
+        return False
+    try:
+        stamped = datetime.fromisoformat(ts.strip())
+    except ValueError:
+        return False
+    if stamped.tzinfo is None:
+        return False
+    from ..news.signal_file import CLOCK_SKEW_SEC
+    age = (
+        _as_taipei(now).astimezone(timezone.utc)
+        - stamped.astimezone(timezone.utc)
+    ).total_seconds()
+    return -CLOCK_SKEW_SEC <= age < max_age_sec
+
+
 def is_market_open(dt: datetime | None = None) -> bool:
     """Check if Taiwan futures market is open.
 
@@ -669,6 +707,10 @@ class LiveRunner:
         self._stream_last_file_poll_mono: float = 0.0
         self._stream_manual_suppressed: bool = False
         self._stream_manual_reason: str = ""
+        # Session key the stream suppression was stamped for. Blank once
+        # it expires. The regime breaker's file-based news_idle does not
+        # use this.
+        self._stream_news_idle_session: str = ""
         self.latest_microstructure_event = None
 
         # Daily-report dedupe key: "{date}_{session}" (e.g.
@@ -1557,9 +1599,14 @@ class LiveRunner:
         idx = self._bar_index
         self._bar_index += 1
 
-        # During history catchup, regime idle, or a news suppression, only
-        # build bar state — no trading
-        if self.suppress_strategy or self.regime_idle or self.news_idle:
+        # History replay and regime sit-out build bars only. File-based
+        # news_idle (the regime breaker) still returns here — that path
+        # defers the gate while a position is open. Stream risk_off sets
+        # _stream_manual_suppressed so exits keep running; only new
+        # entries are blocked below.
+        stream_blocks_entries = self._stream_manual_suppressed
+        if self.suppress_strategy or self.regime_idle or (
+                self.news_idle and not stream_blocks_entries):
             # Audit trail for suppressed windows: one row per bar the
             # news gate (and nothing else) swallowed, so a post-hoc
             # replay (scripts/replay_bars.py) can show what the strategy
@@ -1597,8 +1644,11 @@ class LiveRunner:
 
         # Captured before check_exits: a restored protective stop may close
         # the position on this bar, and the strategy would otherwise re-enter
-        # in the same call. The block stays in force for that bar.
-        block_new_entries = self.restored_without_stop
+        # in the same call. The block stays in force for that bar even if
+        # reconcile clears the flag after the close. Stream suppression is
+        # separate and must not reuse the restored-stop audit reason.
+        block_new_entries = self.restored_without_stop or stream_blocks_entries
+        restored_blocks_entries = self.restored_without_stop
 
         # Check exit orders against this bar
         if idx > 0:
@@ -1619,6 +1669,7 @@ class LiveRunner:
             self._reconcile_restored_exits(alert=False)
             if self.restored_without_stop:
                 block_new_entries = True
+                restored_blocks_entries = True
 
             # Detect new entry/exit decisions
             if len(self.broker._pending_entries) > old_entries:
@@ -1659,7 +1710,10 @@ class LiveRunner:
         # 44,774 = night open). Market closes still fill at bar.close,
         # identical to backtest close-fill semantics.
         if block_new_entries and self.broker._pending_entries:
-            self._drop_entries_without_stop(bar)
+            if restored_blocks_entries:
+                self._drop_entries_without_stop(bar)
+            else:
+                self.broker._pending_entries.clear()
 
         trades_before = len(self.broker.trades)
         entry_fill, self._entry_fill_src = self._entry_fill_price(bar)
@@ -2119,19 +2173,62 @@ class LiveRunner:
             return True
         return False
 
-    def _apply_stream_risk_off(self, source: str, direction: str, reason: str) -> str:
-        """Apply immediate mid-bar risk_off flatten + entry suppression."""
+    def _apply_stream_risk_off(
+        self, source: str, direction: str, reason: str, now: datetime,
+    ) -> str:
+        """Flatten a conflicting position and block new entries.
+
+        ``news_idle`` is stamped with the current session key and expires
+        when that key moves. Exits and stops keep running while it is set.
+        """
         self._stream_manual_suppressed = True
         self._stream_manual_reason = f"[{source} risk_off] {reason}"
+        self._stream_news_idle_session = _stream_session_key(now)
         self.news_idle = True
         self.news_idle_reason = self._stream_manual_reason
         flattened = False
         if self._direction_conflicts_with_open_position(direction):
             self.force_close_position("news_risk_off", self._stream_manual_reason)
             flattened = True
-        note = f"[STREAM] risk_off ({source}): {reason}" + (" [FLATTENED]" if flattened else " [SUPPRESSED]")
+        note = (
+            f"[STREAM] risk_off ({source}): {reason}"
+            + (" [FLATTENED]" if flattened else " [SUPPRESSED]")
+        )
         self._emit("on_status", note)
         return note
+
+    def _clear_stream_suppression(self) -> None:
+        self._stream_manual_suppressed = False
+        self._stream_manual_reason = ""
+        self._stream_news_idle_session = ""
+        self.news_idle = False
+        self.news_idle_reason = ""
+
+    def _expire_stream_news_idle(self, now: datetime) -> bool:
+        """Release a stream suppression whose session key has moved.
+
+        A blank stamp is stale. File-based ``news_idle`` does not set
+        ``_stream_manual_suppressed`` and is left alone. Only clears
+        ``news_idle`` when its reason is still the stream one.
+        """
+        if not self._stream_manual_suppressed:
+            return False
+        key = _stream_session_key(now)
+        stamped = self._stream_news_idle_session
+        if stamped and key == stamped:
+            return False
+        logger.info(
+            "[STREAM] risk_off suppression expired (session %s → %s)",
+            stamped or "(none)", key or "(none)",
+        )
+        reason = self._stream_manual_reason
+        self._stream_manual_suppressed = False
+        self._stream_manual_reason = ""
+        self._stream_news_idle_session = ""
+        if reason and self.news_idle_reason == reason:
+            self.news_idle = False
+            self.news_idle_reason = ""
+        return True
 
     def on_streaming_poll(self, now: datetime | None = None) -> list[str]:
         """Non-blocking sub-second drain of push bus + optional file fallback.
@@ -2142,14 +2239,30 @@ class LiveRunner:
         """
         lines: list[str] = []
         moment = now or _taipei_now()
+        if self._expire_stream_news_idle(moment):
+            msg = "[STREAM] risk_off expired; entries resumed"
+            self._emit("on_status", msg)
+            lines.append(msg)
 
-        # 1. Drain sub-second LocalPushClient events (O(1), non-blocking)
+        # 1. Drain sub-second LocalPushClient events (O(1), non-blocking).
+        # Age is checked once here, for every event the client delivers
+        # (including the replay ring a new connection receives).
         if self._push_client is not None:
             try:
                 events = self._push_client.drain_events()
             except Exception:
                 events = []
             for ev in events:
+                if not _push_event_fresh(
+                    getattr(ev, "ts", ""), moment, self._stream_max_signal_age_sec,
+                ):
+                    logger.info(
+                        "[STREAM] dropped stale %s event (ts=%r, max_age=%ss)",
+                        getattr(ev, "event_type", ""),
+                        getattr(ev, "ts", ""),
+                        self._stream_max_signal_age_sec,
+                    )
+                    continue
                 etype = getattr(ev, "event_type", "")
                 if etype == "microstructure":
                     self.on_microstructure_event(ev)
@@ -2157,14 +2270,11 @@ class LiveRunner:
                 elif etype == "risk_off" and self._stream_breaker_enabled:
                     lines.append(
                         self._apply_stream_risk_off(
-                            ev.source or "STREAM", ev.direction, ev.reason
+                            ev.source or "STREAM", ev.direction, ev.reason, moment,
                         )
                     )
                 elif etype == "clear" and self._stream_breaker_enabled:
-                    self._stream_manual_suppressed = False
-                    self._stream_manual_reason = ""
-                    self.news_idle = False
-                    self.news_idle_reason = ""
+                    self._clear_stream_suppression()
                     msg = f"[STREAM] clear ({ev.source}): {ev.reason}"
                     self._emit("on_status", msg)
                     lines.append(msg)
@@ -2198,14 +2308,12 @@ class LiveRunner:
                             if sig.action == "risk_off":
                                 lines.append(
                                     self._apply_stream_risk_off(
-                                        sig.source or "signal_file", sig.direction, sig.reason
+                                        sig.source or "signal_file", sig.direction,
+                                        sig.reason, moment,
                                     )
                                 )
                             elif sig.action == "clear":
-                                self._stream_manual_suppressed = False
-                                self._stream_manual_reason = ""
-                                self.news_idle = False
-                                self.news_idle_reason = ""
+                                self._clear_stream_suppression()
                                 lines.append(f"[NEWS] clear: {sig.reason}")
 
                 if self._stream_events_path and not self._stream_manual_suppressed:
