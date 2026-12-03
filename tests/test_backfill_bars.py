@@ -750,26 +750,26 @@ def test_lny_reopening_day_follows_the_calendar_previous_trading_day():
     """2026-02-23's day session joins the previous calendar-open day.
 
     The broker daily file keys a bar at trading day 2026-02-20. The
-    closure calendar marks that Friday a public holiday and leaves
-    2026-02-13 open, so the session rule yields 2026-02-13. Forcing
-    2026-02-20 would also mark its day and night expected-open. The
-    date is not hardcoded.
+    closure calendar marks that Friday a public holiday and marks
+    2026-02-12 and 2026-02-13 closed, so the session rule yields
+    2026-02-11. Forcing 2026-02-20 would also mark its day and night
+    expected-open. The date is not hardcoded.
     """
-    anchor = date(2026, 2, 13)
+    anchor = date(2026, 2, 11)
     reopen = date(2026, 2, 23)
     bars = _session_bars("TX00", anchor, "night", 2200, 900) + _session_bars(
         "TX00", reopen, "day", 3300, 900,
     )
     daily = build_daily_bars(bars, anchor, reopen, announcements=())
     by_stamp = {bar.dt: bar for bar in daily}
-    feb13 = daily_bar_stamp(anchor)
+    feb11 = daily_bar_stamp(anchor)
     feb20 = daily_bar_stamp(date(2026, 2, 20))
-    assert feb13 == datetime(2026, 2, 12, 23, 0)
+    assert feb11 == datetime(2026, 2, 10, 23, 0)
     assert feb20 == datetime(2026, 2, 19, 23, 0)
-    assert feb13 in by_stamp
+    assert feb11 in by_stamp
     assert feb20 not in by_stamp
-    assert by_stamp[feb13].open == 2200
-    assert by_stamp[feb13].close == 3301
+    assert by_stamp[feb11].open == 2200
+    assert by_stamp[feb11].close == 3301
 
 
 def _write_csv(path: Path, bars: list[Bar]) -> Path:

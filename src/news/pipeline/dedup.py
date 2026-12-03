@@ -50,6 +50,39 @@ _MAX_CLUSTER_URLS = 16
 _MAX_CLUSTER_KEYS = 16
 _MAX_CLUSTER_SIMHASHES = 12
 
+# Aggregator feeds do not name a publisher. Only these sources fall through
+# to a title tail, and only when that tail is a known wire below.
+_AGGREGATOR_SOURCES = frozenset({"all news"})
+
+# Seeded from the #368 log comment. Decided: 經濟日報 merges into UDN, and
+# Yahoo股市 / Yahoo財經 merge into Yahoo新聞. Unknown names are not added.
+_OUTLET_ALIASES = {
+    "bloomberg markets": "bloomberg",
+    "bloomberg": "bloomberg",
+    "bloomberg news": "bloomberg",
+    "bloomberg tv": "bloomberg",
+    "yahoo股市": "yahoo",
+    "yahoo新聞": "yahoo",
+    "yahoo 財經": "yahoo",
+    "anue鉅亨": "anue",
+    "鉅亨網": "anue",
+    "鉅亨號": "anue",
+    "鉅亨買基金": "anue",
+    "udn": "udn",
+    "經濟日報": "udn",
+    "udn房地產": "udn",
+    "reuters": "reuters",
+    "reuters poll": "reuters",
+    "ft": "ft",
+    "ap": "ap",
+}
+_LATEST_MARK = re.compile(r"\s*-\s*最新新聞$")
+
+
+def _canon_outlet(name: str) -> str:
+    key = name.strip().lower()
+    return _OUTLET_ALIASES.get(key, key)
+
 
 # ── Pure-Python fingerprinting & vector math ─────────────────────────────
 
@@ -319,32 +352,101 @@ class PriorEventContext:
 
 
 def outlet_key(article: dict) -> str:
-    """Replay outlet: `` - ([^-]+)$`` on the raw title, otherwise ``source``.
+    """Publisher family used as the outlet-breadth key.
 
-    A trailing ``最新新聞`` mark on that piece is removed. The cluster's
-    outlet list, not this string, is what ``_MAX_CLUSTER_URLS`` caps.
+    The key is ``source`` (a trailing ``最新新聞`` mark removed, then
+    lowercased), except when that source is empty or the aggregator feed
+    ``all news``. In that case the title's last `` - `` tail is used only
+    when it is a known wire in ``_OUTLET_ALIASES``; otherwise the source
+    is used. ``_canon_outlet`` maps the seeded families and leaves every
+    other name unchanged. The cluster list, not this string, is what
+    ``_MAX_CLUSTER_URLS`` caps.
+    """
+    title = str((article or {}).get("title") or "")
+    source = _LATEST_MARK.sub("", str((article or {}).get("source") or "")).strip()
+    source_key = source.lower()
+    if source_key and source_key not in _AGGREGATOR_SOURCES:
+        return _canon_outlet(source_key)
+    matched = re.search(r" - ([^-]+)$", title)
+    if matched:
+        tail = _LATEST_MARK.sub("", matched.group(1)).strip().lower()
+        if tail in _OUTLET_ALIASES:
+            return _OUTLET_ALIASES[tail]
+    return _canon_outlet(source_key) if source_key else ""
+
+
+def _master_outlet_key(article: dict) -> str:
+    """Frozen master ``outlet_key``: title tail `` - ([^-]+)$``, else source.
+
+    A trailing ``最新新聞`` mark is removed and the result is lowercased.
+    Do not retune this to the family map. Breadth is the minimum of the
+    family-key count and this key's count, so it cannot rise above master.
     """
     title = str((article or {}).get("title") or "")
     source = str((article or {}).get("source") or "")
-    m = re.search(r" - ([^-]+)$", title or "")
-    s = (m.group(1) if m else source or "").strip()
-    s = re.sub(r"\s*-\s*最新新聞$", "", s)
-    return s.lower()
+    matched = re.search(r" - ([^-]+)$", title or "")
+    text = (matched.group(1) if matched else source or "").strip()
+    text = _LATEST_MARK.sub("", text)
+    return text.lower()
 
 
-def _outlets_from(raw: dict) -> list[str]:
+def _cap_append(keys: list[str], key: str) -> None:
+    if key and key not in keys:
+        keys.append(key)
+        del keys[:-_MAX_CLUSTER_URLS]
+
+
+def breadth_outlet_count(family: list[str], master_keys: list[str]) -> int:
+    """Count used for breadth over one cluster's rows."""
+    return min(len(family), len(master_keys))
+
+
+def record_outlet(family: list[str], master_keys: list[str], article: dict) -> int:
+    """Record one row under both keys and return the breadth count."""
+    _cap_append(family, outlet_key(article))
+    _cap_append(master_keys, _master_outlet_key(article))
+    return breadth_outlet_count(family, master_keys)
+
+
+def _stored_keys(raw_list: object) -> list[str]:
+    """Master's load rule: first ``_MAX_CLUSTER_URLS`` non-empty strings."""
+    if not isinstance(raw_list, list):
+        return []
+    return [str(item) for item in raw_list if str(item)][:_MAX_CLUSTER_URLS]
+
+
+def _alias_keys(keys: list[str]) -> list[str]:
+    out: list[str] = []
+    for text in keys:
+        key = _OUTLET_ALIASES.get(text, text)
+        if key and key not in out:
+            out.append(key)
+        if len(out) >= _MAX_CLUSTER_URLS:
+            break
+    return out
+
+
+def _lists_from_saved(raw: dict) -> tuple[list[str], list[str]]:
+    """Family keys and master-style keys.
+
+    A save from this branch has ``master_outlets``. An older save's
+    ``outlets`` list is already master-style keys; the family side is the
+    alias map of those strings (a dict lookup, no title parse).
+    """
     saved = raw.get("outlets")
+    if "master_outlets" in raw:
+        return _alias_keys(_stored_keys(saved)), _stored_keys(raw.get("master_outlets"))
     if isinstance(saved, list) and saved:
-        return [str(x) for x in saved if str(x)][:_MAX_CLUSTER_URLS]
-    seeded = outlet_key({"title": "", "source": str(raw.get("representative_source") or "")})
-    return [seeded] if seeded else []
+        master = _stored_keys(saved)
+        return _alias_keys(master), master
+    article = {"title": "", "source": str(raw.get("representative_source") or "")}
+    family = outlet_key(article)
+    master = _master_outlet_key(article)
+    return ([family] if family else []), ([master] if master else [])
 
 
 def _remember_outlet(cluster: "EventCluster", article: dict) -> None:
-    key = outlet_key(article)
-    if key and key not in cluster.outlets:
-        cluster.outlets.append(key)
-        del cluster.outlets[:-_MAX_CLUSTER_URLS]
+    record_outlet(cluster.outlets, cluster.master_outlets, article)
 
 
 @dataclass
@@ -372,6 +474,11 @@ class EventCluster:
     outlets: list[str] = field(default_factory=list)
     full_weight: float = 0.0
     applied_weight: float = 0.0
+    # Master-style keys for the same rows. Breadth uses the shorter list.
+    master_outlets: list[str] = field(default_factory=list)
+
+    def breadth_count(self) -> int:
+        return breadth_outlet_count(self.outlets, self.master_outlets)
 
     def to_dict(self, *, archived: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -398,6 +505,7 @@ class EventCluster:
             payload["canonical_urls"] = list(self.canonical_urls[-_MAX_CLUSTER_URLS:])
             payload["norm_keys"] = list(self.norm_keys[-_MAX_CLUSTER_KEYS:])
             payload["outlets"] = list(self.outlets[-_MAX_CLUSTER_URLS:])
+            payload["master_outlets"] = list(self.master_outlets[-_MAX_CLUSTER_URLS:])
             payload["full_weight"] = self.full_weight
             payload["applied_weight"] = self.applied_weight
         return payload
@@ -406,6 +514,7 @@ class EventCluster:
     def from_dict(cls, raw: dict[str, Any]) -> "EventCluster | None":
         if not isinstance(raw, dict) or not raw.get("cluster_id"):
             return None
+        family, master = _lists_from_saved(raw)
         return cls(
             cluster_id=str(raw["cluster_id"]),
             first_seen_at=str(raw.get("first_seen_at") or ""),
@@ -427,9 +536,10 @@ class EventCluster:
             classified_direction=str(raw.get("classified_direction") or ""),
             classified_materiality=int(raw.get("classified_materiality", 0)),
             routed=bool(raw.get("routed", False)),
-            outlets=_outlets_from(raw),
+            outlets=family,
             full_weight=float(raw.get("full_weight") or 0.0),
             applied_weight=float(raw.get("applied_weight") or 0.0),
+            master_outlets=master,
         )
 
 
@@ -791,8 +901,8 @@ class IncrementalEventClusterer:
                 simhashes=[sh] if sh else [],
                 canonical_urls=[pf.canonical_url] if pf.canonical_url else [],
                 norm_keys=[nkey] if nkey else [],
-                outlets=[key] if (key := outlet_key(art)) else [],
             )
+            _remember_outlet(cluster, art)
             self.active.append(cluster)
             if len(self.active) > self._cfg.max_active_clusters:
                 self.active = self.active[-self._cfg.max_active_clusters :]

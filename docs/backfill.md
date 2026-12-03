@@ -55,8 +55,9 @@ the same files as `data/TXF1_1D.csv` / `data/TMF1_1D.csv`):
   Monday's day session. Sunday night is not in any daily bar. A
   trading day outside the requested span is omitted. The next trading
   day comes from the closure calendar. The 2026-02-23 Lunar New Year
-  reopening day session therefore joins 2026-02-13 (2026-02-20 is a
-  public holiday on that calendar). The broker daily file keys a bar
+  reopening day session therefore joins 2026-02-11 (2026-02-12 and
+  2026-02-13 are TAIFEX closures, and 2026-02-20 is a public holiday
+  on that calendar). The broker daily file keys a bar
   at 2026-02-20; that key is not produced by the calendar rule and is
   not hardcoded.
 - Open, high, and low are taken from the grouped sessions. Close and
