@@ -4,7 +4,7 @@ Covers:
 1. Split-row opposing OI summation in AccountMonitor / product_signed_position.
 2. CancelOrderBySeqNo on ComBrokerPort + ROD limit timeout cancellation in FillPoller.
 3. OnNewData cancel ('C') / OrderErr ('Y') fast-fail in RealFillTracker + FillPoller.
-4. LiveRunner.check_tick_exit() TP limit-order metadata (exit_type='limit', exit_limit=limit).
+4. LiveRunner.check_tick_exit() take-profit is sent as IOC market, as on master.
 5. Strategy runtime state persistence across restart (BacktestStrategy.get_state/restore_state + LiveRunner session save/restore + DEPV2 legacy fallback).
 6. Non-destructive multi-regime-bot vote consumption via per-bot ledger.
 """
@@ -338,7 +338,12 @@ class TestStrategyStatePersistenceAndTickExitMetadata:
         assert strat2.side == OrderSide.LONG
         assert strat2.trailing_stop_price == 40820.0
 
-    def test_check_tick_exit_emits_limit_metadata_for_tp(self, tmp_path):
+    def test_tick_take_profit_is_sent_as_ioc_market(self, tmp_path, monkeypatch):
+        """A tick take-profit carries no limit metadata, so the real order is IOC market."""
+        import run_backtest as rb
+        from tests.test_fill_timeout_restore import (
+            SEQ, _install_order_com, _make_app)
+
         strat = _DummyStatefulStrategy()
         runner = LiveRunner(
             strategy=strat,
@@ -362,8 +367,30 @@ class TestStrategyStatePersistenceAndTickExitMetadata:
         assert res["price"] == 41200
         close_decs = [d for d in decisions if d["action"] == "TRADE_CLOSE"]
         assert len(close_decs) == 1
-        assert close_decs[0]["exit_type"] == "limit"
-        assert close_decs[0]["exit_limit"] == 41200
+        assert "exit_type" not in close_decs[0]
+        assert "exit_limit" not in close_decs[0]
+
+        app = _make_app(monkeypatch)
+        _install_order_com(monkeypatch)
+        monkeypatch.setattr(rb, "_com_available", True)
+        monkeypatch.setattr(rb, "skO", object())
+        orders = []
+        monkeypatch.setattr(
+            rb._broker, "place_order",
+            lambda _user, order, _async: orders.append(order) or (SEQ, 0))
+        app._futures_account = "ACCT"
+        app._trading_mode = "auto"
+        app._get_signed_position = lambda: 1
+        dec = close_decs[0]
+        assert app._send_real_order(
+            1, "TM0000", "exit", dec["price"],
+            exit_type=dec.get("exit_type", ""),
+            exit_limit=dec.get("exit_limit"),
+        ) is True
+        assert len(orders) == 1
+        assert orders[0].sTradeType == 1
+        assert orders[0].bstrPrice == "M"
+        assert app._fill_poller._is_limit_order is False
 
 
 class TestMultiRegimeBotVoteLedger:

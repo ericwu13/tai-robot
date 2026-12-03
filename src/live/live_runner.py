@@ -1414,17 +1414,14 @@ class LiveRunner:
             stop = order.stop
             fill_price = None
 
-            is_limit_tp = False
             if side == OrderSide.LONG:
                 if limit is not None and price >= limit:
                     fill_price = limit  # TP: fill at intended limit price
-                    is_limit_tp = True
                 elif stop is not None and price <= stop:
                     fill_price = price  # SL: fill at actual tick (market price)
             elif side == OrderSide.SHORT:
                 if limit is not None and price <= limit:
                     fill_price = limit  # TP: fill at intended limit price
-                    is_limit_tp = True
                 elif stop is not None and price >= stop:
                     fill_price = price  # SL: fill at actual tick (market price)
 
@@ -1449,8 +1446,6 @@ class LiveRunner:
                     log_bar, "TRADE_CLOSE", last_trade.side.value,
                     last_trade.exit_tag, fill_price,
                     f"tick exit PnL={last_trade.pnl:+}",
-                    exit_type="limit" if is_limit_tp else "stop",
-                    exit_limit=limit if is_limit_tp else None,
                 )
                 self._auto_save_session()
                 self._emit("on_tick_exit", last_trade)
