@@ -396,9 +396,36 @@ class PortfolioCoordinator:
                     out.append(text)
         return out
 
-    def _live_lock_conflict(self) -> str:
-        """A live lock in any sleeve dir blocks start. Checked before acquire."""
+    def _bots_roots(self) -> list[str]:
+        """Parent of each sleeve dir: the shared ``data/live`` bots root."""
+        roots: list[str] = []
         for directory in self._sleeve_dirs():
+            parent = os.path.dirname(os.path.abspath(directory))
+            if parent and parent not in roots:
+                roots.append(parent)
+        return roots
+
+    def _live_lock_conflict(self) -> str:
+        """Refuse start when any bot dir under the bots root holds a live lock.
+
+        That includes this portfolio's sleeves and a foreign process such as
+        DEPV2 or ShortOnly in a sibling directory. Checked before acquire.
+        """
+        seen: set[str] = set()
+        candidates: list[str] = []
+        for directory in self._sleeve_dirs():
+            if directory not in seen:
+                seen.add(directory)
+                candidates.append(directory)
+        for root in self._bots_roots():
+            if not os.path.isdir(root):
+                continue
+            for name in sorted(os.listdir(root)):
+                path = os.path.join(root, name)
+                if os.path.isdir(path) and path not in seen:
+                    seen.add(path)
+                    candidates.append(path)
+        for directory in candidates:
             locked, pid = LiveRunner.check_lock(directory)
             if locked and int(pid) != os.getpid():
                 return f"{directory} lock held by live pid {pid}"
@@ -546,6 +573,11 @@ class PortfolioCoordinator:
         del bid, ask, qty
 
         if self._suppress_orders:
+            return None
+        if self.guard.halted:
+            self._block_order(
+                f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
+            )
             return None
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
@@ -769,6 +801,18 @@ class PortfolioCoordinator:
                 (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
             )
 
+    def _block_order(self, message: str, moment: datetime) -> None:
+        """Record a blocked automatic order. A block is never silent."""
+        self._stats["blocked_orders"] += 1
+        self.alerts.append(message)
+        self._emit("on_status", message)
+        self.persist_state(now=moment)
+
+    def _session_end_marker(self, moment: datetime) -> str:
+        """One shot per session, so night 04:58 and day 13:43 both fire."""
+        slot = session_from_dt(moment) or "CLOSE"
+        return f"{trading_day_key(moment)}|{slot}|flatten"
+
     def rebalance(
         self,
         *,
@@ -778,8 +822,23 @@ class PortfolioCoordinator:
     ) -> NetOrderIntent | None:
         """Recompute net target across all sleeves and emit 1 net order if needed."""
         moment = _now_tpe(now)
+        if self.guard.halted:
+            self._block_order(
+                f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
+            )
+            return None
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
+        return self._rebalance_body(moment, price_hint=price_hint, trigger=trigger)
+
+    def _rebalance_body(
+        self,
+        moment: datetime,
+        *,
+        price_hint: int = 0,
+        trigger: str = "rebalance",
+    ) -> NetOrderIntent | None:
+        """Ordinary net rebalance. Callers own the halt and session-end gates."""
         if session_from_dt(moment) == "":
             self.persist_state(now=moment)
             return None
@@ -814,35 +873,32 @@ class PortfolioCoordinator:
             and int(self._pending_order.get("filled") or 0) > 0
         )
 
-        # A halt blocks only risk-increasing orders. Exits and flattens
-        # toward 0 still go out. A fill that has booked nothing still
-        # blocks both sides. A partial fill keeps the remainder pending,
-        # and the booked lots may be reduced.
-        if self.guard.halted and not reducing:
-            self._stats["blocked_orders"] += 1
-            self._emit("on_status", f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}")
-            self.persist_state(now=moment)
+        # A halt is handled by rebalance() before this body. A fill that has
+        # booked nothing still blocks both sides. A partial fill keeps the
+        # remainder pending, and the booked lots may be reduced.
+        if self.guard.halted:
+            self._block_order(
+                f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
+            )
             return None
 
         if (self._pending_order is not None or self.guard.fill_pending) and not (
             reducing and partial
         ):
-            self._stats["blocked_orders"] += 1
             kind = "risk-increasing" if not reducing else "risk-reducing"
-            self._emit(
-                "on_status",
+            self._block_order(
                 f"[PORTFOLIO] BLOCKED ({kind}) fill pending "
                 f"seq={self._pending_order['seq'] if self._pending_order else '?'}",
+                moment,
             )
-            self.persist_state(now=moment)
             return None
 
         if not reducing:
             ok_entry, block_reason = self.guard.check_entry(self.execution_mode)
             if not ok_entry:
-                self._stats["blocked_orders"] += 1
-                self._emit("on_status", f"[PORTFOLIO] Entry blocked ({trigger}): {block_reason}")
-                self.persist_state(now=moment)
+                self._block_order(
+                    f"[PORTFOLIO] Entry blocked ({trigger}): {block_reason}", moment,
+                )
                 return None
 
         intent = NetOrderIntent(
@@ -897,38 +953,28 @@ class PortfolioCoordinator:
                 )
 
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
-        """Flatten the net book on master's session-end clock. One shot per day.
+        """Force-close sleeve sims once per session, then let rebalance send the net.
 
-        Sleeve sim books are force-closed in the same call, so the next
-        open does not buy back a position the strategy is no longer in.
+        A halt sends nothing, including this flatten. The one-shot key is the
+        session (night, day, settlement), so 04:58 and 13:43 both fire, and a
+        later tick inside that same window does not rebalance again.
         """
         moment = _now_tpe(now)
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
             return None
-        self._flatten_sleeve_sims("session_end")
-        marker = f"{trading_day_key(moment)}|flatten"
+        if self.guard.halted:
+            self._block_order(
+                f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
+            )
+            return None
+        marker = self._session_end_marker(moment)
         if self._session_end_flattened_key == marker:
             return None
+        self._flatten_sleeve_sims("session_end")
         if self._pending_order is not None and int(self._pending_order.get("filled") or 0) == 0:
             return None
-        if self.current_real_net_qty == 0:
-            self._session_end_flattened_key = marker
-            return None
-        delta = -int(self.current_real_net_qty)
-        intent = NetOrderIntent(
-            symbol=self.risk_cfg.symbol,
-            current_net_qty=self.current_real_net_qty,
-            target_net_qty=0,
-            delta_qty=delta,
-            buy_sell="BUY" if delta > 0 else "SELL",
-            qty=abs(delta),
-            is_risk_reducing=True,
-            price_hint=self._last_price,
-            reason="session_end",
-            ts=moment.isoformat(timespec="seconds"),
-        )
-        sent = self._dispatch_intent(intent, moment)
-        if sent is not None:
+        sent = self._rebalance_body(moment, price_hint=self._last_price, trigger="session_end")
+        if sent is not None or self.current_real_net_qty == 0:
             self._session_end_flattened_key = marker
         return sent
 
@@ -1139,13 +1185,12 @@ class PortfolioCoordinator:
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
 
-        # on_position_unknown clears real_entry_confirmed, and LiveRunner's
-        # FORCE_CLOSE then becomes SKIP_EXIT. Do not flatten that book here.
+        # Automatic paths (session end, stops, rebalance) send nothing while
+        # halted. An explicit operator STOP is the one call that still flattens.
         # An in-flight accept is not a position we can stack another order on.
         if (
             not keep_position
             and self.current_real_net_qty != 0
-            and not self.guard.halted
             and self._pending_order is None
         ):
             delta = -self.current_real_net_qty
