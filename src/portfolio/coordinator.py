@@ -192,6 +192,8 @@ class PortfolioCoordinator:
         self._broker_loss_today: int = 0
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
+        # Set only when a STOP flatten is still unconfirmed at the fill timeout.
+        self._pending_target_net: int | None = None
         self.alerts: list[str] = []
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
@@ -306,6 +308,15 @@ class PortfolioCoordinator:
             guard_raw = raw.get("trading_guard")
             if isinstance(guard_raw, dict):
                 self.guard.restore_inflight(guard_raw)
+            # The pending order itself is not in the file. A restored
+            # fill_pending with nothing to wait for would block every order.
+            # getattr: this runs from __init__ before _pending_order exists.
+            if getattr(self, "_pending_order", None) is None:
+                self.guard.fill_pending = False
+                self.guard.fill_pending_type = ""
+            target = raw.get("pending_target_net", None)
+            if isinstance(target, int) and not isinstance(target, bool):
+                self._pending_target_net = int(target)
             loss = raw.get("broker_loss_today")
             if isinstance(loss, int) and not isinstance(loss, bool):
                 self._broker_loss_today = int(loss)
@@ -333,6 +344,15 @@ class PortfolioCoordinator:
         )
         self.persist_state()
         return triggered
+
+    def note_unconfirmed_pending_target(self) -> int | None:
+        """Remember the in-flight order's target when a STOP fill times out."""
+        pending = self._pending_order
+        if pending is None:
+            return None
+        self._pending_target_net = int(pending["target"])
+        self.persist_state()
+        return self._pending_target_net
 
     def refresh_inv_vol_weights(self, *, now: datetime | None = None) -> dict[str, float]:
         """Recompute strictly causal inverse-volatility multipliers for real sleeves."""
@@ -418,8 +438,18 @@ class PortfolioCoordinator:
             persisted = int(raw.get("current_real_net_qty", 0) or 0)
         except (TypeError, ValueError):
             persisted = 0
+        acceptable = {persisted}
+        target = raw.get("pending_target_net", None)
+        if isinstance(target, int) and not isinstance(target, bool):
+            acceptable.add(int(target))
+            self._pending_target_net = int(target)
         broker_net = int(broker_net_qty)
-        if broker_net != persisted:
+        # No pending order is restored with the file. A leftover fill gate
+        # would block entries and exits for the whole process.
+        if self._pending_order is None:
+            self.guard.fill_pending = False
+            self.guard.fill_pending_type = ""
+        if broker_net not in acceptable:
             msg = (
                 f"position_unknown: broker OI {broker_net:+d} != "
                 f"persisted net {persisted:+d}"
@@ -429,7 +459,8 @@ class PortfolioCoordinator:
             self._emit("on_status", f"[PORTFOLIO HALT] {msg}")
             self.persist_state(now=now)
             return "halted"
-        self.current_real_net_qty = persisted
+        self.current_real_net_qty = broker_net
+        self._pending_target_net = None
         for runner in self.sleeves.values():
             data = load_session(getattr(runner, "_session_path", ""))
             if not data:
@@ -516,6 +547,8 @@ class PortfolioCoordinator:
 
         if self._suppress_orders:
             return None
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
+            return self.maybe_session_end_flatten(now=moment)
 
         any_exit = False
         for sid, runner in self.sleeves.items():
@@ -630,6 +663,8 @@ class PortfolioCoordinator:
                     self._emit("on_status", "[PORTFOLIO] Calendar sit-out ended")
                     changed = True
 
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
+            return self.maybe_session_end_flatten(now=moment)
         if changed:
             return self.rebalance(price_hint=self._last_price, now=moment, trigger="streaming_poll")
         return None
@@ -743,6 +778,8 @@ class PortfolioCoordinator:
     ) -> NetOrderIntent | None:
         """Recompute net target across all sleeves and emit 1 net order if needed."""
         moment = _now_tpe(now)
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
+            return self.maybe_session_end_flatten(now=moment)
         if session_from_dt(moment) == "":
             self.persist_state(now=moment)
             return None
@@ -847,11 +884,28 @@ class PortfolioCoordinator:
         self._commit_book(intent, seq_no, moment)
         return intent
 
+    def _flatten_sleeve_sims(self, reason: str) -> None:
+        """Force-close every sleeve's simulated position. The real net is separate."""
+        for sid, runner in self.sleeves.items():
+            if int(getattr(runner.broker, "position_size", 0) or 0) <= 0:
+                continue
+            try:
+                runner.force_close_position("session_end", reason)
+            except Exception as exc:
+                logger.warning(
+                    "[PORTFOLIO] Sleeve %s session-end force close failed: %s", sid, exc,
+                )
+
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
-        """Flatten the net book on master's session-end clock. One shot per day."""
+        """Flatten the net book on master's session-end clock. One shot per day.
+
+        Sleeve sim books are force-closed in the same call, so the next
+        open does not buy back a position the strategy is no longer in.
+        """
         moment = _now_tpe(now)
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
             return None
+        self._flatten_sleeve_sims("session_end")
         marker = f"{trading_day_key(moment)}|flatten"
         if self._session_end_flattened_key == marker:
             return None
@@ -1013,6 +1067,7 @@ class PortfolioCoordinator:
             self.current_real_net_qty = int(self.current_real_net_qty) + delta
         if clear_pending:
             self._pending_order = None
+            self._pending_target_net = None
         self._stats["net_orders_emitted"] += 1
         self._stats["net_lots_traded"] += abs(delta)
         saved_legs = max(0, self._stats["gross_sleeve_transitions"] - self._stats["net_lots_traded"])
@@ -1187,6 +1242,8 @@ class PortfolioCoordinator:
         payload["trading_guard"] = self.guard.to_dict()
         payload["broker_loss_today"] = int(self._broker_loss_today)
         payload["broker_loss_day_key"] = self._broker_loss_day_key
+        if self._pending_target_net is not None:
+            payload["pending_target_net"] = int(self._pending_target_net)
         try:
             _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
         except OSError:

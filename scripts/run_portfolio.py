@@ -248,6 +248,22 @@ def real_mode_ack_error(mode: str, ack: str) -> str:
     return ""
 
 
+def service_operator_stop(coord, *, now: float, deadline: float) -> str:
+    """Drive one STOP tick. ``wait``, ``done``, or ``expired``.
+
+    The loop stays up until the flatten's pending order is gone, or until
+    ``deadline`` (the fill-poll timeout). On expiry the pending target is
+    saved beside the current net so a restart can accept either book.
+    """
+    if getattr(coord, "_pending_order", None) is None:
+        coord.persist_state()
+        return "done"
+    if now >= deadline:
+        coord.note_unconfirmed_pending_target()
+        return "expired"
+    return "wait"
+
+
 def portfolio_broker_net(monitor, symbol: str) -> int:
     from src.live.account_monitor import FUTURES_OI_MARKET
 
@@ -707,11 +723,12 @@ def _run_live_single_skcom(
     ))
 
     stop_file = Path(opts["state_dir"]) / "STOP"
+    stop_wait = {"active": False, "deadline": 0.0}
 
     def _fast_tick():
         if driver.exit_code is not None:
             return
-        if driver._stop_flag or stop_file.exists():
+        if not stop_wait["active"] and (driver._stop_flag or stop_file.exists()):
             if stop_file.exists():
                 try:
                     stop_file.unlink()
@@ -719,6 +736,15 @@ def _run_live_single_skcom(
                     pass
             app._live_tick_active = False
             coord.stop_all(keep_position=False)  # explicit operator stop flattens
+            stop_wait["active"] = True
+            stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
+        if stop_wait["active"]:
+            state = service_operator_stop(
+                coord, now=time.monotonic(), deadline=stop_wait["deadline"],
+            )
+            if state == "wait":
+                root.after(250, _fast_tick)
+                return
             driver.finish(EXIT_OK, "stopped by STOP file or signal")
             return
         coord.on_streaming_poll()

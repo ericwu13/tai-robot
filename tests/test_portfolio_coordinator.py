@@ -33,6 +33,7 @@ from scripts.run_portfolio import (
     observe_portfolio_broker_loss,
     real_mode_ack_error,
     run_replay,
+    service_operator_stop,
 )
 from src.backtest.broker import BrokerContext, Order, OrderSide
 from src.backtest.strategy import BacktestStrategy
@@ -106,6 +107,25 @@ class _ExitOnDrop1m(BacktestStrategy):
             broker.exit("SL", "Long", stop=40900)
         elif broker.position_size > 0 and bar.close < 40950:
             broker.close("Long", "SignalExit")
+
+
+class _HoldOnce(BacktestStrategy):
+    """Enters once, then stays flat until allow_entry is set again."""
+
+    display_name = "HoldOnce"
+    kline_type = 0
+    kline_minute = 1
+
+    def __init__(self) -> None:
+        self.allow_entry = True
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and self.allow_entry:
+            broker.entry("Long", OrderSide.LONG, qty=1)
+            self.allow_entry = False
 
 
 class _Swing15mLong(BacktestStrategy):
@@ -737,6 +757,23 @@ def _rights(net: int) -> dict:
     }
 
 
+def _fresh_coord(tmp_path: Path, bot_name: str = "fresh"):
+    runner = LiveRunner(
+        strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+        log_dir=str(tmp_path / "live"), bot_name=bot_name,
+    )
+    coord = PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", point_value=10, enable_regime_overlay=False,
+        ),
+        specs=[SleeveSpec(bot_name, "AlwaysLong1m", execution_mode="real")],
+        sleeves={bot_name: runner},
+        state_dir=tmp_path / "portfolio",
+        execution_mode="paper",
+    )
+    return coord, runner
+
+
 class TestMustFixes:
     def test_one_process_owns_all_sleeves(self, tmp_path):
         specs = [
@@ -1001,3 +1038,225 @@ class TestMustFixes:
         assert portfolio_main(["--mode", "auto", "--config", "missing.yaml"]) == 2
         err = capsys.readouterr().err
         assert "實單" in err
+
+    def test_session_end_flatten_flats_sleeves_and_next_open_needs_a_signal(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        strat = _HoldOnce()
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ"
+
+        spec = SleeveSpec("s", "HoldOnce", family="pullback_long", execution_mode="real")
+        coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+            tmp_path, [spec], {"s": strat}, executor=_exec,
+        )
+        opened = datetime(2026, 12, 3, 4, 50)
+        coord.on_1m_bar(Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened)
+        assert coord.current_real_net_qty == 1
+        assert coord.sleeves["s"].broker.position_size == 1
+        sent.clear()
+
+        late = datetime(2026, 12, 3, 4, 58)
+        intent = coord.on_1m_bar(Bar("TMF00", late, 41005, 41010, 40990, 41000, 40, 60), now=late)
+        assert intent is not None and intent.reason == "session_end"
+        assert intent.target_net_qty == 0
+        assert coord.current_real_net_qty == 0
+        assert coord.sleeves["s"].broker.position_size == 0
+        sent.clear()
+
+        nxt = datetime(2026, 12, 3, 8, 45)
+        assert coord.on_1m_bar(
+            Bar("TMF00", nxt, 41000, 41010, 40990, 41005, 40, 60), now=nxt,
+        ) is None
+        assert sent == []
+        assert coord.sleeves["s"].broker.position_size == 0
+
+        strat.allow_entry = True
+        signaled = datetime(2026, 12, 3, 8, 46)
+        buy = coord.on_1m_bar(
+            Bar("TMF00", signaled, 41005, 41015, 41000, 41010, 40, 60), now=signaled,
+        )
+        assert buy is not None and buy.buy_sell == "BUY"
+
+    def test_flatten_window_tick_and_stream_send_only_the_flatten(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ"
+
+        specs = [
+            SleeveSpec("a", "ExitOnDrop1m", family="pullback_long", execution_mode="real"),
+            SleeveSpec("b", "ExitOnDrop1m", family="pullback_long", execution_mode="real"),
+        ]
+        coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+            tmp_path, specs,
+            {"a": _ExitOnDrop1m(), "b": _ExitOnDrop1m()},
+            executor=_exec,
+            risk_cfg=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, max_net_lots=2,
+                max_same_strategy_lots=2,
+                enable_regime_overlay=False, enable_streaming_risk_gate=True,
+            ),
+        )
+        opened = datetime(2026, 12, 3, 4, 50)
+        coord.on_1m_bar(Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened)
+        assert coord.current_real_net_qty == 2
+        sent.clear()
+
+        moment = datetime(2026, 12, 3, 4, 59)
+        tick = coord.on_tick(40000, qty=3, tick_dt="2026-12-03 04:59:10", now=moment)
+        assert tick is not None
+        assert tick.reason == "session_end"
+        assert tick.target_net_qty == 0
+        assert tick.qty == 2
+        assert all(r.broker.position_size == 0 for r in coord.sleeves.values())
+        assert coord.on_tick(40000, qty=3, tick_dt="2026-12-03 04:59:20", now=moment) is None
+        signal = tmp_path / "signal.json"
+        signal.write_text(json.dumps({
+            "version": 1,
+            "signal_id": "win-1",
+            "issued_at": "2026-12-03T04:59:00+08:00",
+            "action": "risk_off",
+            "severity": "high",
+            "source": "W2",
+            "reason": "window",
+            "direction": "bearish",
+        }), encoding="utf-8")
+        coord._signal_path = str(signal)
+        coord._signal_ledger = SignalLedger(str(tmp_path / "portfolio" / "ledger.json"))
+        coord._max_signal_age_sec = 900
+        assert coord.on_streaming_poll(now=moment.replace(tzinfo=TZ_TPE)) is None
+        assert [it.reason for it in sent] == ["session_end"]
+
+    def test_stop_waits_for_flatten_fill_then_restart_resumes(self, tmp_path):
+        def _exec(intent: NetOrderIntent) -> str:
+            return "SEQ-STOP"
+
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="stop",
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec("stop", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"stop": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="auto",
+            net_broker_executor=_exec,
+        )
+        coord.start_all()
+        coord.current_real_net_qty = 1
+        coord._last_price = 41000
+        coord.stop_all(keep_position=False)
+        assert coord._pending_order is not None
+        assert coord.current_real_net_qty == 1
+        deadline = 100.0
+        assert service_operator_stop(coord, now=90.0, deadline=deadline) == "wait"
+        seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(seq, 41000) is True
+        assert coord.current_real_net_qty == 0
+        assert coord.guard.fill_pending is False
+        assert service_operator_stop(coord, now=91.0, deadline=deadline) == "done"
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["current_real_net_qty"] == 0
+        assert raw["trading_guard"]["fill_pending"] is False
+        assert "pending_target_net" not in raw
+        text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+        assert "service_operator_stop" in text
+        assert "FillPoller.FILL_POLL_TIMEOUT" in text
+        stop_at = text.find("def _fast_tick")
+        finish_at = text.find('driver.finish(EXIT_OK, "stopped by STOP file or signal")', stop_at)
+        assert text.find("service_operator_stop", stop_at) < finish_at
+
+        nxt, _runner = _fresh_coord(tmp_path)
+        assert nxt.start_all(broker_net_qty=0, oi_known=True) == "resumed"
+        assert nxt.current_real_net_qty == 0
+        assert nxt.guard.halted is False
+
+    def test_stop_timeout_resume_accepts_saved_or_target_only(self, tmp_path):
+        def _exec(intent: NetOrderIntent) -> str:
+            return "SEQ-STOP"
+
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="bound",
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec("bound", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"bound": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="auto",
+            net_broker_executor=_exec,
+        )
+        coord.start_all()
+        coord.current_real_net_qty = 1
+        coord._last_price = 41000
+        coord.stop_all(keep_position=False)
+        assert service_operator_stop(coord, now=10.0, deadline=10.0) == "expired"
+        blob = (tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8")
+        raw = json.loads(blob)
+        assert raw["current_real_net_qty"] == 1
+        assert raw["pending_target_net"] == 0
+
+        for broker, expect in ((0, "resumed"), (1, "resumed"), (2, "halted"), (-3, "halted")):
+            case = tmp_path / f"case{broker}"
+            port = case / "portfolio"
+            port.mkdir(parents=True)
+            (port / STATE_FILENAME).write_text(blob, encoding="utf-8")
+            sleeve = LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(case / "live"), bot_name="bound",
+            )
+            restarted = PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, enable_regime_overlay=False,
+                ),
+                specs=[SleeveSpec("bound", "AlwaysLong1m", execution_mode="real")],
+                sleeves={"bound": sleeve},
+                state_dir=port,
+                execution_mode="auto",
+            )
+            assert restarted.start_all(broker_net_qty=broker, oi_known=True) == expect
+            if expect == "resumed":
+                assert restarted.current_real_net_qty == broker
+                assert restarted.guard.halted is False
+            else:
+                assert restarted.guard.halted is True
+                assert "position_unknown" in restarted.guard.halt_reason
+
+    def test_restore_without_pending_order_clears_fill_pending(self, tmp_path):
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="gate",
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec("gate", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"gate": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="paper",
+        )
+        coord.guard.on_fill_pending("exit")
+        coord.persist_state()
+        saved = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert saved["trading_guard"]["fill_pending"] is True
+
+        restored, runner2 = _fresh_coord(tmp_path, bot_name="gate")
+        assert restored._pending_order is None
+        assert restored.guard.fill_pending is False
+        restored.start_all()
+        moment = datetime(2026, 12, 3, 9, 0)
+        intent = restored.on_1m_bar(
+            Bar("TMF00", moment, 41000, 41010, 40990, 41005, 50, 60), now=moment,
+        )
+        assert intent is not None and intent.buy_sell == "BUY"
+        assert runner2.broker.position_size == 1
