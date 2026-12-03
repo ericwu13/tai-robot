@@ -1,0 +1,146 @@
+# Single-SKCOM Hands-Free Multi-Sleeve PortfolioCoordinator configuration example.
+# Consolidates multiple Long AND Short strategy bots (both real & paper/shadow)
+# into ONE process with ONE Capital API (SKCOM) connection — zero manual switching!
+#
+# Copy to `portfolio.yaml` (gitignored) and customize for your host.
+# Never store credentials, API keys, channel IDs, or webhooks in this file.
+
+portfolio:
+  symbol: "TMF00"
+  point_value: 10
+  # "paper" = simulate consolidated net orders (safe dry-run)
+  # "auto"  = execute SINGLE net order stream through ONE SKCOM account
+  execution_mode: "paper"
+  log_dir: "data/live"
+  state_dir: "data/live/_portfolio"
+  strategies_dir: "strategies"
+
+risk:
+  max_net_lots: 3                 # hard account-wide |net_qty| cap
+  max_gross_lots: 6               # max gross sum across active real sleeves
+  max_same_strategy_lots: 1       # prevents Regime + static sleeve double-counting
+  daily_loss_limit_ntd: 20000     # unified account-level daily loss limit (NTD)
+  cost_per_rt_twd: 70.0           # TMF=70, MTX=175, TX=350 (round-trip fee+slippage)
+  rounding_mode: "half_away_from_zero"
+  # Causal Inverse-Volatility Risk Parity (auto-equalizes risk across sleeves!)
+  enable_inv_vol_weights: true
+  inv_vol_lookback_days: 20
+  inv_vol_min_daily_sd_twd: 500.0
+  inv_vol_min_mult: 0.4
+  inv_vol_max_mult: 2.0
+  # Staircase Portfolio Drawdown Throttle (auto-deleveraging + hysteresis recovery)
+  dd_throttle_enabled: true
+  dd_throttle_l1_twd: 15000.0     # DD >= 15k NTD -> 0.50x
+  dd_throttle_l1_mult: 0.5
+  dd_throttle_l2_twd: 30000.0     # DD >= 30k NTD -> 0.25x
+  dd_throttle_l2_mult: 0.25
+  dd_throttle_recovery_ratio: 0.5
+  enable_n4_weights: false        # keep false until 8 shadow weeks complete
+
+regime_overlay:
+  # Mode B S6 Asymmetric Soft-Tilt (100% hands-free, BOTH Long & Short stay ON!):
+  # Set `enabled: false` if you prefer pure S4 Always-On Risk Parity with zero regime tilt.
+  enabled: true
+  adx_enter: 25.0
+  adx_exit: 20.0
+  adx_strong: 30.0
+  confirm_sessions: 2
+  classify_interval: 3600
+  classify_day_session: true      # classify at both 04:58 NIGHT and 13:45 DAY close
+  multipliers:
+    trending-up:
+      pullback_long: 1.0
+      breakout_long: 1.25
+      mtf_trend: 1.0
+      breakout_short: 0.5         # stays alive for air-pocket crisis alpha (no hard-zero!)
+      short_other: 0.75
+      mean_reversion: 0.75
+    trending-down:
+      pullback_long: 0.25
+      breakout_long: 0.25
+      mtf_trend: 0.25
+      breakout_short: 1.5
+      short_other: 1.25
+      mean_reversion: 0.5
+    range-bound:
+      pullback_long: 0.5
+      breakout_long: 0.5
+      mtf_trend: 0.5
+      breakout_short: 0.5
+      short_other: 0.75
+      mean_reversion: 1.25
+
+streaming:
+  enabled: true                   # connect to scripts/news_bridge/stream_daemon.py
+  host: "127.0.0.1"
+  port: 18765
+  risk_gate_enabled: true         # bearish risk_off clamps net long <= 0 (keeps shorts!)
+  signal_path: "data/news_bridge/signal.json"
+  events_path: "data/news_bridge/events.json"
+  regime_vote_path: "data/news_bridge/regime_vote.json"
+  calendar_min_severity: "high"
+  max_signal_age_sec: 900
+
+sleeves:
+  # ── Core Real Sleeves (Long + Short run simultaneously; internal netting cancels opposing legs!) ──
+  - id: "dep_v2_night_long"
+    strategy: "DynamicExitPullbackStrategyV2"
+    family: "pullback_long"
+    mode: "real"
+    weight: 1.0
+    max_lots: 1
+    # Empirical DAY vs NIGHT split: 15m pullback longs bleed in DAY chop and shine in NIGHT!
+    allowed_sessions: ["NIGHT"]
+
+  - id: "mtf_macd_bb_core"
+    strategy: "MtfMacdBbStrategy"
+    family: "mtf_trend"
+    mode: "real"
+    weight: 1.0
+    max_lots: 1
+    allowed_sessions: ["DAY", "NIGHT"]
+
+  # ── Example custom short / breakout sleeves from `strategies/*.py` (uncomment on live host) ──
+  # - id: "bb_atr_long_core"
+  #   strategy: "BollingerBreakoutATR_LongOnly"
+  #   family: "breakout_long"
+  #   mode: "real"
+  #   weight: 1.0
+  #   allowed_sessions: ["DAY", "NIGHT"]
+  #
+  # - id: "bb_atr_short_core"
+  #   strategy: "BollingerBreakoutATRShortOnly"
+  #   family: "breakout_short"
+  #   mode: "real"
+  #   weight: 1.0
+  #   allowed_sessions: ["DAY", "NIGHT"]
+  #
+  # - id: "short_v3_meanrev_core"
+  #   strategy: "BbandSmaShortV3"
+  #   family: "short_other"
+  #   mode: "real"
+  #   weight: 1.0
+  #   allowed_sessions: ["DAY", "NIGHT"]
+
+  # ── Paper Challengers & N2 Shadow Sleeves (zero SKCOM overhead, zero real risk!) ──
+  - id: "range_mean_rev_60m_paper"
+    strategy: "RangeMeanReversionStrategy"
+    family: "mean_reversion"
+    mode: "paper"                 # promote to "real" after shadow incubation
+    weight: 1.0
+    max_lots: 1
+    allowed_sessions: ["DAY", "NIGHT"]
+
+  - id: "h4_bb_long_paper"
+    strategy: "H4BollingerAtrLongStrategy"
+    family: "breakout_long"
+    mode: "paper"
+    weight: 1.0
+    max_lots: 1
+
+  - id: "m1_sma_paper"
+    strategy: "M1SmaCrossStrategy"
+    family: "other"
+    mode: "paper"
+    weight: 0.5
+    max_lots: 1
