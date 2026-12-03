@@ -81,6 +81,7 @@ class TestPlainLiveRunnerStreamingProtection:
             )
             try:
                 # Publish a sub-second risk_off event on the local bus
+                fresh = datetime.now(TZ_TPE).isoformat(timespec="seconds")
                 srv.publish(
                     SignalEvent(
                         event_type="risk_off",
@@ -88,7 +89,7 @@ class TestPlainLiveRunnerStreamingProtection:
                         direction="bearish",
                         severity="high",
                         reason="TSM -4.2%, NQ -2.6%",
-                        ts="2026-12-01T21:15:00+08:00",
+                        ts=fresh,
                         event_id="stream-ro-1",
                     )
                 )
@@ -108,7 +109,7 @@ class TestPlainLiveRunnerStreamingProtection:
                         event_type="clear",
                         source="MANUAL",
                         reason="all clear",
-                        ts="2026-12-01T21:45:00+08:00",
+                        ts=datetime.now(TZ_TPE).isoformat(timespec="seconds"),
                         event_id="stream-clr-1",
                     )
                 )
@@ -157,7 +158,7 @@ class TestPlainLiveRunnerStreamingProtection:
                         direction="bearish",
                         severity="high",
                         reason="Bearish crash",
-                        ts="2026-12-01T21:15:00+08:00",
+                        ts=datetime.now(TZ_TPE).isoformat(timespec="seconds"),
                         event_id="stream-ro-short-1",
                     )
                 )
@@ -231,6 +232,165 @@ class TestPlainLiveRunnerStreamingProtection:
         lines3 = runner.on_streaming_poll(now=next_day + timedelta(seconds=10))
         assert any("FLATTENED" in ln for ln in lines3)
         assert runner.broker.position_size == 0
+
+    def test_replayed_stale_risk_off_is_ignored_and_fresh_applies(self, tmp_path):
+        """The first drain is the ring replay a new connection receives."""
+        now = datetime(2026, 12, 1, 21, 15, tzinfo=TZ_TPE)
+        old = SignalEvent(
+            event_type="risk_off", source="W2", direction="bearish",
+            severity="high", reason="hours old",
+            ts=(now - timedelta(hours=3)).isoformat(timespec="seconds"),
+            event_id="replay-old",
+        )
+        missing = SignalEvent.from_json_line(
+            '{"event_type":"risk_off","source":"W2","direction":"bearish",'
+            '"reason":"no timestamp","event_id":"replay-nots"}'
+        )
+        assert missing is not None and missing.ts == ""
+        fresh = SignalEvent(
+            event_type="risk_off", source="W2", direction="bearish",
+            severity="high", reason="just now",
+            ts=now.isoformat(timespec="seconds"),
+            event_id="replay-fresh",
+        )
+        client = _ScriptedPush([[old, missing], [fresh]])
+        runner = _runner_with_long(tmp_path)
+        runner.attach_streaming_client(
+            push_client=client, breaker_enabled=True, suppress_scope="both",
+        )
+        lines = runner.on_streaming_poll(now=now)
+        assert not any("FLATTENED" in ln or "risk_off" in ln for ln in lines)
+        assert runner.broker.position_size == 1
+        assert runner.news_idle is False
+
+        lines = runner.on_streaming_poll(now=now)
+        assert any("FLATTENED" in ln for ln in lines)
+        assert runner.broker.position_size == 0
+        assert runner.news_idle is True
+
+    def test_stream_news_idle_keeps_stop_and_expires_with_session(self, tmp_path):
+        """A same-direction short is not flattened, but its stop still fires.
+
+        news_idle clears when the session key moves, not on a 15-minute timer.
+        File-based news_idle (no stream stamp) still skips the bar.
+        """
+        now = datetime(2026, 12, 1, 21, 15, tzinfo=TZ_TPE)
+        ev = SignalEvent(
+            event_type="risk_off", source="W2", direction="bearish",
+            severity="high", reason="bearish crash",
+            ts=now.isoformat(timespec="seconds"),
+            event_id="stream-short-stop",
+        )
+        runner = LiveRunner(
+            strategy=_MinimalStrategy(),
+            symbol="TMF00",
+            point_value=10,
+            bot_name="plain_stop_bot",
+            log_dir=str(tmp_path),
+        )
+        runner.state = LiveState.RUNNING
+        runner._aggregated_bars.append(
+            Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41020, 40980, 41000, 100, 3600)
+        )
+        ctx = BrokerContext(runner.broker)
+        ctx.entry("Short", OrderSide.SHORT, qty=1)
+        runner.broker.on_bar_close(1, 41000, "2026-12-01 21:00")
+        ctx.exit("Stop", "Short", stop=41100)
+        runner._bar_index = 1
+        assert runner.broker.position_size == 1
+
+        runner.attach_streaming_client(
+            push_client=_ScriptedPush([[ev]]),
+            breaker_enabled=True,
+            suppress_scope="conflicting_leg",
+        )
+        lines = runner.on_streaming_poll(now=now)
+        assert any("SUPPRESSED" in ln for ln in lines)
+        assert runner.news_idle is True
+        assert runner.broker.position_size == 1
+
+        def _reenter(bar, data_store, broker):
+            if broker.position_size == 0:
+                broker.entry("Reentry", OrderSide.LONG)
+
+        runner.strategy.required_bars = lambda: 1
+        runner.strategy.on_bar = _reenter
+        runner._process_aggregated_bar(
+            Bar("TMF00", datetime(2026, 12, 1, 21, 1), 41020, 41150, 41000, 41120, 80, 3600)
+        )
+        assert runner.broker.position_size == 0
+        assert runner.broker.last_exit_type == "stop"
+        assert len(runner.broker.trades) == 1
+        assert runner.news_idle is True
+
+        # Still the same NIGHT, past the 900s signal-age window.
+        same = runner.on_streaming_poll(now=now + timedelta(minutes=25))
+        assert runner.news_idle is True
+        assert not any("expired" in ln for ln in same)
+
+        nxt = runner.on_streaming_poll(now=datetime(2026, 12, 2, 9, 30, tzinfo=TZ_TPE))
+        assert any("expired" in ln for ln in nxt)
+        assert runner.news_idle is False
+        assert runner._stream_manual_suppressed is False
+
+    def test_file_news_idle_still_skips_the_bar(self, tmp_path):
+        """Master's file-based news_idle returns before check_exits."""
+        runner = LiveRunner(
+            strategy=_MinimalStrategy(),
+            symbol="TMF00",
+            point_value=10,
+            bot_name="file_idle_bot",
+            log_dir=str(tmp_path),
+        )
+        runner.state = LiveState.RUNNING
+        runner._aggregated_bars.append(
+            Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41020, 40980, 41000, 100, 3600)
+        )
+        ctx = BrokerContext(runner.broker)
+        ctx.entry("Short", OrderSide.SHORT, qty=1)
+        runner.broker.on_bar_close(1, 41000, "2026-12-01 21:00")
+        ctx.exit("Stop", "Short", stop=41100)
+        runner._bar_index = 1
+        runner.news_idle = True
+        runner.news_idle_reason = "file breaker"
+        runner._process_aggregated_bar(
+            Bar("TMF00", datetime(2026, 12, 1, 21, 1), 41020, 41150, 41000, 41120, 80, 3600)
+        )
+        assert runner.broker.position_size == 1
+        assert runner.broker.trades == []
+
+
+class _ScriptedPush:
+    """Each ``drain_events`` returns the next batch, then nothing.
+
+    The first batch stands in for the replay ring a new connection gets.
+    """
+
+    def __init__(self, batches):
+        self._batches = [list(batch) for batch in batches]
+
+    def drain_events(self):
+        if not self._batches:
+            return []
+        return self._batches.pop(0)
+
+
+def _runner_with_long(tmp_path):
+    runner = LiveRunner(
+        strategy=_MinimalStrategy(),
+        symbol="TMF00",
+        point_value=10,
+        bot_name="plain_replay_bot",
+        log_dir=str(tmp_path),
+    )
+    runner.state = LiveState.RUNNING
+    runner._aggregated_bars.append(
+        Bar("TMF00", datetime(2026, 12, 1, 21, 0), 41000, 41050, 40980, 41020, 100, 3600)
+    )
+    BrokerContext(runner.broker).entry("Long", OrderSide.LONG, qty=1)
+    runner.broker.on_bar_close(1, 41020, "2026-12-01 21:00")
+    assert runner.broker.position_size == 1
+    return runner
 
 
 class TestComBest5QueueAndDayCloseRegimeClassify:
