@@ -189,15 +189,13 @@ def oi_product_match(row: dict, prefix: str, market: str | None = None) -> bool:
 
 def product_signed_position(positions: list[dict], prefix: str,
                             market: str | None = None) -> int:
-    """Net signed qty summed across all non-zero rows for this prefix and market.
+    """Signed qty of the first non-zero row for this prefix and market.
 
-    Positive = long, negative = short, 0 = flat (including opposing split
-    B/S rows whose quantities offset to zero). Qty=0 rows are skipped so
-    a leftover flat line cannot mask a later real row.
+    Positive = long, negative = short, 0 = flat. Qty=0 rows are skipped
+    so a leftover flat line cannot mask a later real row.
     """
     if not prefix:
         return 0
-    total = 0
     for row in positions:
         if not oi_product_match(row, prefix, market):
             continue
@@ -206,8 +204,8 @@ def product_signed_position(positions: list[dict], prefix: str,
             qty = int(qty)
         except (TypeError, ValueError):
             continue
-        total += qty if row.get("side") == "B" else -qty
-    return total
+        return qty if row.get("side") == "B" else -qty
+    return 0
 
 
 def close_order_side(
