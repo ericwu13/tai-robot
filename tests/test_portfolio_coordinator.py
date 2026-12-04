@@ -1637,6 +1637,22 @@ class TestMustFixes:
         assert restarted.start_all(broker_net_qty=0, oi_known=True) == "resumed"
         assert restarted.current_real_net_qty == 0
 
+    def test_unconfirmed_stop_flatten_expires_at_the_deadline(self, tmp_path):
+        def _exec(intent: NetOrderIntent) -> str:
+            return "SEQ-FLAT"
+
+        coord = self._auto_stop_coord(tmp_path, _exec, name="deadline")
+        coord.current_real_net_qty = 1
+        assert service_operator_stop(coord, now=90.0, deadline=100.0) == "wait"
+        assert coord._pending_order is not None
+        assert coord._operator_stop_flatten_sent is True
+        assert service_operator_stop(coord, now=99.0, deadline=100.0) == "wait"
+        assert service_operator_stop(coord, now=100.0, deadline=100.0) == "expired"
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["current_real_net_qty"] == 1
+        assert raw["pending_target_net"] == 0
+        assert raw["trading_guard"]["fill_pending"] is True
+
     def test_restore_without_pending_order_clears_fill_pending(self, tmp_path):
         runner = LiveRunner(
             strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,

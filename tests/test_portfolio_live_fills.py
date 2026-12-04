@@ -531,6 +531,40 @@ def _intent() -> NetOrderIntent:
     )
 
 
+def _send(intent: NetOrderIntent):
+    broker = _Broker()
+    seq = place_portfolio_net_order(
+        intent,
+        futures_account="TF123",
+        user_id="user-1",
+        max_net_lots=3,
+        broker=broker,
+        order_factory=_Order,
+        com_available=True,
+    )
+    assert seq == "SEQ-SENT"
+    return broker.order
+
+
+def test_target_zero_order_is_close_only():
+    order = _send(NetOrderIntent(
+        symbol="TMF00",
+        current_net_qty=1,
+        target_net_qty=0,
+        delta_qty=-1,
+        buy_sell="SELL",
+        qty=1,
+        is_risk_reducing=True,
+        price_hint=41000,
+    ))
+    assert order.sNewClose == 1
+
+
+def test_opening_order_is_new():
+    order = _send(_intent())
+    assert order.sNewClose == 0
+
+
 def test_auto_mode_resolves_symbol_and_sends():
     broker = _Broker()
     tracker = RealFillTracker()
