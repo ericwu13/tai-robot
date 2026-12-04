@@ -251,19 +251,28 @@ def real_mode_ack_error(mode: str, ack: str) -> str:
 def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     """Drive one STOP tick. ``wait``, ``done``, or ``expired``.
 
-    An in-flight order is waited out until ``deadline``. When it resolves,
-    the net is read again and the operator flatten is sent, then that
-    flatten is waited out too. A brand-new flatten returns ``wait`` even
-    if ``deadline`` has already passed, so the caller can give it its own
-    fill timeout. On expiry the pending target is saved beside the current
-    net. This is the only path that flattens past a halt.
+    An in-flight order is waited out until ``deadline`` (the fill-poll
+    timeout). When it resolves and the bot is not halted, the net is read
+    again and the flatten is sent, then that flatten is waited out too. A
+    halt at the end of the wait sends nothing and alerts. On expiry, or
+    when the flatten is still unconfirmed, the pending target is saved
+    beside the current net. ``deadline`` is that existing timeout; this
+    adds no setting.
     """
     pending = getattr(coord, "_pending_order", None)
+    halted = bool(getattr(getattr(coord, "guard", None), "halted", False))
     if pending is not None:
         if now >= deadline:
             coord.note_unconfirmed_pending_target()
+            if halted:
+                coord._alert_stop_halted()
             return "expired"
         return "wait"
+    if halted:
+        if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
+            coord._alert_stop_halted()
+        coord.persist_state()
+        return "done"
     if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
         if not getattr(coord, "_operator_stop_flatten_sent", False):
             coord._operator_stop_flatten_sent = True
@@ -274,7 +283,10 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
                 coord.persist_state()
                 return "done"
         if now >= deadline:
-            coord.persist_state()
+            if getattr(coord, "_pending_order", None) is not None:
+                coord.note_unconfirmed_pending_target()
+            else:
+                coord.persist_state()
             return "expired"
         return "wait"
     coord.persist_state()
