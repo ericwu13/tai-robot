@@ -31,6 +31,10 @@ def _reason(action: str, seq: str) -> str:
     return f"{action} seq={seq} deal row → auto"
 
 
+def _normal_marker(seq, action):
+    return rb.FillRecoveryMarker(seq, action, False, "", None)
+
+
 class _Var:
     def __init__(self, value=""):
         self.value = value
@@ -246,7 +250,7 @@ def test_exit_timeout_then_same_seq_deal_restores_auto(monkeypatch):
     _timeout(app, "exit", SEQ)
     assert app._trading_mode == "semi_auto"
     assert app._live_runner.trading_mode == "semi_auto"
-    assert app._fill_timeout_restore_marker == (SEQ, "exit")
+    assert app._fill_timeout_restore_marker == _normal_marker(SEQ, "exit")
     assert any(action == "FILL_TIMEOUT_DOWNGRADE" for action, _reason in app._decisions)
     app._live_runner.broker.trade_source = "paper"
     _deal(app, SEQ, "exit")
@@ -256,7 +260,7 @@ def test_exit_timeout_then_same_seq_deal_restores_auto(monkeypatch):
 def test_entry_timeout_then_same_seq_deal_restores_auto(monkeypatch):
     app = _make_app(monkeypatch, accept_entry=True)
     _timeout(app, "entry", SEQ)
-    assert app._fill_timeout_restore_marker == (SEQ, "entry")
+    assert app._fill_timeout_restore_marker == _normal_marker(SEQ, "entry")
     app._live_runner.broker.trade_source = "paper"
     _deal(app, SEQ, "entry", price=40175)
     _assert_restored(app, "entry", SEQ)
@@ -268,7 +272,7 @@ def test_different_seq_keeps_semi_auto_until_the_matching_deal(monkeypatch):
     _deal(app, OTHER, "exit", price=39600)
     assert app._trading_mode == "semi_auto"
     assert app._live_runner.trading_mode == "semi_auto"
-    assert app._fill_timeout_restore_marker == (SEQ, "exit")
+    assert app._fill_timeout_restore_marker == _normal_marker(SEQ, "exit")
     assert app._discord_spy.restored == []
     assert app._discord_spy.switched == []
     app._live_runner.broker.trade_source = "paper"
@@ -342,7 +346,7 @@ def test_save_and_discord_failures_still_leave_auto(monkeypatch):
 def test_manual_mode_change_clears_the_marker_and_blocks_restore(monkeypatch):
     app = _make_app(monkeypatch)
     _timeout(app, "exit", SEQ)
-    assert app._fill_timeout_restore_marker == (SEQ, "exit")
+    assert app._fill_timeout_restore_marker == _normal_marker(SEQ, "exit")
     app._on_mode_changed("semi_auto", "paper")
     assert app._fill_timeout_restore_marker is None
     assert app._trading_mode == "paper"
@@ -404,7 +408,7 @@ def test_mode_left_semi_auto_by_hand_clears_marker_without_restore(monkeypatch):
 def test_second_timeout_clears_the_marker_instead_of_replacing_it(monkeypatch):
     app = _make_app(monkeypatch, accept_exit=False)
     _timeout(app, "exit", SEQ)
-    assert app._fill_timeout_restore_marker == (SEQ, "exit")
+    assert app._fill_timeout_restore_marker == _normal_marker(SEQ, "exit")
     # Still auto, with a marker already armed. A second restorable
     # timeout must drop the marker, not point it at the new seq.
     app._trading_mode = "auto"
