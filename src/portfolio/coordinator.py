@@ -192,9 +192,12 @@ class PortfolioCoordinator:
         self._broker_loss_today: int = 0
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
+        self._session_end_halt_alerted: str = ""
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
+        self._operator_stop_flatten_sent: bool = False
         self.alerts: list[str] = []
+        self._discord_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
         self._last_plan: NetAllocationPlan | None = None
@@ -574,13 +577,13 @@ class PortfolioCoordinator:
 
         if self._suppress_orders:
             return None
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
+            return self.maybe_session_end_flatten(now=moment)
         if self.guard.halted:
             self._block_order(
                 f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
             )
             return None
-        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
-            return self.maybe_session_end_flatten(now=moment)
 
         any_exit = False
         for sid, runner in self.sleeves.items():
@@ -801,6 +804,26 @@ class PortfolioCoordinator:
                 (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
             )
 
+    def _alert_left_for_operator(self, moment: datetime) -> None:
+        """Halted at session end: one Discord alert per session, no order."""
+        key = self._session_end_marker(moment)
+        if self._session_end_halt_alerted == key:
+            return
+        self._session_end_halt_alerted = key
+        msg = (
+            "[PORTFOLIO] session-end halt: position left for the operator "
+            f"(book {self.current_real_net_qty:+d}). {self.guard.halt_reason}"
+        )
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+        notify = self._discord_notify
+        if callable(notify):
+            try:
+                notify(msg)
+            except Exception:
+                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
+        self.persist_state(now=moment)
+
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
         self._stats["blocked_orders"] += 1
@@ -822,13 +845,13 @@ class PortfolioCoordinator:
     ) -> NetOrderIntent | None:
         """Recompute net target across all sleeves and emit 1 net order if needed."""
         moment = _now_tpe(now)
+        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
+            return self.maybe_session_end_flatten(now=moment)
         if self.guard.halted:
             self._block_order(
                 f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
             )
             return None
-        if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
-            return self.maybe_session_end_flatten(now=moment)
         return self._rebalance_body(moment, price_hint=price_hint, trigger=trigger)
 
     def _rebalance_body(
@@ -868,26 +891,17 @@ class PortfolioCoordinator:
             return None
 
         reducing = _is_risk_reducing(self.current_real_net_qty, plan.target_net_qty)
-        partial = (
-            self._pending_order is not None
-            and int(self._pending_order.get("filled") or 0) > 0
-        )
 
-        # A halt is handled by rebalance() before this body. A fill that has
-        # booked nothing still blocks both sides. A partial fill keeps the
-        # remainder pending, and the booked lots may be reduced.
+        # Halted: nothing automatic, including a reduce or a partial-fill exit.
         if self.guard.halted:
             self._block_order(
                 f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
             )
             return None
 
-        if (self._pending_order is not None or self.guard.fill_pending) and not (
-            reducing and partial
-        ):
-            kind = "risk-increasing" if not reducing else "risk-reducing"
+        if self._pending_order is not None or self.guard.fill_pending:
             self._block_order(
-                f"[PORTFOLIO] BLOCKED ({kind}) fill pending "
+                "[PORTFOLIO] BLOCKED fill pending "
                 f"seq={self._pending_order['seq'] if self._pending_order else '?'}",
                 moment,
             )
@@ -963,9 +977,7 @@ class PortfolioCoordinator:
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
             return None
         if self.guard.halted:
-            self._block_order(
-                f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
-            )
+            self._alert_left_for_operator(moment)
             return None
         marker = self._session_end_marker(moment)
         if self._session_end_flattened_key == marker:
@@ -1185,45 +1197,52 @@ class PortfolioCoordinator:
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
 
-        # Automatic paths (session end, stops, rebalance) send nothing while
-        # halted. An explicit operator STOP is the one call that still flattens.
-        # An in-flight accept is not a position we can stack another order on.
-        if (
-            not keep_position
-            and self.current_real_net_qty != 0
-            and self._pending_order is None
-        ):
-            delta = -self.current_real_net_qty
-            intent = NetOrderIntent(
-                symbol=self.risk_cfg.symbol,
-                current_net_qty=self.current_real_net_qty,
-                target_net_qty=0,
-                delta_qty=delta,
-                buy_sell="BUY" if delta > 0 else "SELL",
-                qty=abs(delta),
-                is_risk_reducing=True,
-                price_hint=self._last_price,
-                reason="coordinator_stop_flatten",
-                ts=moment.isoformat(timespec="seconds"),
-            )
-            book = True
-            seq_no = "stop"
-            if self.execution_mode == "auto" and self._executor is not None:
-                self._accept_as_fill = False
-                res_seq = self._executor(intent)
-                simulate = self._accept_as_fill
-                self._accept_as_fill = False
-                if not res_seq:
-                    book = False
-                else:
-                    seq_no = str(res_seq)
-                    if not simulate:
-                        self._arm_pending(seq_no, intent, moment)
-                        book = False
-            if book:
-                self._commit_book(intent, seq_no, moment)
+        # Automatic paths send nothing while halted. An operator STOP still
+        # flattens, but not on top of an in-flight order: that fill is waited
+        # out and the flatten is sent afterwards.
+        if not keep_position:
+            self.flatten_for_operator_stop(now=moment)
 
         return self.persist_state(now=moment)
+
+    def flatten_for_operator_stop(self, *, now: datetime | None = None) -> NetOrderIntent | None:
+        """Flatten the net book. Operator STOP only; ignored while an order is in flight.
+
+        This is the one path that sends past a halt. It does not send while
+        ``_pending_order`` is set, so an entry fill is not stacked under a flatten.
+        """
+        if self._pending_order is not None or self.current_real_net_qty == 0:
+            return None
+        moment = _now_tpe(now)
+        delta = -self.current_real_net_qty
+        intent = NetOrderIntent(
+            symbol=self.risk_cfg.symbol,
+            current_net_qty=self.current_real_net_qty,
+            target_net_qty=0,
+            delta_qty=delta,
+            buy_sell="BUY" if delta > 0 else "SELL",
+            qty=abs(delta),
+            is_risk_reducing=True,
+            price_hint=self._last_price,
+            reason="coordinator_stop_flatten",
+            ts=moment.isoformat(timespec="seconds"),
+        )
+        book = True
+        seq_no = "stop"
+        if self.execution_mode == "auto" and self._executor is not None:
+            self._accept_as_fill = False
+            res_seq = self._executor(intent)
+            simulate = self._accept_as_fill
+            self._accept_as_fill = False
+            if not res_seq:
+                return None
+            seq_no = str(res_seq)
+            if not simulate:
+                self._arm_pending(seq_no, intent, moment)
+                book = False
+        if book:
+            self._commit_book(intent, seq_no, moment)
+        return intent
 
     # ── Persistence & Snapshot ──
 

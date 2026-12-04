@@ -251,17 +251,34 @@ def real_mode_ack_error(mode: str, ack: str) -> str:
 def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     """Drive one STOP tick. ``wait``, ``done``, or ``expired``.
 
-    The loop stays up until the flatten's pending order is gone, or until
-    ``deadline`` (the fill-poll timeout). On expiry the pending target is
-    saved beside the current net so a restart can accept either book.
+    An in-flight order is waited out until ``deadline``. When it resolves,
+    the net is read again and the operator flatten is sent, then that
+    flatten is waited out too. A brand-new flatten returns ``wait`` even
+    if ``deadline`` has already passed, so the caller can give it its own
+    fill timeout. On expiry the pending target is saved beside the current
+    net. This is the only path that flattens past a halt.
     """
-    if getattr(coord, "_pending_order", None) is None:
-        coord.persist_state()
-        return "done"
-    if now >= deadline:
-        coord.note_unconfirmed_pending_target()
-        return "expired"
-    return "wait"
+    pending = getattr(coord, "_pending_order", None)
+    if pending is not None:
+        if now >= deadline:
+            coord.note_unconfirmed_pending_target()
+            return "expired"
+        return "wait"
+    if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
+        if not getattr(coord, "_operator_stop_flatten_sent", False):
+            coord._operator_stop_flatten_sent = True
+            coord.flatten_for_operator_stop()
+            if getattr(coord, "_pending_order", None) is not None:
+                return "wait"
+            if int(getattr(coord, "current_real_net_qty", 0) or 0) == 0:
+                coord.persist_state()
+                return "done"
+        if now >= deadline:
+            coord.persist_state()
+            return "expired"
+        return "wait"
+    coord.persist_state()
+    return "done"
 
 
 def portfolio_broker_net(monitor, symbol: str) -> int:
@@ -716,6 +733,16 @@ def _run_live_single_skcom(
     app._portfolio_fill_poller = FillPoller(coord.guard)
     app._portfolio_fill_tracker = RealFillTracker()
     bind_portfolio_rejection(coord, app._portfolio_fill_tracker, app._portfolio_fill_poller)
+    def _discord_alert(msg: str) -> None:
+        disc = getattr(rb, "_discord", None)
+        if disc is None or not getattr(disc, "enabled", False):
+            return
+        try:
+            disc.notify(msg, priority=True)
+        except Exception:
+            rb._log("[PORTFOLIO] Discord alert failed")
+
+    coord._discord_notify = _discord_alert
     coord.on("on_status", lambda msg: rb._log(msg))
     coord.on("on_net_order", lambda it: rb._log(
         f"[PORTFOLIO NET ORDER] {it.buy_sell} {it.qty} {it.symbol} "
@@ -738,10 +765,17 @@ def _run_live_single_skcom(
             coord.stop_all(keep_position=False)  # explicit operator stop flattens
             stop_wait["active"] = True
             stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
+            pending = getattr(coord, "_pending_order", None) or {}
+            stop_wait["seen_seq"] = pending.get("seq")
         if stop_wait["active"]:
             state = service_operator_stop(
                 coord, now=time.monotonic(), deadline=stop_wait["deadline"],
             )
+            pending = getattr(coord, "_pending_order", None) or {}
+            seq = pending.get("seq")
+            if state == "wait" and seq and seq != stop_wait.get("seen_seq"):
+                stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
+            stop_wait["seen_seq"] = seq
             if state == "wait":
                 root.after(250, _fast_tick)
                 return

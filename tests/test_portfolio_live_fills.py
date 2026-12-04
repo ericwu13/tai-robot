@@ -393,10 +393,15 @@ def test_partial_fill_books_qty_then_exit(tmp_path):
     assert coord.reconcile_account_net(2, reply_gen=4) is None
     assert coord.current_real_net_qty == 1
     assert coord.guard.halted is False
-    exit_intent = coord.rebalance(price_hint=41000, now=datetime(2026, 12, 1, 9, 5))
+    # Remainder is still pending: a halt-or-partial exception must not send the exit.
+    assert coord.rebalance(price_hint=41000, now=datetime(2026, 12, 1, 9, 5)) is None
+    assert sent == []
+    assert coord.reconcile_account_net(2, reply_gen=5) is True
+    assert coord._pending_order is None
+    assert coord.current_real_net_qty == 2
+    exit_intent = coord.rebalance(price_hint=41000, now=datetime(2026, 12, 1, 9, 6))
     assert exit_intent is not None
     assert exit_intent.buy_sell == "SELL"
-    assert exit_intent.qty == 1
     assert exit_intent.is_risk_reducing is True
     assert coord.guard.halted is False
 
