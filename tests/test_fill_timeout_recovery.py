@@ -326,6 +326,54 @@ def test_manual_close_during_exit_halt_does_not_go_auto_short(monkeypatch, tmp_p
     assert app._trading_guard.real_entry_confirmed is False
 
 
+MANUAL = "2315623893001"
+
+
+def test_late_exit_then_manual_close_stays_halted(monkeypatch, tmp_path):
+    """The timed-out exit's D row arrives before the hand close fills.
+
+    CLOSE sends through ``_send_real_order``, which registers that seq
+    on the fill tracker and the position ledger. Both fills come back
+    through ``_on_new_data``. The bot must not end in auto short one lot.
+    """
+    app, sent = _exit_timed_out(monkeypatch, tmp_path)
+    _track(app, MANUAL, "exit", side=1, price=39600)
+    _deal(app, SEQ)
+    _deal(app, MANUAL, price=39600)
+    assert app._position_ledger.position == -1
+    assert app._trading_mode == "semi_auto"
+    assert app._live_runner.trading_mode == "semi_auto"
+    assert app._trading_guard.halted is True
+    assert app._trading_guard.real_entry_confirmed is False
+    assert ("FILL_TIMEOUT_RECOVERY_REFUSED",
+            f"exit seq={SEQ} another own order is in flight") in app._decisions
+    assert any(
+        kw.get("priority") is True and "another own order is in flight" in body
+        for body, kw in sent)
+    assert not any(a == "FILL_TIMEOUT_RECOVERED" for a, _r in app._decisions)
+    assert app._orders == []
+
+
+def test_real_entry_confirmed_only_after_clear_succeeds(monkeypatch, tmp_path):
+    """The flag is not set when clear_halt_for_reason returns False."""
+    app, sent = _prepare(monkeypatch, tmp_path)
+    _track(app, SEQ, "entry", side=0, price=40175)
+    _open_sim(app, 40175)
+    _shared_timeout(app, "entry", SEQ, position=0)
+    guard = app._trading_guard
+    assert guard.real_entry_confirmed is False
+    real = type(guard).clear_halt_for_reason
+
+    def _clear(reason):
+        return real(guard, reason)
+
+    guard.halt_reason = "a different halt"
+    guard.clear_halt_for_reason = _clear
+    _deal(app, SEQ, price=40175)
+    assert guard.real_entry_confirmed is False
+    _assert_refused(app, sent, "entry", SEQ, "halt is not this timeout")
+
+
 def test_clear_halt_for_reason_false_stays_halted(monkeypatch, tmp_path):
     """Every other check passes. A different halt reason makes the clear return False."""
     app, sent = _exit_timed_out(monkeypatch, tmp_path)
