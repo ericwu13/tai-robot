@@ -32,7 +32,7 @@ def _reason(action: str, seq: str) -> str:
 
 
 def _normal_marker(seq, action):
-    return rb.FillRecoveryMarker(seq, action, "auto", False, "", "", None)
+    return rb.FillRecoveryMarker(seq, action, False, "", None)
 
 
 class _Var:

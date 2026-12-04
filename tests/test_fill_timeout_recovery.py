@@ -279,6 +279,91 @@ def test_entry_sim_flat_or_price_rejected_stays_halted(monkeypatch, tmp_path):
         rejected, sent_rejected, "entry", SEQ, "real entry price was not accepted")
 
 
+def _hand_fill(ledger, seq, action, side, *, price=39600):
+    """A fill the operator did by hand, on this bot's own ledger."""
+    ledger.register_order(seq, action, side, 1, "TM0000")
+    rec = ledger.record_fill(
+        seq, price, source="deal", oi_generation=1, qty=1)
+    assert rec is not None
+    return rec
+
+
+# E2. Hand flatten during an entry halt, then the late entry fill.
+# The ledger is not own_before + 1, so the target check refuses.
+
+
+def test_hand_flatten_during_entry_halt_misses_the_target(monkeypatch, tmp_path):
+    app, sent = _prepare(monkeypatch, tmp_path)
+    _track(app, SEQ, "entry", side=0, price=40175)
+    broker = _open_sim(app, 40175)
+    _shared_timeout(app, "entry", SEQ, position=0)
+    assert app._position_ledger.position == 0
+    assert app._trading_guard.halted is True
+    _hand_fill(app._position_ledger, "manual-flat", "exit", 1, price=40100)
+    assert app._position_ledger.position == -1
+    broker.trade_source = "paper"
+    _deal(app, SEQ, price=40175)
+    assert app._position_ledger.position == 0
+    assert broker.position_size == 1
+    assert broker.real_entry_price == 40175
+    _assert_refused(app, sent, "entry", SEQ, "own position is not the target")
+    assert app._trading_guard.real_entry_confirmed is False
+
+
+# H7b. A hand close during an exit halt, then that exit's late fill,
+# must not leave auto short one lot. #417 stays halted.
+
+
+def test_manual_close_during_exit_halt_does_not_go_auto_short(monkeypatch, tmp_path):
+    app, sent = _exit_timed_out(monkeypatch, tmp_path)
+    assert app._position_ledger.position == 1
+    _hand_fill(app._position_ledger, "manual-close", "exit", 1)
+    assert app._position_ledger.position == 0
+    _deal(app, SEQ)
+    assert app._position_ledger.position == -1
+    _assert_refused(app, sent, "exit", SEQ, "own position is not the target")
+    assert app._trading_mode != "auto"
+    assert app._trading_guard.real_entry_confirmed is False
+
+
+def test_clear_halt_for_reason_false_stays_halted(monkeypatch, tmp_path):
+    """Every other check passes. A different halt reason makes the clear return False."""
+    app, sent = _exit_timed_out(monkeypatch, tmp_path)
+    guard = app._trading_guard
+    timeout_reason = app._fill_timeout_restore_marker.halt_reason
+    seen = []
+    real = type(guard).clear_halt_for_reason
+
+    def _clear(reason):
+        seen.append(reason)
+        return real(guard, reason)
+
+    guard.halt_reason = "a different halt"
+    guard.clear_halt_for_reason = _clear
+    _deal(app, SEQ)
+    assert seen == [timeout_reason]
+    _assert_refused(app, sent, "exit", SEQ, "halt is not this timeout")
+    assert guard.halted is True
+    assert guard.halt_reason == "a different halt"
+    assert guard.real_entry_confirmed is False
+
+
+def test_stale_real_entry_price_is_not_accepted(monkeypatch, tmp_path):
+    """try_set returns False and a leftover price must not lift the halt."""
+    app, sent = _prepare(monkeypatch, tmp_path)
+    _track(app, SEQ, "entry", side=0, price=40175)
+    broker = _open_sim(app, 40175)
+    broker.real_entry_price = 39999
+    _shared_timeout(app, "entry", SEQ, position=0)
+    broker.trade_source = "paper"
+    _deal(app, SEQ, price=40175)
+    assert broker.real_entry_price == 39999
+    assert app._position_ledger.position == 1
+    assert broker.position_size == 1
+    _assert_refused(app, sent, "entry", SEQ, "real entry price was not accepted")
+    assert app._trading_guard.real_entry_confirmed is False
+
+
 # 9. A rejected exit never arms, so a later D row does not recover.
 
 
