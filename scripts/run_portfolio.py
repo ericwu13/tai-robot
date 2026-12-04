@@ -261,7 +261,10 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     """
     pending = getattr(coord, "_pending_order", None)
     halted = bool(getattr(getattr(coord, "guard", None), "halted", False))
-    if pending is not None:
+    # A flatten this STOP already sent expires below, so that deadline check
+    # and its target save are the ones an unconfirmed flatten hits.
+    own_flatten = bool(getattr(coord, "_operator_stop_flatten_sent", False))
+    if pending is not None and not (own_flatten and not halted):
         if now >= deadline:
             coord.note_unconfirmed_pending_target()
             if halted:
@@ -417,6 +420,23 @@ def handle_portfolio_new_data(
         poller.confirm()
 
 
+def portfolio_order_new_close(current_net_qty: int, target_net_qty: int) -> int:
+    """sNewClose for one net order. Master's constants, not a new knob.
+
+    Target 0 is close-only (1): ``TradingGuard.decide`` for ``FORCE_CLOSE``
+    and the stop-close in ``run_backtest``. Adding exposure is new (0), an
+    entry. A same-side reduce stays 2, master's ordinary exit. A sign change
+    also stays 2, the value this sender used for every order.
+    """
+    current = int(current_net_qty)
+    target = int(target_net_qty)
+    if target == 0:
+        return 1
+    if current == 0 or (current > 0 and target > current) or (current < 0 and target < current):
+        return 0
+    return 2
+
+
 def place_portfolio_net_order(
     intent: NetOrderIntent,
     *,
@@ -467,7 +487,9 @@ def place_portfolio_net_order(
         o_order.bstrPrice = "M"
         o_order.sDayTrade = 0
         o_order.nQty = max(1, min(int(intent.qty), max(1, max_net_lots * 2)))
-        o_order.sNewClose = 2    # TAIFEX auto open/close netting
+        o_order.sNewClose = portfolio_order_new_close(
+            intent.current_net_qty, intent.target_net_qty,
+        )
         o_order.sReserved = 0
         msg, code = broker.place_order(user_id, o_order, False)
         rb._log(
