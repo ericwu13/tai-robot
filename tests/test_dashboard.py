@@ -326,23 +326,25 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     assert en["col.day"] == "Trading day (sim)"
     assert zh["col.day_title"] == "自最近一次夜盤開盤（15:00）起"
     assert 'data-i18n-title="col.day_title"' in page
+    assert 'fleetTile("day", t("col.day")' in page
     # Master counted every "本交易日" (14). The bare label is one key; the
     # other hits are longer phrases or comments. Dropping any of them fails.
+    # #405 pinned the call sites at 5 + 3 + 1 + 1 + 1 + 3. This PR adds two
+    # call sites of those same keys and no new zh copy: the day sheet's
+    # title is t("col.day"), and the real-bot sheet's column is
+    # t("col.day_real"). The substring count stays 8.
     bare = page.count('data-i18n="col.day"') + page.count('t("col.day")')
     real_col = (page.count('data-i18n="col.day_real"')
                 + page.count('t("col.day_real")'))
-    assert bare == 5          # header, fleet tile, fleet cell, detail tile, marker
-    assert real_col == 3      # header, detail tile, fleet cell
+    assert bare == 6          # #405's 5, plus the day-sheet title
+    assert real_col == 4      # #405's 3, plus the real-bot sheet column
     assert page.count('t("real.day_title"') == 1
     assert page.count('t("trades.today_n"') == 1
     assert page.count('t("trades.no_real"') == 1
     comments = page.count("本交易日 / 先前") + page.count("one 本交易日 header")
     assert comments == 3
-    # Master's page.count("本交易日") == 14 included a copy of the phrase at
-    # each call site. #403 keeps each phrase once in the zh table, so the
-    # file now holds the substring 8 times (5 table values + these 3
-    # comments). This reads that count; the per-site checks above are the
-    # 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
+    # #403 keeps each phrase once in the zh table, so the file holds the
+    # substring 8 times (5 table values + these 3 comments).
     assert page.count("本交易日") == 8
     assert zh["col.day_real"] == "本交易日實單"
     assert 'data-i18n="col.day_real"' in page
@@ -608,9 +610,11 @@ def _sorted_ids_under_node(bots):
     if not node:
         pytest.skip("node unavailable — cannot execute the page comparator")
     html = _index_html()
+    # The fleet comparator, not whichever .sort((a, b) appears first.
+    block = html[html.index("\n  visibleBots()"):html.index("\n  renderFleet()")]
     order = re.search(r"const STATE_ORDER = (\[[^\]]*\]);", html)
-    held = re.search(r"const held = (\(b\) => [^;]+);", html)
-    cmp_ = re.search(r"\.sort\((\(a, b\) =>[\s\S]*?)\);", html)
+    held = re.search(r"const held = (\(b\) => [^;]+);", block)
+    cmp_ = re.search(r"\.sort\((\(a, b\) =>[\s\S]*?)\);", block)
     assert order and held and cmp_, "could not extract the fleet comparator"
     prog = (f"const STATE_ORDER = {order.group(1)};\n"
             f"const held = {held.group(1)};\n"
