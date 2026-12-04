@@ -158,6 +158,14 @@ class PositionLedger:
         """
         return len(self._pending)
 
+    def own_position(self) -> int:
+        """Signed lots from this bot's own fills."""
+        return self.position
+
+    def unsettled_order_seqs(self) -> tuple[str, ...]:
+        """Seqs this bot registered whose fill has not been counted yet."""
+        return tuple(seq for seq in self._orders if seq not in self._applied)
+
     # ── helpers ──
 
     def _account_no(self) -> str:

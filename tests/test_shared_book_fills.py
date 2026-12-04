@@ -28,6 +28,12 @@ class _Ledger:
         self.position = position
         self.pending_count = pending
 
+    def own_position(self):
+        return self.position
+
+    def unsettled_order_seqs(self):
+        return ()
+
 
 class _Monitor:
     """OI book stand-in: ``net`` is the account's one row for TM."""
