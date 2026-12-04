@@ -155,7 +155,12 @@ def test_foreign_lot_does_not_confirm_entry_and_timeout_halts(monkeypatch):
     assert guard.halted is True
     assert guard.real_entry_confirmed is False
     assert guard.fill_pending is False
-    assert app._fill_timeout_restore_marker is None
+    marker = app._fill_timeout_restore_marker
+    assert isinstance(marker, rb.FillRecoveryMarker)
+    assert marker.halted_by_timeout is True
+    assert (marker.seq, marker.action, marker.prior_mode, marker.own_before) == (
+        SEQ, "entry", "auto", 0)
+    assert marker.halt_reason == guard.halt_reason
     assert any(a == "FILL_TIMEOUT_POSITION_UNKNOWN" and SEQ in r
                for a, r in app._decisions)
     assert not any(a == "FILL_TIMEOUT_DOWNGRADE" for a, _r in app._decisions)
@@ -222,7 +227,8 @@ def test_alone_timeout_still_assumes_fill_and_downgrades(monkeypatch):
     assert app._trading_guard.real_entry_confirmed is True
     assert app._discord_spy.downgrades == [("entry", 10.0)]
     assert app._discord_spy.unknown == []
-    assert app._fill_timeout_restore_marker == (SEQ, "entry")
+    assert app._fill_timeout_restore_marker == rb.FillRecoveryMarker(
+        SEQ, "entry", "auto", False, "", "", None)
 
 
 # ── settings ──

@@ -19,6 +19,7 @@ import faulthandler
 import logging
 import os
 import sys
+from dataclasses import dataclass
 
 # Frozen EXE spawn children re-execute this file as __main__. This has
 # to run before Tk, COM, or the Capital API are imported and before
@@ -1762,6 +1763,19 @@ def _session_end_close_due_minutes(runner, normal_minutes: int,
     return mins
 
 
+@dataclass(frozen=True)
+class FillRecoveryMarker:
+    """One auto downgrade a later own deal row may lift."""
+
+    seq: str
+    action: str
+    prior_mode: str
+    halted_by_timeout: bool
+    halt_reason: str
+    kind: str
+    own_before: int | None
+
+
 class BacktestApp:
     def __init__(self, root: tk.Tk):
         global _app
@@ -3364,10 +3378,11 @@ class BacktestApp:
             cancel_order_fn=self._cancel_resting_order_by_seq,
         )
         self._fill_poll_timer_id = None
-        # One (order seq, action) while a FILL_TIMEOUT_DOWNGRADE from auto
-        # is still the mode in force. The matching OnNewData D row lifts
-        # it. Not saved: a restart comes back in the CLI --mode.
-        self._fill_timeout_restore_marker: tuple[str, str] | None = None
+        # One downgrade from auto still in force. The matching OnNewData
+        # D row lifts it. A halted timeout also stores the guard reason
+        # and the own position. Not saved: a restart comes back in the
+        # CLI --mode, and deploy reset() clears the guard.
+        self._fill_timeout_restore_marker: "FillRecoveryMarker | None" = None
         # Per-order real fill prices from OnNewData (issue #92)
         self._fill_tracker = RealFillTracker(
             on_order_rejected=self._on_real_order_rejected,
@@ -9562,7 +9577,12 @@ class BacktestApp:
         if ledger is None:
             return None
         try:
-            return getattr(ledger, method)(*args, **kwargs)
+            attr = getattr(ledger, method)
+            if not callable(attr):
+                if args or kwargs:
+                    raise TypeError(method)
+                return attr
+            return attr(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
             _log(f"POSITION LOG: {method} failed: [{type(exc).__name__}] {exc}")
             return None
@@ -12943,7 +12963,7 @@ class BacktestApp:
         # Every fill of our own order moves the bot's own position, even
         # one the broker's per-trade guard rejects as belonging to an
         # earlier trade — attribution is by seq, not by trade.
-        self._position_log(
+        fill_record = self._position_log(
             "record_fill", fill.seq_no, fill.price, source="deal",
             oi_generation=getattr(getattr(self, "_account_monitor", None), "oi_query_generation", None),
             qty=fill.qty)
@@ -12951,8 +12971,9 @@ class BacktestApp:
         # Issue #319: before the exit branch's ``if not accepted: return``.
         # A price the broker refuses is still proof this order filled.
         # Class lookup so a SimpleNamespace stub of this method (the
-        # position-log tests) reaches the helper and no-ops.
-        BacktestApp._maybe_restore_after_fill_timeout(self, fill)
+        # position-log tests) reaches the helper and no-ops. A halted
+        # entry waits for the price write below; this call defers it.
+        BacktestApp._maybe_restore_after_fill_timeout(self, fill, fill_record)
 
         self._real_fill_count += 1
         self.real_fills_var.set(f"{self._real_fill_count} 筆 trades")
@@ -13010,6 +13031,10 @@ class BacktestApp:
                 self._log_order_decision(
                     "REAL_ENTRY_CONFIRMED",
                     f"price={fill.price} seq={fill.seq_no}")
+            # Halted entry recovery is decided after this write. A normal
+            # timeout already returned on the call above (marker cleared).
+            BacktestApp._maybe_restore_after_fill_timeout(
+                self, fill, fill_record, entry_price_accepted=bool(accepted))
 
         # Issue #103: a matched deal row is per-order proof our order
         # filled — OnNewData is the API's order-report stream, while
@@ -13033,13 +13058,16 @@ class BacktestApp:
                     self._fill_poll_timer_id = None
                 self._on_fill_confirmed()
 
-    def _maybe_restore_after_fill_timeout(self, fill) -> None:
+    def _maybe_restore_after_fill_timeout(
+            self, fill, fill_record=None, *, entry_price_accepted=None) -> None:
         """Lift a fill-timeout downgrade on that order's own deal row.
 
-        The marker is one ``(seq, action)`` for the downgrade still in
-        force. A different seq leaves it armed. Any mode other than that
-        semi_auto, including a later change that did not go through
-        ``_on_mode_changed``, clears it and does not restore.
+        The marker is one downgrade still in force. A different seq
+        leaves it armed. Any mode other than that semi_auto, including
+        a later change that did not go through ``_on_mode_changed``,
+        clears it and does not restore. A halt from that same timeout
+        is cleared only when the own ledger is at the expected target.
+        A normal timeout does not look at the ledger.
 
         Writes auto directly. ``_apply_mode_switch`` would refuse a
         headless bot whose ``allow_live_override`` is false, which is
@@ -13051,17 +13079,16 @@ class BacktestApp:
         if self._trading_mode != "semi_auto":
             self._fill_timeout_restore_marker = None
             return
-        marker_seq, marker_action = marker
+        marker_seq = marker.seq
+        marker_action = marker.action
         if str(getattr(fill, "seq_no", "") or "").strip() != marker_seq:
             return
+        if marker.halted_by_timeout:
+            self._recover_halted_fill_timeout(
+                marker, fill, fill_record, entry_price_accepted)
+            return
         self._fill_timeout_restore_marker = None
-        self._trading_mode = "auto"
-        self._live_runner.trading_mode = "auto"
-        self._live_runner.broker.trade_source = _mode_to_source("auto")
-        mode_var = getattr(self, "trading_mode_var", None)
-        if mode_var is not None:
-            label = getattr(self, "_mode_key_to_combo", {}).get("auto", "auto")
-            mode_var.set(label)
+        self._write_restored_mode("auto")
         self._live_log_msg(
             f"成交回報已到，恢復全自動 Fill arrived, restored to auto: "
             f"{marker_action} seq={marker_seq}",
@@ -13072,17 +13099,144 @@ class BacktestApp:
             "FILL_TIMEOUT_RESTORED",
             f"{marker_action} seq={marker_seq} deal row → auto",
         )
-        try:
-            self._live_runner._auto_save_session()
-        except Exception as exc:
-            _log(f"FILL TIMEOUT RESTORED: session save failed: "
-                 f"[{type(exc).__name__}] {exc}")
+        self._save_fill_timeout_restore("FILL TIMEOUT RESTORED")
         if _discord and _discord.enabled:
             try:
                 _discord.fill_timeout_restored(marker_action, marker_seq)
             except Exception as exc:
                 _log(f"FILL TIMEOUT RESTORED: Discord notify failed: "
                      f"[{type(exc).__name__}] {exc}")
+
+    def _write_restored_mode(self, mode: str) -> None:
+        """Write the mode the timeout left. Not ``_apply_mode_switch``."""
+        self._trading_mode = mode
+        self._live_runner.trading_mode = mode
+        self._live_runner.broker.trade_source = _mode_to_source(mode)
+        mode_var = getattr(self, "trading_mode_var", None)
+        if mode_var is not None:
+            label = getattr(self, "_mode_key_to_combo", {}).get(mode, mode)
+            mode_var.set(label)
+
+    def _save_fill_timeout_restore(self, label: str) -> None:
+        try:
+            self._live_runner._auto_save_session()
+        except Exception as exc:
+            _log(f"{label}: session save failed: [{type(exc).__name__}] {exc}")
+
+    def _own_ledger_position(self) -> int | None:
+        """Own position through ``_position_log``, or None if unproven."""
+        raw = self._position_log("position")
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return None
+        return raw
+
+    def _recover_halted_fill_timeout(
+            self, marker, fill, fill_record, entry_price_accepted) -> None:
+        """Clear this timeout's halt when the own ledger matches the target.
+
+        An entry is decided only after ``try_set_real_entry_price``
+        (``entry_price_accepted is None`` on the earlier call). No order
+        is sent from here.
+        """
+        if marker.action == "entry" and entry_price_accepted is None:
+            return
+        why = self._halted_recovery_refusal(
+            marker, fill, fill_record, entry_price_accepted)
+        self._fill_timeout_restore_marker = None
+        guard = self._trading_guard
+        if why or not guard.clear_halt_for_reason(marker.halt_reason):
+            self._refuse_fill_timeout_recovery(
+                marker, why or "halt is not this timeout")
+            return
+        if marker.action == "entry":
+            guard.real_entry_confirmed = True
+        self._write_restored_mode(marker.prior_mode)
+        pos = fill_record.get("bot_position_after")
+        text = f"{marker.action} seq={marker.seq} own={pos} → auto, halt cleared"
+        self._live_log_msg(
+            f"成交回報已到，解除停機並恢復全自動 Fill arrived, halt cleared: {text}",
+            "status",
+        )
+        _log(f"FILL TIMEOUT RECOVERED: {text}")
+        self._log_order_decision("FILL_TIMEOUT_RECOVERED", text)
+        self._save_fill_timeout_restore("FILL TIMEOUT RECOVERED")
+        if _discord and _discord.enabled:
+            try:
+                _discord.fill_timeout_restored(
+                    marker.action, marker.seq, halt_cleared=True)
+            except Exception as exc:
+                _log(f"FILL TIMEOUT RECOVERED: Discord notify failed: "
+                     f"[{type(exc).__name__}] {exc}")
+
+    def _halted_recovery_refusal(
+            self, marker, fill, fill_record, entry_price_accepted) -> str:
+        """Why this halted timeout stays halted, or "" when it may lift."""
+        if getattr(fill, "qty", None) != 1:
+            return "qty != 1"
+        if not isinstance(fill_record, dict):
+            return "own fill did not move the ledger"
+        if str(fill_record.get("order_seq") or "").strip() != marker.seq:
+            return "own fill did not move the ledger"
+        own = self._own_ledger_position()
+        if own is None or fill_record.get("bot_position_after") != own:
+            return "own fill did not move the ledger"
+        if marker.action == "exit":
+            if own != 0:
+                return "own position is not the target"
+        else:
+            if marker.own_before is None:
+                return "own position before the timeout is unknown"
+            side = fill_record.get("side")
+            sign = 1 if side == "BUY" else -1 if side == "SELL" else None
+            if sign is None or own != marker.own_before + sign:
+                return "own position is not the target"
+        guard = self._trading_guard
+        if not guard.halted or guard.halt_reason != marker.halt_reason:
+            return "halt is not this timeout"
+        if marker.action != "entry":
+            return ""
+        broker = self._live_runner.broker if self._live_runner is not None else None
+        size = getattr(broker, "position_size", 0) if broker is not None else 0
+        if isinstance(size, bool) or not isinstance(size, (int, float)) or size <= 0:
+            return "sim is flat"
+        price = getattr(broker, "real_entry_price", 0) if broker is not None else 0
+        price_set = (
+            not isinstance(price, bool)
+            and isinstance(price, (int, float))
+            and price != 0
+        )
+        if entry_price_accepted is not True and not price_set:
+            return "real entry price was not accepted"
+        return ""
+
+    def _refuse_fill_timeout_recovery(self, marker, why: str) -> None:
+        """Stay halted and semi_auto. The recovery path sends no order."""
+        _log(f"FILL TIMEOUT RECOVERY REFUSED: {why}")
+        self._log_order_decision(
+            "FILL_TIMEOUT_RECOVERY_REFUSED",
+            f"{marker.action} seq={marker.seq} {why}",
+        )
+        self._live_log_msg(
+            f"成交超時無法恢復 Fill timeout not recovered: "
+            f"{marker.action} seq={marker.seq} ({why})",
+            "status",
+        )
+        if not (_discord and _discord.enabled):
+            return
+        notify = getattr(_discord, "notify", None)
+        if not callable(notify):
+            return
+        try:
+            notify(
+                "⚠️ **成交超時無法恢復 Fill Timeout Not Recovered** "
+                f"({marker.action}, seq `{marker.seq}`)\n"
+                f"{why}\n"
+                "停機未解除，維持半自動 Still halted, staying semi-auto.",
+                priority=True,
+            )
+        except Exception as exc:
+            _log(f"FILL TIMEOUT RECOVERY REFUSED: Discord notify failed: "
+                 f"[{type(exc).__name__}] {exc}")
 
     def _cancel_resting_order_by_seq(self, seq_no: str) -> bool:
         """CancelOrderBySeqNo for a timed-out resting ROD limit.
@@ -13193,13 +13347,38 @@ class BacktestApp:
                 result.new_trading_mode)
         self.trading_mode_var.set("\u26a0 半自動 Semi-Auto (降級 downgraded)")
         # One marker, and only for the downgrade that just left auto.
-        # A second timeout, a resumed book, or a blank seq clears it
-        # instead of pointing the restore at a different order.
+        # A second timeout, a resumed book, a blank seq, or a rejection
+        # clears it instead of pointing the restore at a different order.
         existing_marker = getattr(self, "_fill_timeout_restore_marker", None)
-        if (prior_mode == "auto" and result.restorable
-                and existing_marker is None):
-            self._fill_timeout_restore_marker = (
-                result.order_seq, result.action_type)
+        seq = str(getattr(result, "order_seq", "") or "").strip()
+        resumed = bool(getattr(self._fill_poller, "_resumed", False))
+        # Normal live timeout: restorable, no halt. Shared-book and
+        # limit-exit timeouts halt; arm those only for a real timeout
+        # with a seq that was not a resumed poll. A rejection never arms.
+        halted = (
+            bool(getattr(result, "position_unknown", False))
+            and source == "timeout"
+            and bool(seq)
+            and not resumed
+        )
+        if (prior_mode == "auto" and existing_marker is None
+                and (result.restorable or halted)):
+            own_before = None
+            halt_reason = ""
+            kind = ""
+            if halted:
+                own_before = self._own_ledger_position()
+                halt_reason = str(self._trading_guard.halt_reason or "")
+                kind = str(getattr(result, "unknown_kind", "") or "")
+            self._fill_timeout_restore_marker = FillRecoveryMarker(
+                seq=seq,
+                action=str(result.action_type),
+                prior_mode=prior_mode,
+                halted_by_timeout=halted,
+                halt_reason=halt_reason,
+                kind=kind,
+                own_before=own_before,
+            )
         else:
             self._fill_timeout_restore_marker = None
 

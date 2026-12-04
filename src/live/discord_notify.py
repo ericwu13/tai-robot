@@ -554,18 +554,22 @@ class DiscordNotifier:
             priority=True,
         )
 
-    def fill_timeout_restored(self, action_type: str, order_seq: str) -> None:
+    def fill_timeout_restored(self, action_type: str, order_seq: str, *,
+                              halt_cleared: bool = False) -> None:
         """The timed-out order's own deal row arrived; auto is back.
 
         Sibling of :meth:`fill_timeout_downgrade`. Not :meth:`mode_switched`:
         that notice is an operator hot-swap, and this one names the order.
+        ``halt_cleared`` adds the note when that timeout had halted the guard.
         """
+        note = "\n停機已解除 halt cleared" if halt_cleared else ""
         self._send(
             f"{self._header()}\n"
             f"✅ **成交超時已恢復 Fill Timeout Restored** "
             f"({action_type}, seq `{order_seq}`)\n"
             f"該筆成交回報已到，已恢復全自動 "
-            f"That order's fill arrived; restored to auto",
+            f"That order's fill arrived; restored to auto"
+            f"{note}",
             priority=True,
         )
 

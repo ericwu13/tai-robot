@@ -222,9 +222,10 @@ class TradingGuard:
 
         Blocks every real order. ``real_entry_confirmed`` is cleared, so
         not even a FORCE_CLOSE (which bypasses ``halted``) can send a
-        close that might offset another bot's position. Cleared only by
-        a new deploy (``reset()``) or :meth:`clear_halt` after a person
-        has checked the account.
+        close that might offset another bot's position. Cleared by a new
+        deploy (``reset()``), :meth:`clear_halt` after a person has
+        checked the account, or :meth:`clear_halt_for_reason` when this
+        same reason's own late fill proves the position.
         """
         self.halted = True
         self.halt_reason = reason
@@ -255,6 +256,18 @@ class TradingGuard:
         """Manual reset of halted state after human verification."""
         self.halted = False
         self.halt_reason = ""
+
+    def clear_halt_for_reason(self, reason: str) -> bool:
+        """Clear the halt only when ``halt_reason`` is still ``reason``.
+
+        Returns True when this call cleared it. A different reason stays
+        halted. The fill-timeout recovery path is the only caller.
+        """
+        if self.halt_reason != reason:
+            return False
+        self.halted = False
+        self.halt_reason = ""
+        return True
 
     # ── Session resume reconciliation (issue #79) ──
 
