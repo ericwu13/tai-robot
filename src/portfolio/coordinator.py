@@ -196,6 +196,7 @@ class PortfolioCoordinator:
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
         self._operator_stop_flatten_sent: bool = False
+        self._stop_halt_alerted: bool = False
         self.alerts: list[str] = []
         self._discord_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
@@ -804,6 +805,25 @@ class PortfolioCoordinator:
                 (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
             )
 
+    def _alert_stop_halted(self, moment: datetime | None = None) -> None:
+        """Operator STOP while halted: one priority alert, no order."""
+        if self._stop_halt_alerted:
+            return
+        self._stop_halt_alerted = True
+        msg = (
+            "[PORTFOLIO] STOP while halted: no order, position left for the operator "
+            f"(book {self.current_real_net_qty:+d}). {self.guard.halt_reason}"
+        )
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+        notify = self._discord_notify
+        if callable(notify):
+            try:
+                notify(msg)
+            except Exception:
+                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
+        self.persist_state(now=moment)
+
     def _alert_left_for_operator(self, moment: datetime) -> None:
         """Halted at session end: one Discord alert per session, no order."""
         key = self._session_end_marker(moment)
@@ -1197,11 +1217,13 @@ class PortfolioCoordinator:
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
 
-        # Automatic paths send nothing while halted. An operator STOP still
-        # flattens, but not on top of an in-flight order: that fill is waited
-        # out and the flatten is sent afterwards.
-        if not keep_position:
+        # A halt blocks every automatic order, including this flatten.
+        # An in-flight entry is not stacked under a second order; the STOP
+        # loop waits it out and only then flattens, if the halt has cleared.
+        if not keep_position and not self.guard.halted:
             self.flatten_for_operator_stop(now=moment)
+        elif not keep_position and self.guard.halted:
+            self._alert_stop_halted(moment)
 
         return self.persist_state(now=moment)
 

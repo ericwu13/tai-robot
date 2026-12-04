@@ -988,8 +988,9 @@ class TestMustFixes:
         assert stopped.rebalance(price_hint=41000, now=datetime(2026, 12, 3, 10, 0)) is None
         assert sent == []
         stopped.stop_all(keep_position=False)
-        assert any(it.target_net_qty == 0 for it in sent)
-        assert stopped.current_real_net_qty == 0
+        assert sent == []
+        assert stopped.current_real_net_qty == 1
+        assert any("STOP while halted" in msg for msg in stopped.alerts)
 
     def test_halted_session_end_leaves_position_and_alerts_once(self, tmp_path):
         def _case(broker: int, name: str) -> None:
@@ -1433,6 +1434,208 @@ class TestMustFixes:
             else:
                 assert restarted.guard.halted is True
                 assert "position_unknown" in restarted.guard.halt_reason
+
+    def _auto_stop_coord(self, tmp_path, executor, *, name: str):
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name=name,
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec(name, "AlwaysLong1m", execution_mode="real")],
+            sleeves={name: runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="auto",
+            net_broker_executor=executor,
+        )
+        coord.start_all()
+        coord._last_price = 41000
+        return coord
+
+    def test_stop_while_halted_sends_nothing_and_alerts(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        notes: list[str] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ-FLAT"
+
+        coord = self._auto_stop_coord(tmp_path, _exec, name="haltstop")
+        coord._discord_notify = notes.append
+        coord.current_real_net_qty = 1
+        coord.guard.on_position_unknown("position_unknown")
+        before = len(coord.alerts)
+        coord.stop_all(keep_position=False)
+        assert sent == []
+        assert service_operator_stop(coord, now=1.0, deadline=11.0) == "done"
+        assert coord.current_real_net_qty == 1
+        assert len(coord.alerts) == before + 1
+        assert "STOP while halted" in coord.alerts[-1]
+        assert notes == [coord.alerts[-1]]
+        wiring = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+        alert_at = wiring.find("def _discord_alert")
+        assert "priority=True" in wiring[alert_at:alert_at + 500]
+        text = Path("src/portfolio/coordinator.py").read_text(encoding="utf-8")
+        stop_at = text.find("def stop_all")
+        nxt = text.find("\n    def ", stop_at + 1)
+        body = text[stop_at:nxt]
+        assert "and not self.guard.halted" in body
+
+    def test_stop_entry_fill_then_flatten_then_finish(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        steps: list[str] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            steps.append(f"sent {intent.buy_sell} {intent.qty}")
+            return "SEQ-FLAT"
+
+        coord = self._auto_stop_coord(tmp_path, _exec, name="order")
+        entry = NetOrderIntent(
+            symbol="TMF00", current_net_qty=0, target_net_qty=1, delta_qty=1,
+            buy_sell="BUY", qty=1, is_risk_reducing=False, price_hint=41000,
+        )
+        coord._arm_pending("SEQ-ENTRY", entry, datetime(2026, 12, 3, 9, 5))
+        deadline = 100.0
+        coord.stop_all(keep_position=False)
+        assert sent == []
+        assert service_operator_stop(coord, now=90.0, deadline=deadline) == "wait"
+        steps.append("wait")
+        assert coord.note_seq_fill("SEQ-ENTRY", 41000) is True
+        steps.append("entry filled")
+        assert coord.current_real_net_qty == 1
+        assert service_operator_stop(coord, now=91.0, deadline=deadline) == "wait"
+        steps.append("flatten armed")
+        assert len(sent) == 1 and sent[0].buy_sell == "SELL" and sent[0].qty == 1
+        assert coord.note_seq_fill("SEQ-FLAT", 40990) is True
+        steps.append("flatten filled")
+        assert coord.current_real_net_qty == 0
+        assert service_operator_stop(coord, now=92.0, deadline=deadline) == "done"
+        steps.append("finish")
+        assert steps == [
+            "wait",
+            "entry filled",
+            "sent SELL 1",
+            "flatten armed",
+            "flatten filled",
+            "finish",
+        ]
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["current_real_net_qty"] == 0
+        loop = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+        stop_at = loop.find("def _fast_tick")
+        finish_at = loop.find('driver.finish(EXIT_OK, "stopped by STOP file or signal")', stop_at)
+        assert loop.find("service_operator_stop", stop_at) < finish_at
+        assert "FillPoller.FILL_POLL_TIMEOUT" in loop[stop_at:finish_at]
+
+    def test_stop_entry_fill_while_halted_does_not_flatten(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        notes: list[str] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ-FLAT"
+
+        coord = self._auto_stop_coord(tmp_path, _exec, name="haltfill")
+        coord._discord_notify = notes.append
+        entry = NetOrderIntent(
+            symbol="TMF00", current_net_qty=0, target_net_qty=1, delta_qty=1,
+            buy_sell="BUY", qty=1, is_risk_reducing=False, price_hint=41000,
+        )
+        coord._arm_pending("SEQ-ENTRY", entry, datetime(2026, 12, 3, 9, 5))
+        coord.guard.on_position_unknown("position_unknown")
+        coord.stop_all(keep_position=False)
+        deadline = 100.0
+        assert service_operator_stop(coord, now=90.0, deadline=deadline) == "wait"
+        assert coord.note_seq_fill("SEQ-ENTRY", 41000) is True
+        assert coord.current_real_net_qty == 1
+        assert service_operator_stop(coord, now=91.0, deadline=deadline) == "done"
+        assert sent == []
+        assert notes
+        assert "STOP while halted" in notes[0]
+        assert coord.guard.halted is True
+
+    def test_stop_entry_timeout_saves_target_for_restart(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ-FLAT"
+
+        coord = self._auto_stop_coord(tmp_path, _exec, name="timeout")
+        entry = NetOrderIntent(
+            symbol="TMF00", current_net_qty=0, target_net_qty=1, delta_qty=1,
+            buy_sell="BUY", qty=1, is_risk_reducing=False, price_hint=41000,
+        )
+        coord._arm_pending("SEQ-ENTRY", entry, datetime(2026, 12, 3, 9, 5))
+        coord.stop_all(keep_position=False)
+        assert service_operator_stop(coord, now=10.0, deadline=10.0) == "expired"
+        assert sent == []
+        blob = (tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8")
+        raw = json.loads(blob)
+        assert raw["current_real_net_qty"] == 0
+        assert raw["pending_target_net"] == 1
+        assert raw["trading_guard"]["fill_pending"] is True
+
+        for broker, expect in ((0, "resumed"), (1, "resumed"), (2, "halted"), (-1, "halted")):
+            case = tmp_path / f"b3-{broker}"
+            port = case / "portfolio"
+            port.mkdir(parents=True)
+            (port / STATE_FILENAME).write_text(blob, encoding="utf-8")
+            sleeve = LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(case / "live"), bot_name="timeout",
+            )
+            restarted = PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, enable_regime_overlay=False,
+                ),
+                specs=[SleeveSpec("timeout", "AlwaysLong1m", execution_mode="real")],
+                sleeves={"timeout": sleeve},
+                state_dir=port,
+                execution_mode="auto",
+            )
+            assert restarted.start_all(broker_net_qty=broker, oi_known=True) == expect
+            if expect == "resumed":
+                assert restarted.current_real_net_qty == broker
+                assert restarted.guard.halted is False
+            else:
+                assert restarted.guard.halted is True
+
+        # The flatten itself is sent, then the same bound expires before it confirms.
+        flat = self._auto_stop_coord(tmp_path / "flat", _exec, name="timeout")
+        flat._arm_pending("SEQ-ENTRY", entry, datetime(2026, 12, 3, 9, 5))
+        flat.stop_all(keep_position=False)
+        assert service_operator_stop(flat, now=90.0, deadline=100.0) == "wait"
+        assert flat.note_seq_fill("SEQ-ENTRY", 41000) is True
+        assert service_operator_stop(flat, now=91.0, deadline=100.0) == "wait"
+        assert service_operator_stop(flat, now=100.0, deadline=100.0) == "expired"
+        flat_blob = (tmp_path / "flat" / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8")
+        flat_raw = json.loads(flat_blob)
+        assert flat_raw["current_real_net_qty"] == 1
+        assert flat_raw["pending_target_net"] == 0
+        assert flat_raw["trading_guard"]["fill_pending"] is True
+        case = tmp_path / "flat-restart"
+        port = case / "portfolio"
+        port.mkdir(parents=True)
+        (port / STATE_FILENAME).write_text(flat_blob, encoding="utf-8")
+        sleeve = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(case / "live"), bot_name="timeout",
+        )
+        restarted = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec("timeout", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"timeout": sleeve},
+            state_dir=port,
+            execution_mode="auto",
+        )
+        assert restarted.start_all(broker_net_qty=0, oi_known=True) == "resumed"
+        assert restarted.current_real_net_qty == 0
 
     def test_restore_without_pending_order_clears_fill_pending(self, tmp_path):
         runner = LiveRunner(
