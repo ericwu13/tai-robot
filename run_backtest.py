@@ -1772,6 +1772,8 @@ class FillRecoveryMarker:
     halted_by_timeout: bool
     halt_reason: str
     own_before: int | None
+    # Seqs already registered and not yet filled when the timeout armed.
+    unsettled_seqs: tuple[str, ...] = ()
 
 
 class BacktestApp:
@@ -13153,6 +13155,20 @@ class BacktestApp:
                 _log(f"FILL TIMEOUT RECOVERED: Discord notify failed: "
                      f"[{type(exc).__name__}] {exc}")
 
+    def _other_own_order_in_flight(self, marker) -> bool:
+        """True when an own order registered after the timeout is unfilled.
+
+        A manual close goes out through ``_send_real_order``, which
+        registers its seq. Its deal row has not arrived yet, so lifting
+        the halt would leave auto exposed to that later fill.
+        """
+        current = self._position_log("unsettled_order_seqs")
+        if not isinstance(current, tuple):
+            return False
+        known = set(marker.unsettled_seqs)
+        return any(
+            seq != marker.seq and seq not in known for seq in current)
+
     def _halted_recovery_refusal(
             self, marker, fill, fill_record, entry_price_accepted) -> str:
         """Why this halted timeout stays halted, or "" when every check passed."""
@@ -13160,6 +13176,8 @@ class BacktestApp:
             return "qty != 1"
         if not isinstance(fill_record, dict):
             return "own fill did not move the ledger"
+        if self._other_own_order_in_flight(marker):
+            return "another own order is in flight"
         after = fill_record.get("bot_position_after")
         if marker.action == "exit":
             target = 0
@@ -13340,20 +13358,22 @@ class BacktestApp:
                 and (result.restorable or halted)):
             own_before = None
             halt_reason = ""
+            unsettled: tuple[str, ...] = ()
             if halted:
                 halt_reason = str(self._trading_guard.halt_reason or "")
-                try:
-                    pos = getattr(self, "_position_ledger", None).position
-                except Exception:  # noqa: BLE001 — unproven own position
-                    pos = None
-                if isinstance(pos, int) and not isinstance(pos, bool):
-                    own_before = pos
+                raw = self._position_log("own_position")
+                if isinstance(raw, int) and not isinstance(raw, bool):
+                    own_before = raw
+                seqs = self._position_log("unsettled_order_seqs")
+                if isinstance(seqs, tuple):
+                    unsettled = seqs
             self._fill_timeout_restore_marker = FillRecoveryMarker(
                 seq=seq,
                 action=str(result.action_type),
                 halted_by_timeout=halted,
                 halt_reason=halt_reason,
                 own_before=own_before,
+                unsettled_seqs=unsettled,
             )
         else:
             self._fill_timeout_restore_marker = None
