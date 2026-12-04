@@ -613,7 +613,7 @@ def test_structural_only_skips_d12_when_the_month_slot_is_used(
 
     Divert would refuse the used slot and clear the flag before the
     gate. The flag stays set here. Dropping ``structural_only`` from
-    ``_lane_blocks_d12`` skips the sample-floor return.
+    ``saturday_sample_decision`` skips the sample-floor return.
     """
     from src.evolution.structural_lane import (
         lane_config_from_settings, reserve_structural_slot)
@@ -650,6 +650,33 @@ def test_structural_only_skips_d12_when_the_month_slot_is_used(
     assert calls == []
     assert "waiting for sample" in _chat_text(app)
     assert len(load_ledger(ledger).get("slots") or []) == 1
+
+
+def test_saturday_sample_decision_table():
+    """The one Saturday gate. Values match the bb9c8c0 behaviour."""
+    common = dict(
+        min_design=30, fallback_on=True, has_strategy=True,
+        structural_only=False, lane_on=True, memory_on=True,
+    )
+    cases = {
+        "thin": (dict(auto_run=True, live_trades=12), dict(
+            defer_d12=True, run_memory=True, master_skip=False, launch=False)),
+        "above_floor": (dict(auto_run=True, live_trades=31, lane_on=False), dict(
+            defer_d12=False, run_memory=True, master_skip=False, launch=False)),
+        "structural_only": (dict(
+            auto_run=True, live_trades=12, structural_only=True), dict(
+            defer_d12=False, run_memory=False, master_skip=True, launch=False)),
+        "lane_launch": (dict(auto_run=True, live_trades=31), dict(
+            defer_d12=False, run_memory=True, master_skip=False, launch=True)),
+        "manual": (dict(auto_run=False, live_trades=31), dict(
+            defer_d12=False, run_memory=True, master_skip=False, launch=False)),
+        "fallback_off": (dict(
+            auto_run=True, live_trades=12, fallback_on=False), dict(
+            defer_d12=False, run_memory=False, master_skip=True, launch=False)),
+    }
+    for name, (over, expect) in cases.items():
+        got = rb.saturday_sample_decision(**{**common, **over})
+        assert got == expect, name
 
 
 def test_manual_run_does_not_launch_the_lane_on_a_free_slot(
