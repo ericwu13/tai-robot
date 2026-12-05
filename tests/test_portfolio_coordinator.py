@@ -457,7 +457,7 @@ class TestPureOverlayAndNettingMath:
 
 
 class TestCoordinatorEndToEndLiveSimulation:
-    def _make_coord(self, tmp_path: Path, specs: list[SleeveSpec], strat_map: dict[str, BacktestStrategy], *, mode="auto", risk_cfg=None, executor=None):
+    def _make_coord(self, tmp_path: Path, specs: list[SleeveSpec], strat_map: dict[str, BacktestStrategy], *, mode="auto", risk_cfg=None, executor=None, book_fill: bool = True):
         cfg = risk_cfg or PortfolioRiskConfig(
             symbol="TMF00", point_value=10, max_net_lots=2, daily_loss_limit_ntd=5000,
             enable_regime_overlay=False,
@@ -477,7 +477,9 @@ class TestCoordinatorEndToEndLiveSimulation:
             if executor is None:
                 return None
             seq = executor(intent)
-            if seq is not None and mode == "auto":
+            # book_fill False keeps the accept pending. The book moves only
+            # on note_seq_fill / a fresh OpenInterest read.
+            if seq is not None and mode == "auto" and book_fill:
                 holder["coord"].acknowledge_simulated_fill()
             return seq
 
@@ -628,7 +630,10 @@ class TestCoordinatorEndToEndLiveSimulation:
         assert coord.current_real_net_qty == 1
 
         # Tick hits SL=40900 -> triggers tick exit and net flatten to 0 immediately!
-        exit_intent = coord.on_tick(40895, qty=5, bid=40895, ask=40900, tick_dt="2026-12-01 09:00:30")
+        exit_intent = coord.on_tick(
+            40895, qty=5, bid=40895, ask=40900, tick_dt="2026-12-01 09:00:30",
+            now=datetime(2026, 12, 1, 9, 0, 30),
+        )
         assert exit_intent is not None
         assert exit_intent.buy_sell == "SELL"
         assert coord.current_real_net_qty == 0
@@ -1863,3 +1868,159 @@ class TestMustFixes:
         observe = text.find("def _observe_portfolio_loss")
         assert observe != -1 and "_observe_portfolio_loss()" in text[ui:ui + 500]
         assert "observe_portfolio_broker_loss(" in text[observe:observe + 700]
+
+
+def _live_long(tmp_path, sent: list, *, name: str = "s"):
+    """Auto coordinator whose accept does not book the fill."""
+
+    def _exec(intent: NetOrderIntent) -> str:
+        sent.append(intent)
+        return f"SEQ-{len(sent)}"
+
+    spec = SleeveSpec(name, "AlwaysLong1m", family="pullback_long", execution_mode="real")
+    return TestCoordinatorEndToEndLiveSimulation()._make_coord(
+        tmp_path, [spec], {name: _AlwaysLong1m()}, executor=_exec, book_fill=False,
+    )
+
+
+def _fill_entry(coord, when: datetime) -> None:
+    seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(seq, 41000, now=when) is True
+    assert coord.current_real_net_qty == 1
+
+
+class TestSessionEndLatchAndReversal:
+    def test_rejected_session_flatten_is_resent(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _live_long(tmp_path, sent)
+        opened = datetime(2026, 12, 3, 9, 0)
+        assert coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        ) is not None
+        _fill_entry(coord, opened)
+        sent.clear()
+        close = datetime(2026, 12, 3, 13, 43)
+        first = coord.on_1m_bar(
+            Bar("TMF00", close, 41000, 41010, 40990, 41005, 40, 60), now=close,
+        )
+        assert first is not None and first.buy_sell == "SELL" and first.qty == 1
+        assert first.target_net_qty == 0
+        assert coord.current_real_net_qty == 1
+        assert coord._session_end_flattened_key == ""
+        assert coord.on_regime_poll(now=close) is None
+        assert len(sent) == 1
+        assert coord.note_order_rejected(coord._pending_order["seq"], now=close) is True
+        again = coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44))
+        assert again is not None and again.buy_sell == "SELL" and again.target_net_qty == 0
+        assert len(sent) == 2
+
+    def test_session_flatten_timeout_is_resent_and_a_fill_latches(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from scripts.run_portfolio import advance_portfolio_fill_poll
+
+        sent: list[NetOrderIntent] = []
+        coord = _live_long(tmp_path, sent)
+        opened = datetime(2026, 12, 3, 9, 0)
+        coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        _fill_entry(coord, opened)
+        sent.clear()
+        close = datetime(2026, 12, 3, 13, 43)
+        first = coord.on_regime_poll(now=close)
+        assert first is not None and first.target_net_qty == 0
+        seq = coord._pending_order["seq"]
+        poller = FillPoller(coord.guard, timeout=10)
+        assert poller.start("exit", 1, order_seq=seq).type == "start_polling"
+        poller._start_time = 0
+        assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+        assert coord.guard.halted is False
+        assert coord._pending_order is None
+        assert coord._session_end_flattened_key == ""
+        resent = coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44))
+        assert resent is not None and resent.buy_sell == "SELL" and resent.qty == 1
+        assert coord.note_seq_fill(coord._pending_order["seq"], 40990, now=close) is True
+        assert coord.current_real_net_qty == 0
+        assert coord.on_regime_poll(now=close) is None
+        assert coord._session_end_flattened_key.endswith("|flatten")
+        assert len(sent) == 2
+
+    def test_halted_session_end_does_not_retry(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _live_long(tmp_path, sent)
+        opened = datetime(2026, 12, 3, 9, 0)
+        coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        _fill_entry(coord, opened)
+        sent.clear()
+        coord.guard.on_position_unknown("position_unknown")
+        close = datetime(2026, 12, 3, 13, 43)
+        assert coord.on_regime_poll(now=close) is None
+        assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
+        assert sent == []
+        assert sum("left for the operator" in msg for msg in coord.alerts) == 1
+
+    def test_halted_ticks_write_state_at_most_once(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _live_long(tmp_path, sent)
+        coord.guard.on_position_unknown("position_unknown")
+        coord.persist_state(now=datetime(2026, 12, 3, 10, 0))
+        writes = {"n": 0}
+        real = coord.persist_state
+
+        def _count(*args, **kwargs):
+            writes["n"] += 1
+            return real(*args, **kwargs)
+
+        coord.persist_state = _count
+        for minute in range(5):
+            assert coord.on_tick(
+                41000, qty=1, tick_dt=f"2026-12-03 10:0{minute}:00",
+                now=datetime(2026, 12, 3, 10, minute),
+            ) is None
+        assert writes["n"] <= 1
+        assert sent == []
+
+    def test_reversal_closes_before_it_opens(self, tmp_path):
+        from scripts.run_portfolio import portfolio_order_new_close
+
+        def _case(book: int, side: OrderSide, name: str) -> None:
+            sent: list[NetOrderIntent] = []
+
+            def _exec(intent: NetOrderIntent) -> str:
+                sent.append(intent)
+                return f"SEQ-{name}-{len(sent)}"
+
+            spec = SleeveSpec(name, "leg", family="pullback_long", execution_mode="real")
+            strat = _AlwaysLong1m() if side == OrderSide.LONG else _AlwaysShort1m()
+            coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+                tmp_path / name, [spec], {name: strat}, executor=_exec, book_fill=False,
+            )
+            runner = coord.sleeves[name]
+            runner.broker.position_size = 1
+            runner.broker.position_side = side
+            coord.current_real_net_qty = book
+            moment = datetime(2026, 12, 3, 10, 0)
+            first = coord.rebalance(now=moment, price_hint=41000)
+            assert first is not None
+            assert first.qty == 1 and first.target_net_qty == 0
+            assert abs(first.delta_qty) == 1
+            assert portfolio_order_new_close(book, 0) == 1
+            assert all(order.qty != 2 for order in sent)
+            assert coord.rebalance(now=moment, price_hint=41000) is None
+            assert len(sent) == 1
+            assert coord.note_order_rejected(coord._pending_order["seq"], now=moment) is True
+            retry = coord.rebalance(now=moment, price_hint=41000)
+            assert retry is not None and retry.target_net_qty == 0
+            assert all(order.target_net_qty == 0 for order in sent)
+            assert coord.note_seq_fill(coord._pending_order["seq"], 41000, now=moment) is True
+            assert coord.current_real_net_qty == 0
+            opened = coord.rebalance(now=datetime(2026, 12, 3, 10, 1), price_hint=41000)
+            assert opened is not None and opened.qty == 1
+            assert opened.target_net_qty == (1 if side == OrderSide.LONG else -1)
+            assert portfolio_order_new_close(0, opened.target_net_qty) == 0
+            assert all(order.qty != 2 for order in sent)
+
+        _case(1, OrderSide.SHORT, "to_short")
+        _case(-1, OrderSide.LONG, "to_long")
