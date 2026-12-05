@@ -1,0 +1,927 @@
+"""Single-SKCOM Multi-Sleeve Portfolio Coordinator CLI.
+
+Runs N strategy sleeves inside ONE process on ONE market-data stream:
+  - ``--mode replay --replay-csv <bars.csv>``:
+      Deterministic historical simulation proving internal netting, same-strategy
+      dedup, Mode B Regime Overlay, estimated round-trip cost savings, and
+      per-sleeve vs consolidated net P&L.
+  - ``--mode paper|auto``:
+      Live single-SKCOM runner hooking ONE Capital API quote/reply/order session
+      (via ``HeadlessBotApp``) to ``PortfolioCoordinator`` so 1 login replaces
+      N separate bot processes.
+  - ``--status``:
+      Print the latest atomic ``portfolio_state.json`` snapshot.
+
+Usage::
+    python -m scripts.run_portfolio --config portfolio.yaml --mode replay --replay-csv data/bars_1m.csv
+    python -m scripts.run_portfolio --config portfolio.yaml --mode paper
+    python -m scripts.run_portfolio --config portfolio.yaml --status
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from src.ai.code_sandbox import load_strategy_from_source
+from src.backtest.data_loader import load_bars_from_csv
+from src.live.live_runner import LiveRunner
+from src.portfolio.config_loader import load_portfolio_config
+from src.portfolio.coordinator import STATE_FILENAME, PortfolioCoordinator
+from src.portfolio.models import NetOrderIntent, SleeveSpec
+
+logger = logging.getLogger("tai_robot.run_portfolio")
+
+
+def build_strategy_catalog(strategies_dir: str | os.PathLike = "") -> dict[str, type]:
+    """Build class-name & display-name catalog from built-ins + strategies/*.py."""
+    import importlib
+    from src.backtest.engine import BacktestStrategy
+
+    catalog: dict[str, type] = {}
+
+    def _register(cls: type) -> None:
+        catalog[cls.__name__] = cls
+        dn = getattr(cls, "display_name", "")
+        if dn:
+            catalog[dn] = cls
+
+    # 1. Built-in DEPV2
+    try:
+        from dynamic_exit_pullback_strategy_v2 import DynamicExitPullbackStrategyV2
+        _register(DynamicExitPullbackStrategyV2)
+    except Exception:
+        pass
+
+    # 2. Built-in BacktestStrategy examples (src/strategy/examples/*.py)
+    examples_dir = _REPO_ROOT / "src" / "strategy" / "examples"
+    if examples_dir.is_dir():
+        for p in sorted(examples_dir.glob("*.py")):
+            if p.name.startswith("_"):
+                continue
+            try:
+                mod = importlib.import_module(f"src.strategy.examples.{p.stem}")
+                for obj in vars(mod).values():
+                    if (
+                        isinstance(obj, type)
+                        and issubclass(obj, BacktestStrategy)
+                        and obj is not BacktestStrategy
+                    ):
+                        _register(obj)
+            except Exception:
+                continue
+
+    # 3. External strategies/*.py directory
+    if strategies_dir and os.path.isdir(strategies_dir):
+        for p in sorted(Path(strategies_dir).glob("*.py")):
+            if p.name.startswith("_"):
+                continue
+            try:
+                cls = load_strategy_from_source(p.read_text(encoding="utf-8"))
+                _register(cls)
+            except Exception:
+                continue
+    return catalog
+
+
+def build_coordinator_from_config(
+    config_path: str | os.PathLike,
+    *,
+    mode_override: str = "",
+    strategy_catalog: dict[str, type] | None = None,
+    net_broker_executor=None,
+) -> PortfolioCoordinator:
+    """Instantiate all configured sleeves and return a ready PortfolioCoordinator."""
+    risk_cfg, specs, regime_cfg, opts = load_portfolio_config(config_path)
+    catalog = strategy_catalog if strategy_catalog is not None else build_strategy_catalog(
+        opts.get("strategies_dir", "")
+    )
+    log_dir = opts["log_dir"]
+    state_dir = opts["state_dir"]
+    exec_mode = mode_override or opts.get("execution_mode", "paper")
+
+    sleeves: dict[str, LiveRunner] = {}
+    for spec in specs:
+        cls = catalog.get(spec.strategy_name)
+        if cls is None:
+            raise ValueError(
+                f"Sleeve '{spec.sleeve_id}' references unknown strategy '{spec.strategy_name}'"
+            )
+        strat = cls(**spec.strategy_kwargs)
+        runner = LiveRunner(
+            strategy=strat,
+            symbol=spec.symbol or risk_cfg.symbol,
+            point_value=risk_cfg.point_value,
+            log_dir=log_dir,
+            bot_name=spec.sleeve_id,
+            strategy_display_name=getattr(strat, "display_name", "") or cls.__name__,
+        )
+        sleeves[spec.sleeve_id] = runner
+
+    coord = PortfolioCoordinator(
+        risk_config=risk_cfg,
+        specs=specs,
+        sleeves=sleeves,
+        state_dir=state_dir,
+        execution_mode=exec_mode,
+        net_broker_executor=net_broker_executor,
+        regime_config=regime_cfg,
+        signal_path=opts.get("signal_path", ""),
+        events_path=opts.get("events_path", ""),
+        regime_vote_path=opts.get("regime_vote_path", ""),
+        calendar_min_severity=opts.get("calendar_min_severity", "high"),
+        max_signal_age_sec=int(opts.get("max_signal_age_sec", 900)),
+    )
+    return coord
+
+
+def run_replay(
+    config_path: str | os.PathLike,
+    csv_path: str | os.PathLike,
+    *,
+    strategy_catalog: dict[str, type] | None = None,
+) -> dict[str, Any]:
+    """Replay historical 1-min bars through PortfolioCoordinator and return summary."""
+    coord = build_coordinator_from_config(
+        config_path,
+        mode_override="paper",
+        strategy_catalog=strategy_catalog,
+    )
+    bars = load_bars_from_csv(str(csv_path))
+    coord.start_all()
+    for bar in bars:
+        coord.on_1m_bar(bar, now=bar.dt)
+        # Poll regime overlay periodically on session boundaries
+        hhmm = bar.dt.hour * 100 + bar.dt.minute
+        if hhmm in (458, 459, 500, 1344, 1345):
+            coord.on_regime_poll(now=bar.dt)
+    snap = coord.stop_all(keep_position=False, now=bars[-1].dt if bars else None)
+    return snap.to_dict()
+
+
+def portfolio_order_prefix(symbol: str) -> str:
+    """Same 2-character order-symbol prefix ``BacktestApp._get_signed_position`` uses."""
+    import run_backtest as rb
+    order_symbol = rb.resolve_order_symbol(symbol)
+    return order_symbol[:2] if order_symbol else ""
+
+
+def auto_start_block_reason(monitor, symbol: str) -> str:
+    """Refuse auto only when the OpenInterest snapshot has not arrived.
+
+    A non-zero book is not a refuse: start compares it to the persisted
+    net and either resumes or halts. ``symbol`` is unused here; the
+    compare lives in ``resume_real_book``.
+    """
+    del symbol
+    if not getattr(monitor, "oi_snapshot_received", False):
+        return "OpenInterest snapshot not received — refusing auto start"
+    return ""
+
+
+def raise_order_send_floor(coord, monitor) -> int:
+    """Floor rises to the OpenInterest generation already in hand when we send."""
+    gen = int(monitor.oi_query_generation)
+    coord.note_book_change(gen)
+    return gen
+
+
+def deal_row_floor_gen(monitor) -> int:
+    """Generation stamped on an own fill from the monitor that saw the row."""
+    return int(monitor.oi_query_generation)
+
+
+def portfolio_fill_poll_query(
+    monitor,
+    broker,
+    *,
+    com_available: bool,
+    futures_account: str,
+    user_id: str,
+):
+    """Start a fresh OpenInterest query, then ask the broker.
+
+    ``begin_oi_query`` runs before ``get_open_interest`` so the reply is
+    tagged with a generation newer than the book we already hold.
+    """
+    if not (com_available and broker is not None and futures_account):
+        return None
+    gen = monitor.begin_oi_query()
+    broker.get_open_interest(user_id, futures_account, 1)
+    return gen
+
+
+def observe_portfolio_broker_loss(coord, monitor, baseline, now):
+    """Feed ``loss_today`` the way ``BacktestApp._observe_loss_baseline`` does.
+
+    Returns None when there is no tracker or no rights dict. Simulated
+    P&L is not passed to the guard.
+    """
+    rights = getattr(monitor, "rights", None)
+    if baseline is None or not isinstance(rights, dict) or not rights:
+        return None
+    try:
+        view = baseline.observe(rights, now)
+    except Exception:
+        return None
+    coord.note_broker_loss(view.loss_today, day_key=view.day_key)
+    return int(view.loss_today)
+
+
+def real_mode_ack_error(mode: str, ack: str) -> str:
+    """``--mode auto`` requires the dashboard ``實單`` token. Paper does not."""
+    from scripts.dashboard.control import REAL_ACK
+
+    if str(mode) != "auto":
+        return ""
+    if ack != REAL_ACK:
+        return f"--mode auto requires --real-ack {REAL_ACK}"
+    return ""
+
+
+def service_operator_stop(coord, *, now: float, deadline: float) -> str:
+    """Drive one STOP tick. ``wait``, ``done``, or ``expired``.
+
+    An in-flight order is waited out until ``deadline`` (the fill-poll
+    timeout). When it resolves and the bot is not halted, the net is read
+    again and the flatten is sent, then that flatten is waited out too. A
+    halt at the end of the wait sends nothing and alerts. On expiry, or
+    when the flatten is still unconfirmed, the pending target is saved
+    beside the current net. ``deadline`` is that existing timeout; this
+    adds no setting.
+    """
+    halted = bool(getattr(getattr(coord, "guard", None), "halted", False))
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    if (
+        getattr(coord, "_pending_order", None) is None
+        and not halted
+        and net != 0
+        and not getattr(coord, "_operator_stop_flatten_sent", False)
+    ):
+        coord._operator_stop_flatten_sent = True
+        coord.flatten_for_operator_stop()
+    pending = getattr(coord, "_pending_order", None)
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    # One deadline check, after any send. A pending order that has reached
+    # it saves its target; a declined flatten with no order does not.
+    if now >= deadline and (pending is not None or (net != 0 and not halted)):
+        if pending is not None:
+            coord.note_unconfirmed_pending_target()
+            if halted:
+                coord._alert_stop_halted()
+        else:
+            coord.persist_state()
+        return "expired"
+    if pending is not None:
+        return "wait"
+    if halted:
+        if net != 0:
+            coord._alert_stop_halted()
+        coord.persist_state()
+        return "done"
+    if net != 0:
+        return "wait"
+    coord.persist_state()
+    return "done"
+
+
+def portfolio_broker_net(monitor, symbol: str) -> int:
+    from src.live.account_monitor import FUTURES_OI_MARKET
+
+    return int(monitor.get_signed_position(
+        portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET) or 0)
+
+
+def reconcile_fresh_open_interest(coord, monitor, symbol: str):
+    """Reconcile only a received snapshot. An empty unread book is not flat."""
+    from src.live.account_monitor import FUTURES_OI_MARKET
+
+    if not getattr(monitor, "oi_snapshot_received", False):
+        return None
+    oi_net = monitor.get_signed_position(
+        portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET)
+    return coord.reconcile_account_net(
+        oi_net, reply_gen=int(monitor.oi_query_generation))
+
+
+def release_portfolio_fill_wait(coord, poller, *, was_pending: bool) -> bool:
+    """Stop the fill poll once the pending order is gone.
+
+    Shared by the deal-row path and the OpenInterest path. Returns True
+    when the wait ended, so the caller can cancel its timer.
+    """
+    if not was_pending or coord is None or getattr(coord, "_pending_order", None) is not None:
+        return False
+    if poller is not None and getattr(poller, "active", False):
+        poller.reset()
+    return True
+
+
+def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> tuple[str, int]:
+    """One FillPoller step. An inactive poller cannot time out into a halt."""
+    if poller is None or coord is None or not getattr(poller, "active", False):
+        return "idle", 0
+    action = poller.check_poll(now=now)
+    if action.type == "timeout":
+        result = poller.timeout()
+        if coord.release_unconfirmed_session_flatten(result.order_seq):
+            return "timeout", 0
+        coord.guard.on_position_unknown(
+            f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
+        )
+        return "timeout", 0
+    return "again", int(getattr(action, "delay_ms", 0) or 0)
+
+
+def feed_strategy_on_tick(history_done: bool, is_history: bool) -> bool:
+    """After the live transition, a tick still runs the strategy if COM labels it history.
+
+    Issue #105: the is_history flag stays True for a live stream. Age already
+    decided drop vs keep in ``classify_tick``.
+    """
+    del is_history
+    return bool(history_done)
+
+
+def portfolio_live_tick(
+    *,
+    tick_age_seconds: float,
+    is_history: bool,
+    history_done: bool,
+    dt,
+    close: int,
+    bid: int,
+    ask: int,
+    symbol: str,
+) -> tuple[str, tuple[int, int, int] | None]:
+    """Master's tick gates. Scaled prices are None when the tick must not build a bar.
+
+    ``drop`` is a stale tick after the live transition. A closed-market tick
+    (``is_market_open`` false) also returns no prices. Otherwise prices are
+    ``close // tick_divisor``.
+    """
+    from src.live.live_runner import is_market_open
+    from src.live.tick_classifier import classify_tick
+    from src.market_data.kline_config import SYMBOL_CONFIG
+
+    verdict = classify_tick(tick_age_seconds, is_history, history_done)
+    if verdict == "drop":
+        return "drop", None
+    if not is_market_open(dt):
+        return verdict, None
+    cfg = SYMBOL_CONFIG.get(symbol, {})
+    try:
+        divisor = int(cfg.get("tick_divisor", 1) or 1)
+    except (TypeError, ValueError):
+        divisor = 1
+    if divisor <= 0:
+        divisor = 1
+    return verdict, (int(close) // divisor, int(bid) // divisor, int(ask) // divisor)
+
+
+def bind_portfolio_rejection(coord, tracker, poller) -> None:
+    """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
+
+    def _reject(rej) -> None:
+        reason = f"type={rej.row_type} err={rej.order_err}"
+        if poller is not None:
+            poller.on_order_rejected(rej.seq_no, reason)
+        coord.note_order_rejected(rej.seq_no)
+
+    # #411 stores the callback on the tracker. There is no setter.
+    tracker._on_order_rejected = _reject
+
+
+def handle_portfolio_new_data(
+    coord, tracker, poller, raw: str, *, oi_gen: int | None = None,
+) -> None:
+    """Seq-matched deal row. Rejects are delivered by the tracker's callback."""
+    fill = tracker.on_new_data(raw)
+    if fill is None:
+        return
+    if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty):
+        return
+    if getattr(coord, "_pending_order", None) is not None:
+        return
+    if poller is None or not poller.active:
+        return
+    if fill.action_type != poller.action_type:
+        return
+    if poller.on_deal_confirmed(fill.action_type) is not None:
+        poller.confirm()
+
+
+def portfolio_order_new_close(current_net_qty: int, target_net_qty: int) -> int:
+    """sNewClose for one net order. Master's constants, not a new knob.
+
+    Target 0 is close-only (1): ``TradingGuard.decide`` for ``FORCE_CLOSE``
+    and the stop-close in ``run_backtest``. Adding exposure is new (0), an
+    entry. A same-side reduce stays 2, master's ordinary exit. A sign change
+    also stays 2, the value this sender used for every order.
+    """
+    current = int(current_net_qty)
+    target = int(target_net_qty)
+    if target == 0:
+        return 1
+    if current == 0 or (current > 0 and target > current) or (current < 0 and target < current):
+        return 0
+    return 2
+
+
+def place_portfolio_net_order(
+    intent: NetOrderIntent,
+    *,
+    futures_account: str,
+    user_id: str,
+    max_net_lots: int,
+    broker,
+    order_factory,
+    com_available: bool = True,
+    account_monitor=None,
+    tracker=None,
+    poller=None,
+) -> str | None:
+    """Send one net order. ``resolve_order_symbol`` is not inside the COM try.
+
+    A missing symbol helper propagates. A broker/COM failure returns None
+    so the coordinator does not treat it as an accept.
+    """
+    import run_backtest as rb
+    from src.live.trading_guard import TradingGuard
+
+    if not com_available or broker is None or not futures_account:
+        rb._log("[PORTFOLIO] Order skipped: COM or futures account unavailable")
+        return None
+    order_symbol = rb.resolve_order_symbol(intent.symbol)
+    rights = getattr(account_monitor, "rights", None) if account_monitor is not None else None
+    if not intent.is_risk_reducing and rights:
+        try:
+            available = float(rights.get("available", "0"))
+            cfg = rb.SYMBOL_CONFIG.get(intent.symbol, {})
+            req_one, margin_src = rb._margin_table.initial_margin(
+                cfg.get("taifex_id", ""),
+                path=rb._margin_table.default_cache_path(),
+                fallback=cfg.get("init_margin", 0),
+            )
+            allowed, reason = TradingGuard.check_margin(available, req_one * intent.qty)
+            if not allowed:
+                rb._log(f"[PORTFOLIO] Margin block ({margin_src}): {reason}")
+                return None
+        except (ValueError, TypeError):
+            pass
+    try:
+        o_order = order_factory()
+        o_order.bstrFullAccount = futures_account
+        o_order.bstrStockNo = order_symbol
+        o_order.sBuySell = 0 if intent.buy_sell == "BUY" else 1
+        o_order.sTradeType = 1   # IOC market for deterministic net rebalance
+        o_order.bstrPrice = "M"
+        o_order.sDayTrade = 0
+        o_order.nQty = max(1, min(int(intent.qty), max(1, max_net_lots * 2)))
+        o_order.sNewClose = portfolio_order_new_close(
+            intent.current_net_qty, intent.target_net_qty,
+        )
+        o_order.sReserved = 0
+        msg, code = broker.place_order(user_id, o_order, False)
+        rb._log(
+            f"[PORTFOLIO ORDER] {intent.buy_sell} x{o_order.nQty} {o_order.bstrStockNo} "
+            f"code={code} msg={msg}"
+        )
+        if code != 0:
+            return None
+        seq = str(msg).strip()
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] Order exception: [{type(exc).__name__}] {exc}")
+        return None
+    if not seq:
+        return None
+    action = "exit" if intent.is_risk_reducing else "entry"
+    if tracker is not None:
+        tracker.register_order(
+            seq, action, 0, int(intent.price_hint or 0),
+            product=order_symbol,
+            side="B" if intent.buy_sell == "BUY" else "S",
+            new_close="O" if action == "exit" else "N",
+            qty=int(intent.qty),
+        )
+    if poller is not None:
+        poller.start(
+            action, int(intent.current_net_qty),
+            com_available=True, order_seq=seq,
+        )
+    return seq
+
+
+def _run_live_single_skcom(
+    config_path: str | os.PathLike,
+    mode_override: str,
+    *,
+    login_timeout_s: int = 60,
+) -> int:
+    """Attach ONE single SKCOM HeadlessBotApp connection to PortfolioCoordinator."""
+    import time
+    import tkinter as tk
+    import run_backtest as rb
+    from src.live.fill_poller import FillPoller
+    from src.live.fill_report import RealFillTracker
+    from src.live.headless import EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK, HeadlessPolicy
+    from src.live.headless_app import HeadlessBotApp, _Driver
+    from src.market_data.bar_builder import BarBuilder
+    from src.market_data.models import Tick
+    from src.utils.time_utils import combine_sk_datetime
+
+    risk_cfg, _specs, _regime_cfg, opts = load_portfolio_config(config_path)
+    sym_cfg = rb.SYMBOL_CONFIG.get(risk_cfg.symbol, {})
+    tick_com_symbol = sym_cfg.get("tick_symbol", risk_cfg.symbol)
+
+    class _PortfolioSkcomApp(HeadlessBotApp):
+        def __init__(self, root: tk.Tk):
+            super().__init__(root, policy=HeadlessPolicy(allow_existing_position=False))
+            self._portfolio_coord: PortfolioCoordinator | None = None
+            self._portfolio_bar_builder = BarBuilder(risk_cfg.symbol, interval=60)
+            self._portfolio_tick_com_symbol = tick_com_symbol
+            self._portfolio_history_done = False
+            self._portfolio_fill_poller = None
+            self._portfolio_fill_tracker = None
+            self._portfolio_reconcile = False
+            self._portfolio_fill_poll_id = None
+
+        def subscribe_portfolio_ticks(self) -> bool:
+            """Subscribe ONE SKCOM tick stream for all sleeves."""
+            coord = self._portfolio_coord
+            if coord is None or not rb._com_available or not self._quote_connected:
+                rb._log("[PORTFOLIO] Cannot subscribe: COM not available or quote not connected")
+                return False
+            self._portfolio_history_done = False
+            coord.set_suppress_strategy(True)
+            self._portfolio_bar_builder.reset_stale_tracking()
+            try:
+                for mkt in (2, 7, 9):
+                    rb._broker.request_stock_list(mkt)
+            except Exception as exc:
+                rb._log(f"[PORTFOLIO] Commodity reload warning: {exc}")
+            try:
+                res = rb._broker.request_ticks(0, self._portfolio_tick_com_symbol)
+                code = res[0] if isinstance(res, (list, tuple)) else res
+                if code != 0 and code >= 3000:
+                    rb._log(f"[PORTFOLIO] RequestTicks({self._portfolio_tick_com_symbol}) failed: code={code}")
+                    return False
+                self._live_tick_active = True
+                self._tick_watchdog.on_tick()
+                self._tick_watchdog.active = True
+                self._drain_tick_queue()
+                rb._log(
+                    f"[PORTFOLIO] Subscribed single SKCOM tick feed: "
+                    f"{risk_cfg.symbol} (via {self._portfolio_tick_com_symbol})"
+                )
+                return True
+            except Exception as exc:
+                rb._log(f"[PORTFOLIO] RequestTicks exception: [{type(exc).__name__}] {exc}")
+                return False
+
+        def _on_reconnected(self):
+            super()._on_reconnected()
+            if self._portfolio_coord is not None:
+                rb._log("[PORTFOLIO] SKCOM reconnected — resubscribing single tick feed")
+                self.subscribe_portfolio_ticks()
+
+        def send_portfolio_net_order(self, intent: NetOrderIntent) -> str | None:
+            def _order():
+                import comtypes.gen.SKCOMLib as sk
+                return sk.FUTUREORDER()
+
+            seq = place_portfolio_net_order(
+                intent,
+                futures_account=self._futures_account,
+                user_id=self.login_user_var.get().strip(),
+                max_net_lots=risk_cfg.max_net_lots,
+                broker=rb._broker,
+                order_factory=_order,
+                com_available=bool(rb._com_available and rb.skO is not None),
+                account_monitor=self._account_monitor,
+                tracker=self._portfolio_fill_tracker,
+                poller=self._portfolio_fill_poller,
+            )
+            coord = self._portfolio_coord
+            if seq and coord is not None:
+                raise_order_send_floor(coord, self._account_monitor)
+                poller = self._portfolio_fill_poller
+                if poller is not None and poller.active:
+                    self._schedule_portfolio_fill_poll(poller.INITIAL_POLL_DELAY_MS)
+            return seq
+
+        def _on_new_data(self, raw: str) -> None:
+            coord = self._portfolio_coord
+            tracker = self._portfolio_fill_tracker
+            if coord is None or tracker is None:
+                return super()._on_new_data(raw)
+            pending = coord._pending_order is not None
+            handle_portfolio_new_data(
+                coord, tracker, self._portfolio_fill_poller, raw,
+                oi_gen=deal_row_floor_gen(self._account_monitor),
+            )
+            if release_portfolio_fill_wait(
+                coord, self._portfolio_fill_poller, was_pending=pending,
+            ):
+                self._cancel_portfolio_fill_poll()
+
+        def _observe_portfolio_loss(self) -> None:
+            coord = self._portfolio_coord
+            baseline = getattr(self, "_portfolio_loss_baseline", None)
+            if coord is None or baseline is None:
+                return
+            seq = int(getattr(self._account_monitor, "rights_seq", 0) or 0)
+            if seq == getattr(self, "_portfolio_rights_seen", -1):
+                return
+            if not getattr(self._account_monitor, "rights", None):
+                return
+            self._portfolio_rights_seen = seq
+            observe_portfolio_broker_loss(
+                coord, self._account_monitor, baseline, rb._taipei_now(),
+            )
+
+        def _process_ui_queue(self) -> None:
+            super()._process_ui_queue()
+            self._observe_portfolio_loss()
+            coord = self._portfolio_coord
+            if not self._portfolio_reconcile or coord is None:
+                return
+            pending = coord._pending_order is not None
+            reconcile_fresh_open_interest(coord, self._account_monitor, risk_cfg.symbol)
+            if release_portfolio_fill_wait(
+                coord, self._portfolio_fill_poller, was_pending=pending,
+            ):
+                self._cancel_portfolio_fill_poll()
+
+        def _cancel_portfolio_fill_poll(self) -> None:
+            if self._portfolio_fill_poll_id:
+                try:
+                    self.root.after_cancel(self._portfolio_fill_poll_id)
+                except Exception:
+                    pass
+                self._portfolio_fill_poll_id = None
+
+        def _schedule_portfolio_fill_poll(self, delay_ms: int) -> None:
+            self._cancel_portfolio_fill_poll()
+            self._portfolio_fill_poll_id = self.root.after(delay_ms, self._poll_portfolio_fill)
+
+        def _poll_portfolio_fill(self) -> None:
+            self._portfolio_fill_poll_id = None
+            poller = self._portfolio_fill_poller
+            outcome, delay = advance_portfolio_fill_poll(self._portfolio_coord, poller)
+            if outcome != "again":
+                if outcome == "timeout":
+                    rb._log("[PORTFOLIO] fill poll timed out — position unknown")
+                return
+            try:
+                if rb._com_available and rb.skO is not None and self._futures_account:
+                    portfolio_fill_poll_query(
+                        self._account_monitor,
+                        rb._broker,
+                        com_available=True,
+                        futures_account=self._futures_account,
+                        user_id=self.login_user_var.get().strip(),
+                    )
+            except Exception as exc:
+                rb._log(f"[PORTFOLIO] FILL POLL GetOpenInterestGW error: {exc}")
+            self._portfolio_fill_poll_id = self.root.after(
+                delay or poller.POLL_INTERVAL_MS, self._poll_portfolio_fill)
+
+        def _on_com_tick(
+            self, date: int, time_hms: int, time_millismicros: int,
+            bid: int, ask: int, close: int, qty: int, simulate: int,
+            is_history: bool = False,
+        ):
+            coord = self._portfolio_coord
+            if coord is None or simulate:
+                return
+            try:
+                dt_aware = combine_sk_datetime(date, time_hms, time_millismicros)
+                dt = dt_aware.replace(tzinfo=None) if dt_aware.tzinfo else dt_aware
+            except Exception:
+                return
+            now_naive = rb._taipei_now().replace(tzinfo=None)
+            tick_age = (now_naive - dt).total_seconds()
+            verdict, scaled = portfolio_live_tick(
+                tick_age_seconds=tick_age,
+                is_history=is_history,
+                history_done=self._portfolio_history_done,
+                dt=dt,
+                close=close,
+                bid=bid,
+                ask=ask,
+                symbol=risk_cfg.symbol,
+            )
+            if verdict == "transition":
+                self._note_fresh_quote_tick()
+                self._tick_watchdog.on_tick(live=True)
+                self._portfolio_history_done = True
+                coord.set_suppress_strategy(False)
+                rb._log("[PORTFOLIO] History tick catchup complete — live sleeve trading enabled")
+            elif verdict == "keep":
+                if tick_age <= rb.HISTORY_STALENESS_SECONDS:
+                    self._note_fresh_quote_tick()
+                    self._tick_watchdog.on_tick(live=True)
+                else:
+                    self._tick_watchdog.on_tick(live=False)
+            if scaled is None:
+                return
+            px, b_px, a_px = scaled
+            if px <= 0:
+                return
+            tick = Tick(symbol=risk_cfg.symbol, dt=dt, price=px, qty=qty, bid=b_px, ask=a_px, simulate=False)
+            if feed_strategy_on_tick(self._portfolio_history_done, is_history):
+                coord.on_tick(px, qty=qty, bid=b_px, ask=a_px, tick_dt=dt.strftime("%Y-%m-%d %H:%M:%S"))
+            bar_1m = self._portfolio_bar_builder.on_tick(tick)
+            if bar_1m is not None:
+                coord.on_1m_bar(bar_1m)
+
+    root = tk.Tk()
+    app = _PortfolioSkcomApp(root)
+    from src.live.loss_baseline import DailyLossBaseline
+    app._portfolio_loss_baseline = DailyLossBaseline(
+        str(Path(opts["state_dir"]) / "loss_baseline.json"),
+        str(opts.get("state_dir") or "portfolio"),
+    )
+    app._portfolio_rights_seen = -1
+    try:
+        app._portfolio_loss_baseline.load(rb._taipei_now())
+    except Exception:
+        pass
+    driver = _Driver(app)
+    coord = build_coordinator_from_config(
+        config_path,
+        mode_override=mode_override,
+        net_broker_executor=app.send_portfolio_net_order if mode_override == "auto" else None,
+    )
+    app._portfolio_coord = coord
+    app._portfolio_fill_poller = FillPoller(coord.guard)
+    app._portfolio_fill_tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, app._portfolio_fill_tracker, app._portfolio_fill_poller)
+    def _discord_alert(msg: str) -> None:
+        disc = getattr(rb, "_discord", None)
+        if disc is None or not getattr(disc, "enabled", False):
+            return
+        try:
+            disc.notify(msg, priority=True)
+        except Exception:
+            rb._log("[PORTFOLIO] Discord alert failed")
+
+    coord._discord_notify = _discord_alert
+    coord.on("on_status", lambda msg: rb._log(msg))
+    coord.on("on_net_order", lambda it: rb._log(
+        f"[PORTFOLIO NET ORDER] {it.buy_sell} {it.qty} {it.symbol} "
+        f"({it.current_net_qty} -> {it.target_net_qty}) @~{it.price_hint} | {it.reason}"
+    ))
+
+    stop_file = Path(opts["state_dir"]) / "STOP"
+    stop_wait = {"active": False, "deadline": 0.0}
+
+    def _fast_tick():
+        if driver.exit_code is not None:
+            return
+        if not stop_wait["active"] and (driver._stop_flag or stop_file.exists()):
+            if stop_file.exists():
+                try:
+                    stop_file.unlink()
+                except OSError:
+                    pass
+            app._live_tick_active = False
+            coord.stop_all(keep_position=False)  # explicit operator stop flattens
+            stop_wait["active"] = True
+            stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
+            pending = getattr(coord, "_pending_order", None) or {}
+            stop_wait["seen_seq"] = pending.get("seq")
+        if stop_wait["active"]:
+            state = service_operator_stop(
+                coord, now=time.monotonic(), deadline=stop_wait["deadline"],
+            )
+            pending = getattr(coord, "_pending_order", None) or {}
+            seq = pending.get("seq")
+            if state == "wait" and seq and seq != stop_wait.get("seen_seq"):
+                stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
+            stop_wait["seen_seq"] = seq
+            if state == "wait":
+                root.after(250, _fast_tick)
+                return
+            driver.finish(EXIT_OK, "stopped by STOP file or signal")
+            return
+        coord.on_streaming_poll()
+        root.after(250, _fast_tick)
+
+    def _slow_tick():
+        if driver.exit_code is not None:
+            return
+        coord.on_regime_poll()
+        root.after(30_000, _slow_tick)
+
+    def _start_portfolio():
+        n_reloaded = coord.reload_saved_bars()
+        if n_reloaded > 0:
+            rb._log(f"[PORTFOLIO] Reloaded {n_reloaded} saved 1m bars across sleeves")
+        if mode_override == "auto":
+            coord.start_all(
+                broker_net_qty=portfolio_broker_net(app._account_monitor, risk_cfg.symbol),
+                oi_known=True,
+            )
+        else:
+            coord.start_all()
+        if not app.subscribe_portfolio_ticks():
+            driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
+            return
+        root.after(250, _fast_tick)
+        root.after(30_000, _slow_tick)
+
+    def _start_auto_after_book():
+        # Query OpenInterest and FutureRights before any order. The 30s poll
+        # is the same ``_start_account_polling`` the GUI deploy uses.
+        app._query_real_account()
+        app._wait_oi_snapshot_blocking()
+        reason = auto_start_block_reason(app._account_monitor, risk_cfg.symbol)
+        if reason:
+            rb._log(f"[PORTFOLIO] {reason}")
+            driver.finish(EXIT_DEPLOY_REFUSED, reason)
+            return
+        app._portfolio_reconcile = True
+        app._start_account_polling()
+        _start_portfolio()
+
+    def _wait_account():
+        if mode_override == "paper":
+            _start_portfolio()
+            return
+        deadline = time.monotonic() + 20.0
+
+        def _poll_acct():
+            if driver.exit_code is not None:
+                return
+            if app._futures_account:
+                _start_auto_after_book()
+            elif time.monotonic() > deadline:
+                driver.finish(EXIT_LOGIN, "futures account not received — refusing auto mode")
+            else:
+                root.after(500, _poll_acct)
+
+        _poll_acct()
+
+    root.after(100, lambda: driver.login(login_timeout_s, _wait_account))
+    try:
+        root.mainloop()
+    finally:
+        app._live_tick_active = False
+        # Crash / mainloop exit keeps the position. Only the STOP file flattens.
+        coord.stop_all(keep_position=True)
+    return int(driver.exit_code or 0)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="tai-robot single-SKCOM PortfolioCoordinator CLI")
+    parser.add_argument("--config", default="portfolio.yaml", help="Path to portfolio.yaml")
+    parser.add_argument("--mode", choices=("replay", "paper", "auto"), default="paper")
+    parser.add_argument("--replay-csv", default="", help="1-min OHLCV CSV path for --mode replay")
+    parser.add_argument("--status", action="store_true", help="Print latest portfolio_state.json and exit")
+    parser.add_argument("--login-timeout", type=int, default=60, help="SKCOM login/quote ready timeout (sec)")
+    parser.add_argument("--real-ack", default="", help="Required with --mode auto: 實單")
+    parser.add_argument("--log-level", default="INFO")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    ack_err = real_mode_ack_error(args.mode, args.real_ack)
+    if ack_err:
+        print(ack_err, file=sys.stderr)
+        return 2
+
+    if args.status:
+        _, _, _, opts = load_portfolio_config(args.config)
+        st_path = Path(opts["state_dir"]) / STATE_FILENAME
+        if not st_path.is_file():
+            print(json.dumps({"error": f"state file not found: {st_path}"}))
+            return 1
+        print(st_path.read_text(encoding="utf-8"))
+        return 0
+
+    if args.mode == "replay":
+        if not args.replay_csv:
+            parser.error("--replay-csv is required when --mode replay")
+        res = run_replay(args.config, args.replay_csv)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    return _run_live_single_skcom(args.config, args.mode, login_timeout_s=args.login_timeout)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
