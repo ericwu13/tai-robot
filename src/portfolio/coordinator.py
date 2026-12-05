@@ -175,6 +175,10 @@ class PortfolioCoordinator:
         self._executor = net_broker_executor
 
         self.guard = TradingGuard(daily_loss_limit=int(risk_config.daily_loss_limit_ntd))
+        self._halt_episode_open = False
+        self._halt_episode_sent = False
+        self._halt_episode_kind = ""
+        self._install_guard_watch()
         self.overlay = PortfolioOverlayState()
         self._restore_drawdown_state()
 
@@ -182,6 +186,7 @@ class PortfolioCoordinator:
         self._bars_1m: list[Bar] = []
         self._last_price: int = 0
         self.current_real_net_qty: int = 0
+        self._restore_persisted_halt()
         # Accepted real order whose fill is not confirmed yet. The net book
         # stays put until a seq-matched deal or a fresh OpenInterest read.
         self._pending_order: dict[str, Any] | None = None
@@ -192,13 +197,10 @@ class PortfolioCoordinator:
         self._broker_loss_today: int = 0
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
-        self._session_end_halt_alerted: str = ""
-        self._halt_alert_reason: str = self._already_alerted_halt_reason()
         self._halt_tick_noted: str | None = None
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
         self._operator_stop_flatten_sent: bool = False
-        self._stop_halt_alerted: bool = False
         self.alerts: list[str] = []
         self._discord_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
@@ -337,15 +339,128 @@ class PortfolioCoordinator:
         except Exception:
             logger.debug("Could not restore portfolio state", exc_info=True)
 
-    def _already_alerted_halt_reason(self) -> str:
-        """Halt reason already written to the state file. Do not alert it again."""
+    def _restore_persisted_halt(self) -> None:
+        """A saved halt stays halted. ``daily_loss_limit`` remains a day-keyed pause."""
         raw = self._read_state_file()
         if not isinstance(raw, dict) or raw.get("guard_halted") is not True:
-            return ""
+            return
         reason = str(raw.get("guard_reason") or "")
         if not reason or reason == "daily_loss_limit":
-            return ""
-        return reason
+            return
+        self.guard.halted = True
+        self.guard.halt_reason = reason
+        try:
+            self.current_real_net_qty = int(raw.get("current_real_net_qty") or 0)
+        except (TypeError, ValueError):
+            pass
+        self._halt_episode_kind = "still"
+        self._halt_episode_open = True
+        self._halt_episode_sent = False
+
+    def _install_guard_watch(self) -> None:
+        """One alert when halted or paused flips false to true. Reset on clear."""
+        guard = self.guard
+        orig_unknown = guard.on_position_unknown
+        orig_timeout = guard.on_fill_timeout
+        orig_pnl = guard.update_pnl
+        orig_clear = guard.clear_halt
+        orig_reset = guard.reset
+
+        def on_position_unknown(reason: str) -> None:
+            was_h, was_p = guard.halted, guard.paused
+            orig_unknown(reason)
+            self._after_guard_transition(was_h, was_p)
+
+        def on_fill_timeout() -> None:
+            was_h, was_p = guard.halted, guard.paused
+            orig_timeout()
+            self._after_guard_transition(was_h, was_p)
+
+        def update_pnl(net_pnl: int, day_key: str = "") -> bool:
+            was_h, was_p = guard.halted, guard.paused
+            triggered = orig_pnl(net_pnl, day_key=day_key)
+            self._after_guard_transition(was_h, was_p)
+            return triggered
+
+        def clear_halt() -> None:
+            orig_clear()
+            self._reset_halt_episode()
+
+        def reset() -> None:
+            orig_reset()
+            self._reset_halt_episode()
+
+        guard.on_position_unknown = on_position_unknown
+        guard.on_fill_timeout = on_fill_timeout
+        guard.update_pnl = update_pnl
+        guard.clear_halt = clear_halt
+        guard.reset = reset
+
+    def _after_guard_transition(self, was_halted: bool, was_paused: bool) -> None:
+        if not was_halted and self.guard.halted:
+            self._begin_halt_episode("halt")
+        elif not was_paused and self.guard.paused:
+            self._begin_halt_episode("pause")
+
+    def _begin_halt_episode(self, kind: str) -> None:
+        self._halt_episode_kind = kind
+        self._halt_episode_open = True
+        self._halt_episode_sent = False
+        self._flush_halt_alert()
+
+    def _reset_halt_episode(self) -> None:
+        self._halt_episode_open = False
+        self._halt_episode_sent = False
+        self._halt_episode_kind = ""
+
+    def _flush_halt_alert(self, moment: datetime | None = None) -> None:
+        """Send the episode alert. The dedupe sticks only after a successful send."""
+        if not self._halt_episode_open or self._halt_episode_sent:
+            return
+        if not (self.guard.halted or self.guard.paused):
+            return
+        net = int(self.current_real_net_qty)
+        if self._halt_episode_kind == "pause":
+            msg = (
+                "[PORTFOLIO] 🚫 **每日虧損上限 Daily Loss Limit** "
+                f"今日損益: {int(self._broker_loss_today):+,} | "
+                f"上限: -{int(self.guard.daily_loss_limit):,} | book {net:+d}"
+            )
+        elif self._halt_episode_kind == "still":
+            msg = (
+                "[PORTFOLIO] HALT: still halted. broker position is UNCONFIRMED "
+                f"(book {net:+d}). {self.guard.halt_reason}. "
+                "Check the account and close by hand if needed."
+            )
+        else:
+            msg = (
+                "[PORTFOLIO] HALT: broker position is UNCONFIRMED "
+                f"(book {net:+d}). {self.guard.halt_reason}. "
+                "Check the account and close by hand if needed."
+            )
+        if not self._notify_priority(msg):
+            return
+        self._halt_episode_sent = True
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+        self.persist_state(now=moment)
+
+    def _notify_priority(self, msg: str) -> bool:
+        notify = self._discord_notify
+        if not callable(notify):
+            return True
+        try:
+            notify(msg, priority=True)
+        except TypeError:
+            try:
+                notify(msg)
+            except Exception:
+                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
+                return False
+        except Exception:
+            logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
+            return False
+        return True
 
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
         """Feed AccountMonitor ``loss_today`` into the guard.
@@ -464,6 +579,8 @@ class PortfolioCoordinator:
             # stop() releases this lock. Acquire here so the two match.
             runner.acquire_lock()
         self.refresh_inv_vol_weights(now=now)
+        if self.guard.halted:
+            self._flush_halt_alert(now)
         if oi_known:
             return self.resume_real_book(int(broker_net_qty or 0), now=now)
         return "started"
@@ -471,11 +588,16 @@ class PortfolioCoordinator:
     def resume_real_book(self, broker_net_qty: int, *, now: datetime | None = None) -> str:
         """Resume when broker OI matches the persisted net. Otherwise halt.
 
-        A mismatch sends no order and does not flatten. Sleeve sessions and
-        exit levels are restored only on a match.
+        A halt restored from the state file stays halted: this does not clear
+        it and does not resume trading. A mismatch sends no order, does not
+        flatten, and does not replace the saved net. Sleeve sessions and
+        exit levels are restored only on a match while not halted.
         """
         from ..live.session_store import load_session
 
+        if self.guard.halted:
+            self._flush_halt_alert(now)
+            return "halted"
         raw = self._read_state_file() or {}
         try:
             persisted = int(raw.get("current_real_net_qty", 0) or 0)
@@ -493,12 +615,12 @@ class PortfolioCoordinator:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
         if broker_net not in acceptable:
+            self.current_real_net_qty = persisted
             msg = (
                 f"position_unknown: broker OI {broker_net:+d} != "
                 f"persisted net {persisted:+d}"
             )
             self.guard.on_position_unknown(msg)
-            self._alert_halt(now)
             self.persist_state(now=now)
             return "halted"
         self.current_real_net_qty = broker_net
@@ -586,6 +708,8 @@ class PortfolioCoordinator:
         self._stats["ticks_processed"] += 1
         moment = _now_tpe(now)
         del bid, ask, qty
+        if self._halt_episode_open and not self._halt_episode_sent:
+            self._flush_halt_alert(moment)
 
         if self._suppress_orders:
             return None
@@ -818,41 +942,6 @@ class PortfolioCoordinator:
                 (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
             )
 
-    def _alert_halt(self, moment: datetime | None = None) -> None:
-        """One priority Discord alert per halt reason. No order."""
-        reason = str(self.guard.halt_reason or "")
-        if not reason or reason == self._halt_alert_reason:
-            return
-        self._halt_alert_reason = reason
-        net = int(self.current_real_net_qty)
-        msg = (
-            "[PORTFOLIO] HALT: broker position is UNCONFIRMED "
-            f"(book {net:+d}). {reason}. "
-            "Check the account and close by hand if needed."
-        )
-        self.alerts.append(msg)
-        self._emit("on_status", msg)
-        notify = self._discord_notify
-        if callable(notify):
-            try:
-                notify(msg, priority=True)
-            except TypeError:
-                try:
-                    notify(msg)
-                except Exception:
-                    logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
-            except Exception:
-                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
-        self.persist_state(now=moment)
-
-    def _alert_stop_halted(self, moment: datetime | None = None) -> None:
-        """Operator STOP while halted: the one halt alert, no order."""
-        self._alert_halt(moment)
-
-    def _alert_left_for_operator(self, moment: datetime) -> None:
-        """Halted at session end: the one halt alert, no order."""
-        self._alert_halt(moment)
-
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
         self._stats["blocked_orders"] += 1
@@ -1032,7 +1121,6 @@ class PortfolioCoordinator:
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
             return None
         if self.guard.halted:
-            self._alert_left_for_operator(moment)
             return None
         marker = self._session_end_marker(moment)
         if self._session_end_flattened_key == marker:
@@ -1142,7 +1230,6 @@ class PortfolioCoordinator:
         if self.guard.fill_pending:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
-        self._alert_halt(_now_tpe(now))
         return True
 
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
@@ -1260,7 +1347,6 @@ class PortfolioCoordinator:
             f"coordinator={self.current_real_net_qty} — halting automatic orders"
         )
         self.guard.on_position_unknown(msg)
-        self._alert_halt(moment)
         if reply_gen is not None:
             self.note_book_change(reply_gen)
         self.persist_state(now=moment)
@@ -1282,7 +1368,11 @@ class PortfolioCoordinator:
         if not keep_position and not self.guard.halted:
             self.flatten_for_operator_stop(now=moment)
         elif not keep_position and self.guard.halted:
-            self._alert_stop_halted(moment)
+            if self.current_real_net_qty != 0:
+                logger.warning(
+                    "[PORTFOLIO] STOP declined; open book %+d left for the operator",
+                    int(self.current_real_net_qty),
+                )
 
         return self.persist_state(now=moment)
 

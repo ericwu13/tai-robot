@@ -913,7 +913,7 @@ class TestMustFixes:
         assert mismatched.alerts
         assert runner3.broker.position_size == 0
         assert calls == []
-        assert mismatched.current_real_net_qty == 0
+        assert mismatched.current_real_net_qty == 1
 
         resumed.stop_all(keep_position=False)
         assert resumed.current_real_net_qty == 0
@@ -1469,17 +1469,15 @@ class TestMustFixes:
         coord._discord_notify = notes.append
         coord.current_real_net_qty = 1
         coord.guard.on_position_unknown("position_unknown")
-        before = len(coord.alerts)
+        assert len(coord.alerts) == 1
+        assert "UNCONFIRMED" in coord.alerts[-1]
+        assert notes == [coord.alerts[-1]]
         coord.stop_all(keep_position=False)
         assert sent == []
         assert service_operator_stop(coord, now=1.0, deadline=11.0) == "done"
         assert coord.current_real_net_qty == 1
-        assert len(coord.alerts) == before + 1
-        assert "UNCONFIRMED" in coord.alerts[-1]
-        assert notes == [coord.alerts[-1]]
-        wiring = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
-        alert_at = wiring.find("def _discord_alert")
-        assert "priority=True" in wiring[alert_at:alert_at + 500]
+        assert len(coord.alerts) == 1
+        assert len(notes) == 1
         text = Path("src/portfolio/coordinator.py").read_text(encoding="utf-8")
         stop_at = text.find("def stop_all")
         nxt = text.find("\n    def ", stop_at + 1)
@@ -1970,11 +1968,32 @@ class TestSessionEndLatchAndReversal:
         assert raw["guard_halted"] is True
         assert raw["guard_reason"] == reason
         restarted, _runner = _fresh_coord(tmp_path, bot_name="again")
+        assert restarted.guard.halted is True
+        assert restarted.guard.halt_reason == reason
+        assert restarted.current_real_net_qty == 1
         again: list[tuple[str, bool]] = []
-        restarted._discord_notify = lambda msg, priority=False: again.append((msg, priority))
-        restarted.guard.on_position_unknown(reason)
-        assert restarted.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
-        assert again == []
+
+        def _again(msg: str, priority: bool = False) -> None:
+            again.append((msg, priority))
+
+        restarted._discord_notify = _again
+        assert restarted.start_all(broker_net_qty=1, oi_known=True) == "halted"
+        assert restarted.guard.halted is True
+        assert len(again) == 1
+        still, still_pri = again[0]
+        assert still_pri is True
+        assert "still halted" in still.lower()
+        assert reason in still
+        assert "book +1" in still
+        assert "unconfirmed" in still.lower()
+        assert restarted.on_tick(
+            41000, qty=1, tick_dt="2026-12-03 13:44:20",
+            now=datetime(2026, 12, 3, 13, 44, 20),
+        ) is None
+        assert len(again) == 1
+        kept = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert kept["current_real_net_qty"] == 1
+        assert kept["guard_halted"] is True
 
     def test_session_close_timeout_late_fill_books_once(self, tmp_path):
         from src.live.fill_poller import FillPoller
@@ -2078,6 +2097,175 @@ class TestSessionEndLatchAndReversal:
         assert "unconfirmed" in text.lower()
         assert coord.reconcile_account_net(4) is False
         assert len(calls) == 1
+
+    def test_mid_session_exit_reject_alerts_immediately(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from src.live.fill_report import RealFillTracker
+        from scripts.run_portfolio import bind_portfolio_rejection
+
+        coord, _runner = _fresh_coord(tmp_path)
+        calls: list[tuple[str, bool]] = []
+        coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        when = datetime(2026, 12, 3, 10, 0)
+        coord.current_real_net_qty = 1
+        intent = NetOrderIntent(
+            symbol="TMF00", current_net_qty=1, target_net_qty=0, delta_qty=-1,
+            buy_sell="SELL", qty=1, is_risk_reducing=True, price_hint=41000,
+            reason="tick_exit: stop",
+        )
+        coord._arm_pending("SEQ-REJ", intent, when)
+        poller = FillPoller(coord.guard)
+        tracker = RealFillTracker()
+        bind_portfolio_rejection(coord, tracker, poller)
+        tracker.register_order("SEQ-REJ", "exit", 0, 41000, qty=1)
+        assert poller.start("exit", 1, order_seq="SEQ-REJ").type == "start_polling"
+        fields = [""] * 25
+        fields[0] = "SEQ-REJ"
+        fields[2] = "C"
+        assert tracker.on_new_data(",".join(fields)) is None
+        assert coord.guard.halted is True
+        assert len(calls) == 1
+        assert calls[0][1] is True
+        assert "unconfirmed" in calls[0][0].lower()
+        assert coord.rebalance(now=when, price_hint=41000) is None
+
+    def test_untracked_reject_halts_instead_of_clearing(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from src.live.fill_report import RealFillTracker
+        from scripts.run_portfolio import bind_portfolio_rejection
+
+        coord, _runner = _fresh_coord(tmp_path)
+        calls: list[tuple[str, bool]] = []
+        coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        when = datetime(2026, 12, 3, 10, 0)
+        coord.current_real_net_qty = 1
+        intent = NetOrderIntent(
+            symbol="TMF00", current_net_qty=1, target_net_qty=0, delta_qty=-1,
+            buy_sell="SELL", qty=1, is_risk_reducing=True, price_hint=41000,
+            reason="tick_exit: stop",
+        )
+        coord._arm_pending("SEQ-MISS", intent, when)
+        tracker = RealFillTracker()
+        poller = FillPoller(coord.guard)
+        bind_portfolio_rejection(coord, tracker, poller)
+        tracker.register_order("SEQ-MISS", "exit", 0, 41000, qty=1)
+        fields = [""] * 25
+        fields[0] = "SEQ-MISS"
+        fields[2] = "C"
+        tracker.on_new_data(",".join(fields))
+        assert coord.guard.halted is True
+        assert coord._pending_order is not None
+        assert len(calls) == 1
+        assert calls[0][1] is True
+        assert coord.rebalance(now=when, price_hint=41000) is None
+
+    def test_daily_loss_pause_alerts_once(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path)
+        calls: list[tuple[str, bool]] = []
+        coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        coord.note_broker_loss(-20_001, day_key="2026-12-03")
+        assert coord.guard.paused is True
+        assert len(calls) == 1
+        text, priority = calls[0]
+        assert priority is True
+        assert "Daily Loss Limit" in text
+        coord.note_broker_loss(-20_500, day_key="2026-12-03")
+        assert len(calls) == 1
+
+    def test_priority_is_passed_to_the_real_notifier(self):
+        from scripts.run_portfolio import portfolio_discord_alert
+
+        class _Notifier:
+            enabled = True
+
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, bool]] = []
+
+            def notify(self, message: str, *, priority: bool = False) -> None:
+                self.calls.append((message, priority))
+
+        disc = _Notifier()
+        portfolio_discord_alert(disc, "halt line", priority=True)
+        assert disc.calls == [("halt line", True)]
+
+    def test_short_book_still_halted_keeps_the_sign(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path, bot_name="short")
+        when = datetime(2026, 12, 3, 10, 0)
+        coord.current_real_net_qty = -1
+        coord.guard.on_position_unknown("position_unknown: short book")
+        coord.persist_state(now=when)
+        fresh, _other = _fresh_coord(tmp_path, bot_name="short2")
+        calls: list[tuple[str, bool]] = []
+        fresh._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        assert fresh.guard.halted is True
+        assert fresh.current_real_net_qty == -1
+        assert fresh.start_all(broker_net_qty=-1, oi_known=True) == "halted"
+        assert len(calls) == 1
+        text, priority = calls[0]
+        assert priority is True
+        assert "still halted" in text.lower()
+        assert "book -1" in text
+        kept = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert kept["current_real_net_qty"] == -1
+
+    def test_resume_mismatch_alert_shows_persisted_net(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path, bot_name="keep")
+        when = datetime(2026, 12, 3, 10, 0)
+        coord.current_real_net_qty = 2
+        coord.persist_state(now=when)
+        fresh, _other = _fresh_coord(tmp_path, bot_name="keep2")
+        calls: list[tuple[str, bool]] = []
+        fresh._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        assert fresh.start_all(broker_net_qty=0, oi_known=True) == "halted"
+        assert len(calls) == 1
+        text, priority = calls[0]
+        assert priority is True
+        assert "persisted net +2" in text
+        assert "book +2" in text
+        kept = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert kept["current_real_net_qty"] == 2
+
+    def test_failed_alert_retries_on_the_next_tick(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path, bot_name="retry")
+
+        def _down(msg: str, priority: bool = False) -> None:
+            raise RuntimeError("discord down")
+
+        coord._discord_notify = _down
+        coord.guard.on_position_unknown("position_unknown: retry")
+        calls: list[tuple[str, bool]] = []
+        coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        assert coord.on_tick(
+            41000, qty=1, tick_dt="2026-12-03 10:01:00",
+            now=datetime(2026, 12, 3, 10, 1),
+        ) is None
+        assert len(calls) == 1
+        assert calls[0][1] is True
+        assert coord.on_tick(
+            41000, qty=1, tick_dt="2026-12-03 10:02:00",
+            now=datetime(2026, 12, 3, 10, 2),
+        ) is None
+        assert len(calls) == 1
+
+    def test_stop_declined_with_open_book_is_only_a_log(self, tmp_path, caplog):
+        import logging
+        coord, _runner = _fresh_coord(tmp_path, bot_name="stoplog")
+        coord.current_real_net_qty = 1
+        coord.guard.on_position_unknown("position_unknown: stop")
+        with caplog.at_level(logging.WARNING):
+            coord.stop_all(keep_position=False)
+        assert coord.current_real_net_qty == 1
+        assert any("STOP declined" in rec.message for rec in caplog.records)
+
+    def test_clear_halt_allows_the_same_reason_to_alert_again(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path, bot_name="episode")
+        calls: list[tuple[str, bool]] = []
+        coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+        coord.guard.on_position_unknown("position_unknown: again")
+        assert len(calls) == 1
+        coord.guard.clear_halt()
+        coord.guard.on_position_unknown("position_unknown: again")
+        assert len(calls) == 2
 
     def test_halted_session_end_does_not_retry(self, tmp_path):
         sent: list[NetOrderIntent] = []

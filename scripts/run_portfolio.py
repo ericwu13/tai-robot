@@ -276,16 +276,12 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     if now >= deadline and (pending is not None or (net != 0 and not halted)):
         if pending is not None:
             coord.note_unconfirmed_pending_target()
-            if halted:
-                coord._alert_stop_halted()
         else:
             coord.persist_state()
         return "expired"
     if pending is not None:
         return "wait"
     if halted:
-        if net != 0:
-            coord._alert_stop_halted()
         coord.persist_state()
         return "done"
     if net != 0:
@@ -338,7 +334,6 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
         coord.guard.on_position_unknown(
             f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
         )
-        coord._alert_halt()
         return "timeout", 0
     return "again", int(getattr(action, "delay_ms", 0) or 0)
 
@@ -389,13 +384,27 @@ def portfolio_live_tick(
     return verdict, (int(close) // divisor, int(bid) // divisor, int(ask) // divisor)
 
 
+def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
+    """One portfolio line through the process notifier. ``priority`` is threaded."""
+    if discord is None or not getattr(discord, "enabled", False):
+        return
+    discord.notify(msg, priority=priority)
+
+
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
     """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
 
     def _reject(rej) -> None:
         reason = f"type={rej.row_type} err={rej.order_err}"
+        tracked = False
         if poller is not None:
-            poller.on_order_rejected(rej.seq_no, reason)
+            tracked = poller.on_order_rejected(rej.seq_no, reason) is not None
+        if not tracked:
+            coord.guard.on_position_unknown(
+                f"order rejected seq={getattr(rej, 'seq_no', '') or '?'} "
+                f"not tracked by fill poller: {reason}"
+            )
+            return
         coord.note_order_rejected(rej.seq_no)
 
     # #411 stores the callback on the tracker. There is no setter.
@@ -768,14 +777,12 @@ def _run_live_single_skcom(
     app._portfolio_fill_poller = FillPoller(coord.guard)
     app._portfolio_fill_tracker = RealFillTracker()
     bind_portfolio_rejection(coord, app._portfolio_fill_tracker, app._portfolio_fill_poller)
-    def _discord_alert(msg: str) -> None:
-        disc = getattr(rb, "_discord", None)
-        if disc is None or not getattr(disc, "enabled", False):
-            return
+    def _discord_alert(msg: str, priority: bool = False) -> None:
         try:
-            disc.notify(msg, priority=True)
+            portfolio_discord_alert(getattr(rb, "_discord", None), msg, priority=priority)
         except Exception:
             rb._log("[PORTFOLIO] Discord alert failed")
+            raise
 
     coord._discord_notify = _discord_alert
     coord.on("on_status", lambda msg: rb._log(msg))
