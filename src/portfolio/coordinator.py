@@ -193,6 +193,7 @@ class PortfolioCoordinator:
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
         self._session_end_halt_alerted: str = ""
+        self._halt_alert_reason: str = ""
         self._halt_tick_noted: str | None = None
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
@@ -829,6 +830,8 @@ class PortfolioCoordinator:
 
     def _alert_left_for_operator(self, moment: datetime) -> None:
         """Halted at session end: one Discord alert per session, no order."""
+        if self._halt_alert_reason and self._halt_alert_reason == self.guard.halt_reason:
+            return
         key = self._session_end_marker(moment)
         if self._session_end_halt_alerted == key:
             return
@@ -1116,10 +1119,10 @@ class PortfolioCoordinator:
         return True
 
     def release_unconfirmed_session_flatten(self, seq_no: str, *, now: datetime | None = None) -> bool:
-        """Drop a session-end close that timed out. The latch stays open.
+        """Session-end close timed out. Halt, and do not re-send.
 
-        The next poll before the close sends the close again. This does not
-        halt and does not book a fill.
+        The order stays pending so its own late fill books once. The latch
+        stays unset. Returns False when this timeout is not that close.
         """
         pending = self._pending_order
         seq = str(seq_no or "").strip()
@@ -1129,12 +1132,34 @@ class PortfolioCoordinator:
         reason = str(getattr(intent, "reason", "") or "")
         if not reason.startswith("session_end") or int(pending.get("target") or 0) != 0:
             return False
-        self._pending_order = None
+        if not self.guard.halted:
+            self.guard.on_position_unknown(
+                f"session-end close fill not confirmed seq={seq}"
+            )
         if self.guard.fill_pending:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
-        self.persist_state(now=_now_tpe(now))
+        self._alert_session_close_timeout(_now_tpe(now))
         return True
+
+    def _alert_session_close_timeout(self, moment: datetime) -> None:
+        """One priority alert. The close is assumed filled and is not re-sent."""
+        if self._halt_alert_reason and self._halt_alert_reason == self.guard.halt_reason:
+            return
+        self._halt_alert_reason = self.guard.halt_reason
+        msg = (
+            "[PORTFOLIO] session-end close timed out: assumed filled, no re-send "
+            f"(book {self.current_real_net_qty:+d}). {self.guard.halt_reason}"
+        )
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+        notify = self._discord_notify
+        if callable(notify):
+            try:
+                notify(msg)
+            except Exception:
+                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
+        self.persist_state(now=moment)
 
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
         """C/Y reject: net stays, pending clears. Does not assume a fill."""

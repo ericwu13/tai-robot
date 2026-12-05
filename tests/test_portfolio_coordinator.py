@@ -1890,9 +1890,15 @@ def _fill_entry(coord, when: datetime) -> None:
 
 
 class TestSessionEndLatchAndReversal:
-    def test_rejected_session_flatten_is_resent(self, tmp_path):
+    def test_live_reject_halts_session_flatten_and_does_not_resend(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from src.live.fill_report import RealFillTracker
+        from scripts.run_portfolio import bind_portfolio_rejection
+
         sent: list[NetOrderIntent] = []
+        notes: list[str] = []
         coord = _live_long(tmp_path, sent)
+        coord._discord_notify = notes.append
         opened = datetime(2026, 12, 3, 9, 0)
         assert coord.on_1m_bar(
             Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
@@ -1904,17 +1910,54 @@ class TestSessionEndLatchAndReversal:
             Bar("TMF00", close, 41000, 41010, 40990, 41005, 40, 60), now=close,
         )
         assert first is not None and first.buy_sell == "SELL" and first.qty == 1
-        assert first.target_net_qty == 0
-        assert coord.current_real_net_qty == 1
-        assert coord._session_end_flattened_key == ""
-        assert coord.on_regime_poll(now=close) is None
+        seq = coord._pending_order["seq"]
+        poller = FillPoller(coord.guard)
+        tracker = RealFillTracker()
+        bind_portfolio_rejection(coord, tracker, poller)
+        tracker.register_order(seq, "exit", 0, 41000, qty=1)
+        assert poller.start("exit", 1, order_seq=seq).type == "start_polling"
+        fields = [""] * 25
+        fields[0] = seq
+        fields[2] = "C"
+        assert tracker.on_new_data(",".join(fields)) is None
+        assert coord.guard.halted is True
+        assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
         assert len(sent) == 1
-        assert coord.note_order_rejected(coord._pending_order["seq"], now=close) is True
-        again = coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44))
-        assert again is not None and again.buy_sell == "SELL" and again.target_net_qty == 0
-        assert len(sent) == 2
+        assert notes
+        assert "left for the operator" in notes[0]
 
-    def test_session_flatten_timeout_is_resent_and_a_fill_latches(self, tmp_path):
+    def test_session_close_timeout_halts_and_does_not_resend(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from scripts.run_portfolio import advance_portfolio_fill_poll
+
+        sent: list[NetOrderIntent] = []
+        notes: list[str] = []
+        coord = _live_long(tmp_path, sent)
+        coord._discord_notify = notes.append
+        opened = datetime(2026, 12, 3, 9, 0)
+        coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        _fill_entry(coord, opened)
+        sent.clear()
+        close = datetime(2026, 12, 3, 13, 43)
+        first = coord.on_regime_poll(now=close)
+        assert first is not None and first.target_net_qty == 0 and first.qty == 1
+        seq = coord._pending_order["seq"]
+        poller = FillPoller(coord.guard, timeout=10)
+        assert poller.start("exit", 1, order_seq=seq).type == "start_polling"
+        poller._start_time = 0
+        assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+        assert coord.guard.halted is True
+        assert coord._session_end_flattened_key == ""
+        assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
+        assert len(sent) == 1
+        assert len(notes) == 1
+        wiring = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+        alert_at = wiring.find("def _discord_alert")
+        assert "priority=True" in wiring[alert_at:alert_at + 400]
+
+    def test_session_close_timeout_late_fill_books_once(self, tmp_path):
         from src.live.fill_poller import FillPoller
         from scripts.run_portfolio import advance_portfolio_fill_poll
 
@@ -1927,23 +1970,20 @@ class TestSessionEndLatchAndReversal:
         _fill_entry(coord, opened)
         sent.clear()
         close = datetime(2026, 12, 3, 13, 43)
-        first = coord.on_regime_poll(now=close)
-        assert first is not None and first.target_net_qty == 0
+        assert coord.on_regime_poll(now=close) is not None
         seq = coord._pending_order["seq"]
         poller = FillPoller(coord.guard, timeout=10)
-        assert poller.start("exit", 1, order_seq=seq).type == "start_polling"
+        poller.start("exit", 1, order_seq=seq)
         poller._start_time = 0
         assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
-        assert coord.guard.halted is False
-        assert coord._pending_order is None
-        assert coord._session_end_flattened_key == ""
-        resent = coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44))
-        assert resent is not None and resent.buy_sell == "SELL" and resent.qty == 1
-        assert coord.note_seq_fill(coord._pending_order["seq"], 40990, now=close) is True
+        assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
+        assert len(sent) == 1
+        assert coord.note_seq_fill(seq, 40990, now=close) is True
+        assert coord.current_real_net_qty == 0
+        assert coord.note_seq_fill(seq, 40990, now=close) is False
         assert coord.current_real_net_qty == 0
         assert coord.on_regime_poll(now=close) is None
-        assert coord._session_end_flattened_key.endswith("|flatten")
-        assert len(sent) == 2
+        assert len(sent) == 1
 
     def test_halted_session_end_does_not_retry(self, tmp_path):
         sent: list[NetOrderIntent] = []
