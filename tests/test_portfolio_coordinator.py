@@ -995,7 +995,7 @@ class TestMustFixes:
         stopped.stop_all(keep_position=False)
         assert sent == []
         assert stopped.current_real_net_qty == 1
-        assert any("STOP while halted" in msg for msg in stopped.alerts)
+        assert any("UNCONFIRMED" in msg for msg in stopped.alerts)
 
     def test_halted_session_end_leaves_position_and_alerts_once(self, tmp_path):
         def _case(broker: int, name: str) -> None:
@@ -1018,8 +1018,8 @@ class TestMustFixes:
             assert coord.current_real_net_qty == 1
             assert coord.reconcile_account_net(broker) is False
             sent.clear()
-            notes.clear()
-            coord.alerts.clear()
+            assert len(notes) == 1
+            assert "unconfirmed" in notes[0].lower()
             close = datetime(2026, 12, 3, 13, 43)
             assert coord.on_1m_bar(
                 Bar("TMF00", close, 41000, 41010, 40990, 41005, 40, 60), now=close,
@@ -1027,9 +1027,7 @@ class TestMustFixes:
             assert sent == []
             assert coord.sleeves["s"].broker.position_size == 1
             assert len(notes) == 1
-            assert len(coord.alerts) == 1
-            assert "left for the operator" in notes[0]
-            assert "left for the operator" in coord.alerts[0]
+            assert sum("unconfirmed" in msg.lower() for msg in coord.alerts) == 1
 
         _case(0, "flat")
         _case(2, "plus2")
@@ -1477,7 +1475,7 @@ class TestMustFixes:
         assert service_operator_stop(coord, now=1.0, deadline=11.0) == "done"
         assert coord.current_real_net_qty == 1
         assert len(coord.alerts) == before + 1
-        assert "STOP while halted" in coord.alerts[-1]
+        assert "UNCONFIRMED" in coord.alerts[-1]
         assert notes == [coord.alerts[-1]]
         wiring = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
         alert_at = wiring.find("def _discord_alert")
@@ -1559,7 +1557,7 @@ class TestMustFixes:
         assert service_operator_stop(coord, now=91.0, deadline=deadline) == "done"
         assert sent == []
         assert notes
-        assert "STOP while halted" in notes[0]
+        assert "unconfirmed" in notes[0].lower()
         assert coord.guard.halted is True
 
     def test_stop_entry_timeout_saves_target_for_restart(self, tmp_path):
@@ -1924,16 +1922,20 @@ class TestSessionEndLatchAndReversal:
         assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
         assert len(sent) == 1
         assert notes
-        assert "left for the operator" in notes[0]
+        assert "unconfirmed" in notes[0].lower()
 
     def test_session_close_timeout_halts_and_does_not_resend(self, tmp_path):
         from src.live.fill_poller import FillPoller
         from scripts.run_portfolio import advance_portfolio_fill_poll
 
         sent: list[NetOrderIntent] = []
-        notes: list[str] = []
+        calls: list[tuple[str, bool]] = []
+
+        def _note(msg: str, priority: bool = False) -> None:
+            calls.append((msg, priority))
+
         coord = _live_long(tmp_path, sent)
-        coord._discord_notify = notes.append
+        coord._discord_notify = _note
         opened = datetime(2026, 12, 3, 9, 0)
         coord.on_1m_bar(
             Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
@@ -1950,12 +1952,29 @@ class TestSessionEndLatchAndReversal:
         assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
         assert coord.guard.halted is True
         assert coord._session_end_flattened_key == ""
-        assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
+        for minute in (43, 44):
+            assert coord.on_tick(
+                41000, qty=1, tick_dt=f"2026-12-03 13:{minute}:10",
+                now=datetime(2026, 12, 3, 13, minute, 10),
+            ) is None
         assert len(sent) == 1
-        assert len(notes) == 1
-        wiring = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
-        alert_at = wiring.find("def _discord_alert")
-        assert "priority=True" in wiring[alert_at:alert_at + 400]
+        assert len(calls) == 1
+        text, priority = calls[0]
+        reason = coord.guard.halt_reason
+        assert priority is True
+        assert reason in text
+        assert "book +1" in text
+        assert "unconfirmed" in text.lower()
+        assert "assumed filled" not in text.lower()
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["guard_halted"] is True
+        assert raw["guard_reason"] == reason
+        restarted, _runner = _fresh_coord(tmp_path, bot_name="again")
+        again: list[tuple[str, bool]] = []
+        restarted._discord_notify = lambda msg, priority=False: again.append((msg, priority))
+        restarted.guard.on_position_unknown(reason)
+        assert restarted.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
+        assert again == []
 
     def test_session_close_timeout_late_fill_books_once(self, tmp_path):
         from src.live.fill_poller import FillPoller
@@ -1985,6 +2004,81 @@ class TestSessionEndLatchAndReversal:
         assert coord.on_regime_poll(now=close) is None
         assert len(sent) == 1
 
+    def _one_halt_alert(self, coord) -> None:
+        calls: list[tuple[str, bool]] = []
+
+        def _note(msg: str, priority: bool = False) -> None:
+            calls.append((msg, priority))
+
+        coord._discord_notify = _note
+        return calls
+
+    def test_sleeve_exit_timeout_alerts_once(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from scripts.run_portfolio import advance_portfolio_fill_poll
+
+        coord, _runner = _fresh_coord(tmp_path)
+        calls = self._one_halt_alert(coord)
+        when = datetime(2026, 12, 3, 10, 0)
+        coord.current_real_net_qty = 1
+        intent = NetOrderIntent(
+            symbol="TMF00", current_net_qty=1, target_net_qty=0, delta_qty=-1,
+            buy_sell="SELL", qty=1, is_risk_reducing=True, price_hint=41000,
+            reason="tick_exit: stop",
+        )
+        coord._arm_pending("SEQ-X", intent, when)
+        poller = FillPoller(coord.guard, timeout=10)
+        poller.start("exit", 1, order_seq="SEQ-X")
+        poller._start_time = 0
+        assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+        assert coord.guard.halted is True
+        assert len(calls) == 1
+        text, priority = calls[0]
+        assert priority is True
+        assert coord.guard.halt_reason in text
+        assert "book +1" in text
+        assert "unconfirmed" in text.lower()
+        assert coord.on_tick(41000, now=when) is None
+        assert len(calls) == 1
+
+    def test_entry_timeout_alerts_once(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from scripts.run_portfolio import advance_portfolio_fill_poll
+
+        coord, _runner = _fresh_coord(tmp_path)
+        calls = self._one_halt_alert(coord)
+        when = datetime(2026, 12, 3, 10, 0)
+        intent = NetOrderIntent(
+            symbol="TMF00", current_net_qty=0, target_net_qty=1, delta_qty=1,
+            buy_sell="BUY", qty=1, is_risk_reducing=False, price_hint=41000,
+            reason="rebalance: entry",
+        )
+        coord._arm_pending("SEQ-N", intent, when)
+        poller = FillPoller(coord.guard, timeout=10)
+        poller.start("entry", 0, order_seq="SEQ-N")
+        poller._start_time = 0
+        assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+        assert len(calls) == 1
+        text, priority = calls[0]
+        assert priority is True
+        assert coord.guard.halt_reason in text
+        assert "book +0" in text
+        assert "unconfirmed" in text.lower()
+
+    def test_oi_mismatch_alerts_once(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path)
+        calls = self._one_halt_alert(coord)
+        coord.current_real_net_qty = 1
+        assert coord.reconcile_account_net(4) is False
+        assert len(calls) == 1
+        text, priority = calls[0]
+        assert priority is True
+        assert coord.guard.halt_reason in text
+        assert "book +1" in text
+        assert "unconfirmed" in text.lower()
+        assert coord.reconcile_account_net(4) is False
+        assert len(calls) == 1
+
     def test_halted_session_end_does_not_retry(self, tmp_path):
         sent: list[NetOrderIntent] = []
         coord = _live_long(tmp_path, sent)
@@ -1999,7 +2093,7 @@ class TestSessionEndLatchAndReversal:
         assert coord.on_regime_poll(now=close) is None
         assert coord.on_regime_poll(now=datetime(2026, 12, 3, 13, 44)) is None
         assert sent == []
-        assert sum("left for the operator" in msg for msg in coord.alerts) == 1
+        assert sum("unconfirmed" in msg.lower() for msg in coord.alerts) == 1
 
     def test_halted_ticks_write_state_at_most_once(self, tmp_path):
         sent: list[NetOrderIntent] = []
