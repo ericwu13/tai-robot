@@ -338,6 +338,7 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
         coord.guard.on_position_unknown(
             f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
         )
+        coord._alert_halt()
         return "timeout", 0
     return "again", int(getattr(action, "delay_ms", 0) or 0)
 

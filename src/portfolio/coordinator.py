@@ -193,7 +193,7 @@ class PortfolioCoordinator:
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
         self._session_end_halt_alerted: str = ""
-        self._halt_alert_reason: str = ""
+        self._halt_alert_reason: str = self._already_alerted_halt_reason()
         self._halt_tick_noted: str | None = None
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
@@ -336,6 +336,16 @@ class PortfolioCoordinator:
                     self.guard._pause_day_key = self._broker_loss_day_key
         except Exception:
             logger.debug("Could not restore portfolio state", exc_info=True)
+
+    def _already_alerted_halt_reason(self) -> str:
+        """Halt reason already written to the state file. Do not alert it again."""
+        raw = self._read_state_file()
+        if not isinstance(raw, dict) or raw.get("guard_halted") is not True:
+            return ""
+        reason = str(raw.get("guard_reason") or "")
+        if not reason or reason == "daily_loss_limit":
+            return ""
+        return reason
 
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
         """Feed AccountMonitor ``loss_today`` into the guard.
@@ -488,8 +498,7 @@ class PortfolioCoordinator:
                 f"persisted net {persisted:+d}"
             )
             self.guard.on_position_unknown(msg)
-            self.alerts.append(msg)
-            self._emit("on_status", f"[PORTFOLIO HALT] {msg}")
+            self._alert_halt(now)
             self.persist_state(now=now)
             return "halted"
         self.current_real_net_qty = broker_net
@@ -809,46 +818,40 @@ class PortfolioCoordinator:
                 (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
             )
 
-    def _alert_stop_halted(self, moment: datetime | None = None) -> None:
-        """Operator STOP while halted: one priority alert, no order."""
-        if self._stop_halt_alerted:
+    def _alert_halt(self, moment: datetime | None = None) -> None:
+        """One priority Discord alert per halt reason. No order."""
+        reason = str(self.guard.halt_reason or "")
+        if not reason or reason == self._halt_alert_reason:
             return
-        self._stop_halt_alerted = True
+        self._halt_alert_reason = reason
+        net = int(self.current_real_net_qty)
         msg = (
-            "[PORTFOLIO] STOP while halted: no order, position left for the operator "
-            f"(book {self.current_real_net_qty:+d}). {self.guard.halt_reason}"
+            "[PORTFOLIO] HALT: broker position is UNCONFIRMED "
+            f"(book {net:+d}). {reason}. "
+            "Check the account and close by hand if needed."
         )
         self.alerts.append(msg)
         self._emit("on_status", msg)
         notify = self._discord_notify
         if callable(notify):
             try:
-                notify(msg)
+                notify(msg, priority=True)
+            except TypeError:
+                try:
+                    notify(msg)
+                except Exception:
+                    logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
             except Exception:
                 logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
         self.persist_state(now=moment)
 
+    def _alert_stop_halted(self, moment: datetime | None = None) -> None:
+        """Operator STOP while halted: the one halt alert, no order."""
+        self._alert_halt(moment)
+
     def _alert_left_for_operator(self, moment: datetime) -> None:
-        """Halted at session end: one Discord alert per session, no order."""
-        if self._halt_alert_reason and self._halt_alert_reason == self.guard.halt_reason:
-            return
-        key = self._session_end_marker(moment)
-        if self._session_end_halt_alerted == key:
-            return
-        self._session_end_halt_alerted = key
-        msg = (
-            "[PORTFOLIO] session-end halt: position left for the operator "
-            f"(book {self.current_real_net_qty:+d}). {self.guard.halt_reason}"
-        )
-        self.alerts.append(msg)
-        self._emit("on_status", msg)
-        notify = self._discord_notify
-        if callable(notify):
-            try:
-                notify(msg)
-            except Exception:
-                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
-        self.persist_state(now=moment)
+        """Halted at session end: the one halt alert, no order."""
+        self._alert_halt(moment)
 
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
@@ -1022,8 +1025,8 @@ class PortfolioCoordinator:
         """Force-close sleeve sims once per session, then let rebalance send the net.
 
         A halt sends nothing, including this flatten. The one-shot key latches
-        only when the book is confirmed flat, so a reject or a timeout sends
-        the close again. A fill that is still pending is not sent twice.
+        only when the book is confirmed flat. A timeout halts and does not
+        re-send. A fill that is still pending is not sent twice.
         """
         moment = _now_tpe(now)
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
@@ -1139,27 +1142,8 @@ class PortfolioCoordinator:
         if self.guard.fill_pending:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
-        self._alert_session_close_timeout(_now_tpe(now))
+        self._alert_halt(_now_tpe(now))
         return True
-
-    def _alert_session_close_timeout(self, moment: datetime) -> None:
-        """One priority alert. The close is assumed filled and is not re-sent."""
-        if self._halt_alert_reason and self._halt_alert_reason == self.guard.halt_reason:
-            return
-        self._halt_alert_reason = self.guard.halt_reason
-        msg = (
-            "[PORTFOLIO] session-end close timed out: assumed filled, no re-send "
-            f"(book {self.current_real_net_qty:+d}). {self.guard.halt_reason}"
-        )
-        self.alerts.append(msg)
-        self._emit("on_status", msg)
-        notify = self._discord_notify
-        if callable(notify):
-            try:
-                notify(msg)
-            except Exception:
-                logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
-        self.persist_state(now=moment)
 
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
         """C/Y reject: net stays, pending clears. Does not assume a fill."""
@@ -1276,7 +1260,7 @@ class PortfolioCoordinator:
             f"coordinator={self.current_real_net_qty} — halting automatic orders"
         )
         self.guard.on_position_unknown(msg)
-        self._emit("on_status", f"[PORTFOLIO HALT] {msg}")
+        self._alert_halt(moment)
         if reply_gen is not None:
             self.note_book_change(reply_gen)
         self.persist_state(now=moment)
