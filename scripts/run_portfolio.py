@@ -259,38 +259,36 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     beside the current net. ``deadline`` is that existing timeout; this
     adds no setting.
     """
-    pending = getattr(coord, "_pending_order", None)
     halted = bool(getattr(getattr(coord, "guard", None), "halted", False))
-    # A flatten this STOP already sent expires below, so that deadline check
-    # and its target save are the ones an unconfirmed flatten hits.
-    own_flatten = bool(getattr(coord, "_operator_stop_flatten_sent", False))
-    if pending is not None and not (own_flatten and not halted):
-        if now >= deadline:
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    if (
+        getattr(coord, "_pending_order", None) is None
+        and not halted
+        and net != 0
+        and not getattr(coord, "_operator_stop_flatten_sent", False)
+    ):
+        coord._operator_stop_flatten_sent = True
+        coord.flatten_for_operator_stop()
+    pending = getattr(coord, "_pending_order", None)
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    # One deadline check, after any send. A pending order that has reached
+    # it saves its target; a declined flatten with no order does not.
+    if now >= deadline and (pending is not None or (net != 0 and not halted)):
+        if pending is not None:
             coord.note_unconfirmed_pending_target()
             if halted:
                 coord._alert_stop_halted()
-            return "expired"
+        else:
+            coord.persist_state()
+        return "expired"
+    if pending is not None:
         return "wait"
     if halted:
-        if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
+        if net != 0:
             coord._alert_stop_halted()
         coord.persist_state()
         return "done"
-    if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
-        if not getattr(coord, "_operator_stop_flatten_sent", False):
-            coord._operator_stop_flatten_sent = True
-            coord.flatten_for_operator_stop()
-            if getattr(coord, "_pending_order", None) is not None:
-                return "wait"
-            if int(getattr(coord, "current_real_net_qty", 0) or 0) == 0:
-                coord.persist_state()
-                return "done"
-        if now >= deadline:
-            if getattr(coord, "_pending_order", None) is not None:
-                coord.note_unconfirmed_pending_target()
-            else:
-                coord.persist_state()
-            return "expired"
+    if net != 0:
         return "wait"
     coord.persist_state()
     return "done"
@@ -335,6 +333,8 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
     action = poller.check_poll(now=now)
     if action.type == "timeout":
         result = poller.timeout()
+        if coord.release_unconfirmed_session_flatten(result.order_seq):
+            return "timeout", 0
         coord.guard.on_position_unknown(
             f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
         )

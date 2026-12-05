@@ -193,6 +193,7 @@ class PortfolioCoordinator:
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
         self._session_end_halt_alerted: str = ""
+        self._halt_tick_noted: str | None = None
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
         self._operator_stop_flatten_sent: bool = False
@@ -581,9 +582,11 @@ class PortfolioCoordinator:
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
         if self.guard.halted:
-            self._block_order(
-                f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
-            )
+            if self._halt_tick_noted != self.guard.halt_reason:
+                self._halt_tick_noted = self.guard.halt_reason
+                self._block_order(
+                    f"[PORTFOLIO] BLOCKED (halted): {self.guard.halt_reason}", moment,
+                )
             return None
 
         any_exit = False
@@ -927,6 +930,32 @@ class PortfolioCoordinator:
             )
             return None
 
+        if (
+            self.current_real_net_qty != 0
+            and plan.target_net_qty != 0
+            and (self.current_real_net_qty > 0) != (plan.target_net_qty > 0)
+        ):
+            # One order must not cross flat. Close first; the open waits
+            # until a later poll sees a confirmed flat book.
+            close_delta = -self.current_real_net_qty
+            close = NetOrderIntent(
+                symbol=self.risk_cfg.symbol,
+                current_net_qty=self.current_real_net_qty,
+                target_net_qty=0,
+                delta_qty=close_delta,
+                buy_sell="BUY" if close_delta > 0 else "SELL",
+                qty=abs(close_delta),
+                is_risk_reducing=True,
+                price_hint=int(price_hint or self._last_price),
+                reason=f"{trigger}: close before reverse",
+                ts=moment.isoformat(timespec="seconds"),
+            )
+            return self._dispatch_intent(close, moment)
+
+        if trigger == "session_end" and not reducing:
+            self.persist_state(now=moment)
+            return None
+
         if not reducing:
             ok_entry, block_reason = self.guard.check_entry(self.execution_mode)
             if not ok_entry:
@@ -989,9 +1018,9 @@ class PortfolioCoordinator:
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Force-close sleeve sims once per session, then let rebalance send the net.
 
-        A halt sends nothing, including this flatten. The one-shot key is the
-        session (night, day, settlement), so 04:58 and 13:43 both fire, and a
-        later tick inside that same window does not rebalance again.
+        A halt sends nothing, including this flatten. The one-shot key latches
+        only when the book is confirmed flat, so a reject or a timeout sends
+        the close again. A fill that is still pending is not sent twice.
         """
         moment = _now_tpe(now)
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
@@ -1002,11 +1031,11 @@ class PortfolioCoordinator:
         marker = self._session_end_marker(moment)
         if self._session_end_flattened_key == marker:
             return None
-        self._flatten_sleeve_sims("session_end")
-        if self._pending_order is not None and int(self._pending_order.get("filled") or 0) == 0:
+        if self._pending_order is not None:
             return None
+        self._flatten_sleeve_sims("session_end")
         sent = self._rebalance_body(moment, price_hint=self._last_price, trigger="session_end")
-        if sent is not None or self.current_real_net_qty == 0:
+        if self.current_real_net_qty == 0 and self._pending_order is None:
             self._session_end_flattened_key = marker
         return sent
 
@@ -1084,6 +1113,27 @@ class PortfolioCoordinator:
             self._finish_fill_guard(pending["action"])
         if oi_gen is not None:
             self.note_book_change(oi_gen)
+        return True
+
+    def release_unconfirmed_session_flatten(self, seq_no: str, *, now: datetime | None = None) -> bool:
+        """Drop a session-end close that timed out. The latch stays open.
+
+        The next poll before the close sends the close again. This does not
+        halt and does not book a fill.
+        """
+        pending = self._pending_order
+        seq = str(seq_no or "").strip()
+        if pending is None or seq != pending["seq"]:
+            return False
+        intent = pending.get("intent")
+        reason = str(getattr(intent, "reason", "") or "")
+        if not reason.startswith("session_end") or int(pending.get("target") or 0) != 0:
+            return False
+        self._pending_order = None
+        if self.guard.fill_pending:
+            self.guard.fill_pending = False
+            self.guard.fill_pending_type = ""
+        self.persist_state(now=_now_tpe(now))
         return True
 
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
@@ -1228,12 +1278,12 @@ class PortfolioCoordinator:
         return self.persist_state(now=moment)
 
     def flatten_for_operator_stop(self, *, now: datetime | None = None) -> NetOrderIntent | None:
-        """Flatten the net book. Operator STOP only; ignored while an order is in flight.
+        """Flatten the net book for an operator STOP.
 
-        This is the one path that sends past a halt. It does not send while
-        ``_pending_order`` is set, so an entry fill is not stacked under a flatten.
+        A halt sends nothing. An in-flight order is not stacked under a
+        second order.
         """
-        if self._pending_order is not None or self.current_real_net_qty == 0:
+        if self.guard.halted or self._pending_order is not None or self.current_real_net_qty == 0:
             return None
         moment = _now_tpe(now)
         delta = -self.current_real_net_qty
