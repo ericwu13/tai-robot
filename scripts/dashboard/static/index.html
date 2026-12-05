@@ -50,6 +50,9 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .tile .k { color: var(--muted); font-size: 13px; }
 .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile.tap { cursor: pointer; }
+.tile.tap:hover, .tile.tap:focus-visible { border-color: var(--ok); outline: none; }
+.tile.tap .k::after { content: " ›"; color: var(--ok); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 10px; }
 .toolbar label { color: var(--muted); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
@@ -82,6 +85,22 @@ button.primary { color: #fff; background: var(--ok); border-color: var(--ok); fo
 dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text);
   padding: 0; width: min(440px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgba(0,0,0,.45); }
+dialog.sheet { width: min(980px, calc(100vw - 16px)); max-height: calc(100vh - 16px); }
+.sheet-form { display: flex; flex-direction: column; max-height: calc(100vh - 16px); }
+.sheet-bar { display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  border-bottom: 1px solid var(--line); }
+.sheet-bar h3 { margin: 0; flex: 1; font-size: 16px; }
+#sheet-body { overflow: auto; -webkit-overflow-scrolling: touch; }
+.sheet-sum { padding: 12px 14px 6px; }
+.sheet-sum .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sheet-note { padding: 0 14px 8px; }
+.dup { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px;
+  font-size: 11px; font-weight: 700; color: var(--warn); background: var(--warn-bg); vertical-align: 1px; }
+@media (max-width: 760px) {
+  dialog.sheet { width: calc(100vw - 8px); max-height: calc(100vh - 8px); }
+  .sheet-form { max-height: calc(100vh - 8px); }
+  .sheet-sum .v { font-size: 20px; }
+}
 .dlg { padding: 18px 20px; display: grid; gap: 12px; }
 .dlg h3 { margin: 0; font-size: 17px; }
 .dlg p { margin: 0; }
@@ -549,6 +568,15 @@ details.pnl[open] > summary::before { content: "▾"; }
   <div class="row"><button value="cancel" formnovalidate data-i18n="dlg.cancel"></button>
     <button id="dlg-ok" value="ok"></button></div>
 </form></dialog>
+<dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
+  <form method="dialog" class="sheet-form">
+    <div class="sheet-bar">
+      <h3 id="sheet-title"></h3>
+      <button type="submit" value="cancel" data-i18n="sheet.close"></button>
+    </div>
+    <div id="sheet-body"></div>
+  </form>
+</dialog>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -1099,6 +1127,30 @@ const I18N = {
     "detail.name": "{p0}（{p1}）",
     "news.src_n": "{p0}（{p1}）",
     "pnl.pct": "（{p0}%）",
+    "tile.real_split": "實單 {p0} / 估算 {p1}",
+    "tile.real_watch": "{p0} 卡住或無心跳",
+    "sheet.close": "關閉",
+    "sheet.loading": "讀取中…",
+    "sheet.load_fail": "清單讀取失敗",
+    "sheet.day_meta": "{p0} · {p1} 筆",
+    "sheet.day_real": "可信實單 {p0}",
+    "sheet.dup": "相同訊號",
+    "sheet.win": "獲利 {p0} · {p1}",
+    "sheet.loss": "虧損 {p0} · {p1}",
+    "sheet.flat": "持平 {p0} · {p1}",
+    "sheet.strategy_n": "{p0} · {p1} 筆 · {p2}",
+    "sheet.no_strategy": "（未標策略）",
+    "sheet.real_bots_rule": "不是模擬，且不是已停止或已停用",
+    "sheet.real_bots_none": "目前沒有可送實單的機器人",
+    "sheet.real_bots_aside": "未計入（{p0}）",
+    "sheet.real_bots_aside_note": "模擬、已停止或已停用。這些不計入上面的數字。",
+    "sheet.excluded_n": "未計入 {p0} 筆（不可靠或無成交價）",
+    "sheet.real_none": "沒有實單損益",
+    "sheet.total": "合計",
+    "col.state": "狀態",
+    "col.trusted": "可信實單",
+    "col.estimated": "估算",
+    "col.excluded": "未計入筆數",
   },
   en: {
     "state.running": "Running",
@@ -1604,6 +1656,30 @@ const I18N = {
     "detail.name": "{p0} ({p1})",
     "news.src_n": "{p0} ({p1})",
     "pnl.pct": " ({p0}%)",
+    "tile.real_split": "real {p0} / estimated {p1}",
+    "tile.real_watch": "{p0} hung or no heartbeat",
+    "sheet.close": "Close",
+    "sheet.loading": "Loading…",
+    "sheet.load_fail": "The list could not be loaded",
+    "sheet.day_meta": "{p0} · {p1} trades",
+    "sheet.day_real": "trusted real {p0}",
+    "sheet.dup": "same signal",
+    "sheet.win": "Wins {p0} · {p1}",
+    "sheet.loss": "Losses {p0} · {p1}",
+    "sheet.flat": "Flat {p0} · {p1}",
+    "sheet.strategy_n": "{p0} · {p1} · {p2}",
+    "sheet.no_strategy": "(no strategy)",
+    "sheet.real_bots_rule": "Not paper, and not stopped or retired",
+    "sheet.real_bots_none": "No bot can send a real order right now",
+    "sheet.real_bots_aside": "Not counted ({p0})",
+    "sheet.real_bots_aside_note": "Paper, stopped, or retired. These are not in the number above.",
+    "sheet.excluded_n": "Excluded {p0} (unreliable or no fill price)",
+    "sheet.real_none": "No real-order P&L",
+    "sheet.total": "Total",
+    "col.state": "State",
+    "col.trusted": "Trusted real",
+    "col.estimated": "Estimated",
+    "col.excluded": "Excluded (count)",
   },
 };
 function applyLang() {
@@ -1723,6 +1799,11 @@ function money(v) {
   if (v === null || v === undefined) return el("span", { class: "muted" }, "—");
   const cls = v > 0 ? "up" : v < 0 ? "down" : "muted";
   return el("span", { class: cls }, (v > 0 ? "+" : "") + fmtInt(v));
+}
+function moneyText(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  return (n > 0 ? "+" : "") + fmtInt(n);
 }
 function ago(sec) {
   if (sec === null || sec === undefined) return "—";
@@ -2057,7 +2138,123 @@ function fillPnlDays(points, days) {
 }
 function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, (v > 0 ? "+" : "") + fmtInt(v || 0)); }
 
+// Retired is the same falsy `active` visibleBots hides when the retired
+// checkbox is off, including a missing field. Stopped is the snapshot's
+// STOPPED state. Every other non-paper bot counts: HUNG, NO_HEARTBEAT,
+// CRASHED, UNKNOWN, and a row with no state. TY's rule. It differs from
+// master, which counts every visible non-paper bot, stopped included.
+function botRetired(b) {
+  return !b || !b.active;
+}
+function countsAsRealBot(b) {
+  if (botRetired(b)) return false;
+  if (b.state === "STOPPED") return false;
+  const mode = b.trading_mode;
+  return !!mode && mode !== "paper";
+}
+// Subtitle for the real-bot tile. s-bad is HUNG and CRASHED. s-warn is
+// NO_HEARTBEAT, LAGGING and UNKNOWN. LAGGING stays out: the running tile
+// already counts it. A missing state has no STATE row, so it is counted
+// above and not in this number.
+function realBotUnsettled(b) {
+  if (!countsAsRealBot(b)) return false;
+  const row = STATE[b.state];
+  if (!row || b.state === "LAGGING") return false;
+  return row[1] === "s-bad" || row[1] === "s-warn";
+}
+// One trading day's rows. Duplicates (same strategy, side, entry and exit)
+// are marked and kept, so the count stays equal to the tile. Win / loss /
+// flat follows sim pnl, not the real-order figure.
+function daySheetModel(trades) {
+  const rows = Array.isArray(trades) ? trades.slice() : [];
+  const keyOf = (r) => [r.strategy || "", r.side || "", r.entry_dt || "",
+    r.entry_price || 0, r.exit_dt || "", r.exit_price || 0].join("\u0001");
+  const seen = {};
+  for (const r of rows) {
+    const k = keyOf(r);
+    seen[k] = (seen[k] || 0) + 1;
+  }
+  const order = [];
+  const by = {};
+  let sim = 0;
+  let realOnly = 0;
+  for (const r of rows) {
+    const pnl = Number(r.pnl) || 0;
+    sim += pnl;
+    if (r.real_status === "real") realOnly += Number(r.real_pnl) || 0;
+    const tagged = Object.assign({}, r, { duplicate: seen[keyOf(r)] > 1 });
+    const name = r.strategy || "";
+    if (!Object.prototype.hasOwnProperty.call(by, name)) {
+      by[name] = { win: [], loss: [], flat: [] };
+      order.push(name);
+    }
+    const kind = pnl > 0 ? "win" : pnl < 0 ? "loss" : "flat";
+    by[name][kind].push(tagged);
+  }
+  const groups = order.map((strategy) => {
+    const buckets = by[strategy];
+    const list = buckets.win.concat(buckets.loss, buckets.flat);
+    const sub = (xs) => xs.reduce((a, r) => a + (Number(r.pnl) || 0), 0);
+    return {
+      strategy: strategy,
+      count: list.length,
+      sim: sub(list),
+      win: buckets.win,
+      loss: buckets.loss,
+      flat: buckets.flat,
+    };
+  });
+  return { count: rows.length, sim: sim, realOnly: realOnly, groups: groups };
+}
+// Per-bot split of the cumulative tile. total is pnl_total (real +
+// estimated). excluded is the count of unreliable + missing, which stays
+// out of the money the same way summarize does.
+function realPnlSheetModel(bots) {
+  const rows = [];
+  for (const b of bots || []) {
+    const r = b && b.real;
+    if (!r) continue;
+    rows.push({
+      id: b.id || "",
+      name: b.bot_name || b.id || "",
+      real: Number(r.pnl_real_only) || 0,
+      estimated: Number(r.pnl_estimated) || 0,
+      excluded: (Number(r.unreliable) || 0) + (Number(r.missing) || 0),
+      total: Number(r.pnl_total) || 0,
+    });
+  }
+  rows.sort((a, b) => String(a.id).localeCompare(String(b.id), "zh-Hant"));
+  const sum = (k) => rows.reduce((a, row) => a + row[k], 0);
+  return {
+    rows: rows,
+    real: sum("real"),
+    estimated: sum("estimated"),
+    excluded: sum("excluded"),
+    total: sum("total"),
+  };
+}
+function realSplitText(realOnly, estimated) {
+  return t("tile.real_split", {p0: moneyText(realOnly), p1: moneyText(estimated)});
+}
 function tile(k, v) { return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)); }
+// Only these three fleet tiles open a sheet. The other tiles stay plain.
+const FLEET_SHEET_IDS = ["day", "real_bots", "real_pnl"];
+function fleetTile(id, k, v) {
+  const tap = FLEET_SHEET_IDS.includes(id);
+  const props = { class: tap ? "tile tap" : "tile" };
+  if (tap) {
+    props.role = "button";
+    props.tabindex = "0";
+    props.onclick = () => App.openFleetSheet(id);
+    props.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        App.openFleetSheet(id);
+      }
+    };
+  }
+  return el("div", props, el("div", { class: "k" }, k), el("div", { class: "v" }, v));
+}
 function td(label, content, cls) { return el("td", { class: cls || "", data: { label } }, content); }
 
 const App = {
@@ -2065,7 +2262,7 @@ const App = {
   equityChart: null, equity: null, band: null, iv: 60, fitNext: true,
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
-  pnlMkt: null, fleetPnlMkt: null, showMkt: true,
+  pnlMkt: null, fleetPnlMkt: null, showMkt: true, fleetSheet: null,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -2175,6 +2372,7 @@ const App = {
       $("banner").classList.remove("show");
       this.renderHeader();
       if (!this.current) this.renderFleet();
+      if (this.fleetSheet && !this.current) this.renderFleetSheet();
     } catch (e) {
       $("banner").classList.add("show");
     }
@@ -2280,7 +2478,7 @@ const App = {
     const all = this.fleet ? this.fleet.bots : [];
     const showRetired = $("show-retired").checked;
     const held = (b) => (b.position ? 1 : 0);
-    return all.filter((b) => showRetired || b.active)
+    return all.filter((b) => showRetired || !botRetired(b))
       .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)
         || held(b) - held(a)
         || a.id.localeCompare(b.id, "zh-Hant"));
@@ -2293,17 +2491,25 @@ const App = {
     const holding = bots.filter((b) => b.position).length;
     const sum = (k) => bots.reduce((a, b) => a + (b[k] || 0), 0);
     const unreal = bots.reduce((a, b) => a + ((b.position && b.position.unrealized) || 0), 0);
+    // Full fleet, not visibleBots(): the retired checkbox must not change this count.
+    const realBots = (this.fleet ? this.fleet.bots : []).filter(countsAsRealBot);
+    const watch = realBots.filter(realBotUnsettled).length;
+    const split = realPnlSheetModel(bots);
+    const showReal = bots.some((b) => b.real && b.real.trades);
     $("tiles").replaceChildren(
-      tile(t("state.running"), `${live} / ${bots.length}`),
-      tile(t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
-      tile(t("tile.holding"), String(holding)),
-      tile(t("tile.real_bots"), String(bots.filter((b) => b.trading_mode && b.trading_mode !== "paper").length)),
-      tile(t("tile.unreal_pnl"), money(unreal)),
-      tile(t("col.day"), money(sum("pnl_today"))),
-      tile(t("tile.sim_pnl"), money(sum("pnl_total"))),
-      ...(bots.some((b) => b.real && b.real.trades)
-        ? [tile(t("tile.real_pnl"), el("div", null,
-            money(bots.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0)),
+      fleetTile("running", t("state.running"), `${live} / ${bots.length}`),
+      fleetTile("attention", t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
+      fleetTile("holding", t("tile.holding"), String(holding)),
+      fleetTile("real_bots", t("tile.real_bots"), el("div", null,
+        String(realBots.length),
+        el("div", { class: "sub" }, t("tile.real_watch", {p0: watch})))),
+      fleetTile("unreal", t("tile.unreal_pnl"), money(unreal)),
+      fleetTile("day", t("col.day"), money(sum("pnl_today"))),
+      fleetTile("sim", t("tile.sim_pnl"), money(sum("pnl_total"))),
+      ...(showReal
+        ? [fleetTile("real_pnl", t("tile.real_pnl"), el("div", null,
+            money(split.total),
+            el("div", { class: "sub" }, realSplitText(split.real, split.estimated)),
             el("div", { class: "sub" }, t("real.fees"))))]
         : []),
     );
@@ -2339,6 +2545,178 @@ const App = {
       );
       return tr;
     }));
+  },
+
+  openFleetSheet(id) {
+    if (!FLEET_SHEET_IDS.includes(id)) return;
+    this.fleetSheet = id;
+    const dlg = $("sheet");
+    if (dlg && !dlg.open) dlg.showModal();
+    this.renderFleetSheet();
+  },
+
+  closeFleetSheet() {
+    this.fleetSheet = null;
+    this._sheetGen = (this._sheetGen || 0) + 1;
+    const dlg = $("sheet");
+    if (dlg && dlg.open) dlg.close();
+  },
+
+  async renderFleetSheet() {
+    const id = this.fleetSheet;
+    const body = $("sheet-body");
+    const title = $("sheet-title");
+    if (!id || !body || !title) return;
+    if (id === "day") {
+      title.textContent = t("col.day");
+      const gen = (this._sheetGen = (this._sheetGen || 0) + 1);
+      if (this._dayCache) body.replaceChildren(this.daySheet(this._dayCache));
+      else body.replaceChildren(el("div", { class: "empty" }, t("sheet.loading")));
+      try {
+        const retired = $("show-retired").checked ? "?retired=1" : "";
+        const data = await this.getJson("/api/trades" + retired);
+        if (this._sheetGen !== gen || this.fleetSheet !== "day") return;
+        this._dayCache = data;
+        body.replaceChildren(this.daySheet(data));
+      } catch (e) {
+        if (this._sheetGen === gen && this.fleetSheet === "day") {
+          body.replaceChildren(el("div", { class: "empty" }, t("sheet.load_fail")));
+        }
+      }
+      return;
+    }
+    this._sheetGen = (this._sheetGen || 0) + 1;
+    if (id === "real_bots") {
+      title.textContent = t("tile.real_bots");
+      body.replaceChildren(this.realBotsSheet());
+      return;
+    }
+    if (id === "real_pnl") {
+      title.textContent = t("tile.real_pnl");
+      body.replaceChildren(this.realPnlSheet());
+    }
+  },
+
+  daySheet(data) {
+    const model = daySheetModel((data && data.trades) || []);
+    const head = el("div", { class: "sheet-sum" },
+      el("div", { class: "v" }, money(model.sim)),
+      el("div", { class: "sub" }, t("sheet.day_meta", {p0: (data && data.session) || "", p1: model.count})),
+      el("div", { class: "sub" }, t("sheet.day_real", {p0: moneyText(model.realOnly)})));
+    if (!model.count) {
+      return el("div", null, head, el("div", { class: "empty" }, t("trades.none_closed")));
+    }
+    const body = [];
+    for (const g of model.groups) {
+      body.push(el("tr", { class: "grp" }, el("td", { colspan: "11" },
+        t("sheet.strategy_n", {
+          p0: g.strategy || t("sheet.no_strategy"),
+          p1: g.count,
+          p2: moneyText(g.sim),
+        }))));
+      const sub = (list) => list.reduce((a, r) => a + (Number(r.pnl) || 0), 0);
+      const bucket = (label, list) => {
+        if (!list.length) return;
+        body.push(el("tr", { class: "grp" }, el("td", { colspan: "11" },
+          t(label, {p0: list.length, p1: moneyText(sub(list))}))));
+        for (const r of list) body.push(this.fleetTradeRow(r));
+      };
+      bucket("sheet.win", g.win);
+      bucket("sheet.loss", g.loss);
+      bucket("sheet.flat", g.flat);
+    }
+    return el("div", null, head,
+      el("div", { class: "scroll-x" }, el("table", { id: "sheet-table" },
+        el("thead", null, this.sheetTradeHead()),
+        el("tbody", null, ...body))));
+  },
+
+  fleetTradeRow(row) {
+    const tr = this.tradeRow(row);
+    const bot = el("td", null, row.bot_id || "—");
+    if (row.duplicate) bot.append(el("span", { class: "dup" }, t("sheet.dup")));
+    tr.prepend(bot, el("td", null, modeBadge(row.trading_mode)));
+    if (row.duplicate) tr.classList.add("dup-row");
+    return tr;
+  },
+
+  sheetTradeHead() {
+    const th = (key, cls) => el("th", cls ? { class: cls } : null, t(key));
+    return el("tr", null,
+      th("col.bot"), th("col.mode"), th("th.side"), th("th.entry_t"), th("th.entry_p", "num"),
+      th("th.exit_t"), th("th.exit_p", "num"), th("th.sim_pnl", "num"), th("th.real_pnl", "num"),
+      th("th.exit_why"), th("th.source"));
+  },
+
+  realBotsSheet() {
+    const all = (this.fleet && this.fleet.bots) || [];
+    const counted = all.filter(countsAsRealBot);
+    const aside = all.filter((b) => b && b.trading_mode && b.trading_mode !== "paper"
+      && !countsAsRealBot(b));
+    const byId = (a, b) => String(a.id || "").localeCompare(String(b.id || ""), "zh-Hant");
+    counted.sort(byId);
+    aside.sort(byId);
+    const head = el("div", { class: "sheet-sum" },
+      el("div", { class: "v" }, String(counted.length)),
+      el("div", { class: "sub" }, t("sheet.real_bots_rule")));
+    const parts = [head, this.botMiniTable(counted, t("sheet.real_bots_none"))];
+    if (aside.length) {
+      parts.push(el("div", { class: "section-title" }, t("sheet.real_bots_aside", {p0: aside.length})));
+      parts.push(el("div", { class: "sub sheet-note" }, t("sheet.real_bots_aside_note")));
+      parts.push(this.botMiniTable(aside, ""));
+    }
+    return el("div", null, ...parts);
+  },
+
+  botMiniTable(bots, emptyText) {
+    if (!bots.length) return el("div", { class: "empty" }, emptyText);
+    return el("div", { class: "scroll-x" }, el("table", { class: "mini" },
+      el("thead", null, el("tr", null,
+        el("th", null, t("col.bot")),
+        el("th", null, t("col.state")),
+        el("th", null, t("col.mode")),
+        el("th", null, t("col.position")),
+        el("th", { class: "num" }, t("col.day_real")))),
+      el("tbody", null, ...bots.map((b) => el("tr", null,
+        el("td", null, b.bot_name || b.id),
+        el("td", null, chip(b.state)),
+        el("td", null, modeBadge(b.trading_mode)),
+        el("td", null, positionText(b.position)),
+        el("td", { class: "num" }, realDayCell(b.real)))))));
+  },
+
+  realPnlSheet() {
+    const model = realPnlSheetModel(this.visibleBots());
+    const head = el("div", { class: "sheet-sum" },
+      el("div", { class: "v" }, money(model.total)),
+      el("div", { class: "sub" }, realSplitText(model.real, model.estimated)),
+      el("div", { class: "sub" }, t("sheet.excluded_n", {p0: model.excluded})),
+      el("div", { class: "sub" }, t("real.fees")));
+    if (!model.rows.length) {
+      return el("div", null, head, el("div", { class: "empty" }, t("sheet.real_none")));
+    }
+    const body = model.rows.map((r) => el("tr", null,
+      el("td", null, r.name),
+      el("td", { class: "num" }, money(r.real)),
+      el("td", { class: "num" }, money(r.estimated)),
+      el("td", { class: "num" }, fmtInt(r.excluded)),
+      el("td", { class: "num" }, money(r.total))));
+    const foot = el("tr", null,
+      el("th", null, t("sheet.total")),
+      el("td", { class: "num" }, money(model.real)),
+      el("td", { class: "num" }, money(model.estimated)),
+      el("td", { class: "num" }, fmtInt(model.excluded)),
+      el("td", { class: "num" }, money(model.total)));
+    return el("div", null, head, el("div", { class: "scroll-x" },
+      el("table", { class: "mini" },
+        el("thead", null, el("tr", null,
+          el("th", null, t("col.bot")),
+          el("th", { class: "num" }, t("col.trusted")),
+          el("th", { class: "num" }, t("col.estimated")),
+          el("th", { class: "num" }, t("col.excluded")),
+          el("th", { class: "num" }, t("sheet.total")))),
+        el("tbody", null, ...body),
+        el("tfoot", null, foot))));
   },
 
   // ── 新聞訊號 ──
@@ -3070,6 +3448,7 @@ const App = {
   open(id) { location.hash = "bot=" + encodeURIComponent(id); },
 
   route() {
+    if (this.fleetSheet) this.closeFleetSheet();
     const m = location.hash.match(/^#bot=(.+)$/);
     this.current = m ? decodeURIComponent(m[1]) : null;
     this.newsOpen = location.hash === "#news";
@@ -3606,6 +3985,7 @@ const App = {
     } else if (this.fleet) {
       this.renderFleet();
       if (this.fleetPnl) this.drawFleetPnl();
+      if (this.fleetSheet) this.renderFleetSheet();
     }
     // Server labels are in the payloads. Refetch so the switch is not
     // waiting on the next poll.
@@ -3622,9 +4002,13 @@ const App = {
     try { $("show-retired").checked = localStorage.getItem("showRetired") === "1"; } catch (e) {}
     $("show-retired").addEventListener("change", (e) => {
       try { localStorage.setItem("showRetired", e.target.checked ? "1" : "0"); } catch (err) {}
+      this._dayCache = null;
       this.renderFleet();
       this.refreshFleetPnl();
+      if (this.fleetSheet) this.renderFleetSheet();
     });
+    const sheet = $("sheet");
+    if (sheet) sheet.addEventListener("close", () => { this.fleetSheet = null; });
     for (const btn of $("lang-switch").children) btn.addEventListener("click", () => {
       chooseLang(btn.dataset.lang);
       this.onLangChange();
