@@ -565,6 +565,37 @@ def test_opening_order_is_new():
     assert order.sNewClose == 0
 
 
+@pytest.mark.parametrize("current,target,side", [(2, 1, "SELL"), (-2, -1, "BUY"), (3, 1, "SELL")])
+def test_same_side_reduce_is_close_only(current, target, side):
+    # 2 (auto) would open the other side if the account holds less than the book.
+    delta = target - current
+    order = _send(NetOrderIntent(
+        symbol="TMF00",
+        current_net_qty=current,
+        target_net_qty=target,
+        delta_qty=delta,
+        buy_sell=side,
+        qty=abs(delta),
+        is_risk_reducing=True,
+        price_hint=41000,
+    ))
+    assert order.sNewClose == 1
+
+
+def test_new_close_values_by_book_change():
+    from scripts.run_portfolio import portfolio_order_new_close
+
+    assert portfolio_order_new_close(0, 1) == 0
+    assert portfolio_order_new_close(1, 2) == 0
+    assert portfolio_order_new_close(-1, -2) == 0
+    assert portfolio_order_new_close(1, 0) == 1
+    assert portfolio_order_new_close(-2, 0) == 1
+    assert portfolio_order_new_close(2, 1) == 1
+    assert portfolio_order_new_close(-3, -1) == 1
+    # A cross is never sent by rebalance; it keeps auto.
+    assert portfolio_order_new_close(1, -1) == 2
+
+
 def test_auto_mode_resolves_symbol_and_sends():
     broker = _Broker()
     tracker = RealFillTracker()
