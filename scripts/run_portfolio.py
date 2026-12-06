@@ -45,7 +45,7 @@ from src.backtest.data_loader import load_bars_from_csv
 from src.live.live_runner import LiveRunner
 from src.portfolio.config_loader import load_portfolio_config
 from src.portfolio.coordinator import STATE_FILENAME, PortfolioCoordinator
-from src.portfolio.models import NetOrderIntent, SleeveSpec
+from src.portfolio.models import NetOrderIntent
 
 logger = logging.getLogger("tai_robot.run_portfolio")
 
@@ -1287,8 +1287,14 @@ def _run_live_single_skcom(
 
     class _PortfolioSkcomApp(HeadlessBotApp):
         def __init__(self, root: tk.Tk, policy: HeadlessPolicy | None = None):
-            super().__init__(
-                root, policy=policy or HeadlessPolicy(allow_existing_position=False))
+            # BacktestApp.__init__ drains the UI queue before it returns
+            # (_drain_ui_queue -> this _process_ui_queue). A queued
+            # new_data or disconnect in that same call reaches
+            # _on_new_data / _on_disconnected. _link_host does not exist
+            # yet, so that drain's _link_host_tick returns before
+            # _apply_link_gate, _publish_link_heartbeat, or the quote-stuck
+            # resubscribe. The attributes those overrides read have to
+            # exist before super(), or the drain raises AttributeError.
             self._portfolio_coord: PortfolioCoordinator | None = None
             self._portfolio_bar_builder = BarBuilder(risk_cfg.symbol, interval=60)
             self._portfolio_tick_com_symbol = tick_com_symbol
@@ -1304,6 +1310,10 @@ def _run_live_single_skcom(
             # Replaced by the process's PortfolioLoopErrors once it exists.
             self._portfolio_loop_errors = lambda name, exc: rb._log(
                 f"[PORTFOLIO] {name} raised: [{type(exc).__name__}] {exc}")
+            super().__init__(
+                root, policy=policy or HeadlessPolicy(allow_existing_position=False))
+            # _build_ui forces paper. The running mode is the CLI mode.
+            self._trading_mode = mode_override or "paper"
 
         def subscribe_portfolio_ticks(self) -> bool:
             """Subscribe ONE SKCOM tick stream for all sleeves (the start)."""

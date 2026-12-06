@@ -805,6 +805,162 @@ def _write_cfg(tmp_path) -> Path:
     return cfg
 
 
+class _ComLib:
+    """Stand-in for one SKCOM library. Methods return 0 unless named."""
+
+    def __init__(self, **answers):
+        self._answers = answers
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        answer = self._answers.get(name, 0)
+
+        def _call(*_args, **_kwargs):
+            return answer
+
+        return _call
+
+
+def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeypatch):
+    """The real ``_PortfolioSkcomApp`` drains the UI queue inside ``super().__init__``.
+
+    Only the COM libraries are faked. The first account-reply pass has to
+    run on that constructor drain, not after it returns.
+    """
+    import queue
+    import traceback
+
+    import run_backtest as rb
+    import scripts.run_portfolio as rp
+    import src.live.headless_app as ha
+    from src.live.discord_notify import DiscordNotifier
+
+    _no_signals(monkeypatch)
+    logs: list[str] = []
+    monkeypatch.setattr(rb, "_log", lambda msg: logs.append(str(msg)))
+    monkeypatch.setattr(rb, "_safe_log", lambda msg: logs.append(str(msg)))
+    monkeypatch.setattr(rb, "_log_debug", lambda msg: logs.append(str(msg)))
+    monkeypatch.setattr(rb, "_discord", None)
+    monkeypatch.setattr(rb, "_load_settings", lambda: {
+        "user_id": "U1",
+        "password": "secret",
+        "discord_bot_token": "token",
+        "discord_channel_id": "1",
+    })
+    monkeypatch.setenv("TAI_USER_ID", "U1")
+    monkeypatch.setenv("TAI_PASSWORD", "secret")
+    monkeypatch.setattr(DiscordNotifier, "_deliver", lambda self, content, target: True)
+    from src.live import account_monitor as am
+    monkeypatch.setattr(am, "_last_oi_query_mono", None)
+
+    order = _ComLib()
+
+    def _open_interest(*_args, **_kwargs):
+        rb._ui_queue.put(("open_interest", "001,查無資料"))
+        rb._ui_queue.put(("open_interest", "##"))
+        return 0
+
+    order.GetOpenInterestGW = _open_interest
+
+    def _init_com() -> None:
+        rb._com_available = True
+        rb._com_released = False
+        rb.skC = _ComLib()
+        rb.skQ = _ComLib(SKQuoteLib_IsConnected=1)
+        rb.skR = _ComLib()
+        rb.skO = order
+
+    monkeypatch.setattr(rb, "_init_com", _init_com)
+    monkeypatch.setattr(rb, "register_com_events", lambda: None)
+
+    drains: list[bool] = []
+    real_apply = rp.apply_portfolio_account_replies
+
+    def _spy(app, symbol, clock):
+        frames = traceback.extract_stack()
+        drains.append(any(
+            fr.name == "__init__" and fr.filename.endswith("run_backtest.py")
+            for fr in frames
+        ))
+        assert hasattr(app, "_portfolio_loop_errors")
+        assert hasattr(app, "_portfolio_coord")
+        assert hasattr(app, "_portfolio_fill_tracker")
+        assert hasattr(app, "_portfolio_stopping")
+        return real_apply(app, symbol, clock)
+
+    monkeypatch.setattr(rp, "apply_portfolio_account_replies", _spy)
+
+    import tkinter as tk
+    real_mainloop = tk.Tk.mainloop
+
+    def _bounded(self, *args, **kwargs):
+        self.after(4000, self.quit)
+        return real_mainloop(self, *args, **kwargs)
+
+    monkeypatch.setattr(tk.Tk, "mainloop", _bounded)
+
+    built: list[str] = []
+    real_boot = ha._boot
+
+    def _boot(policy, need_com, app_cls=None):
+        app, code = real_boot(policy, need_com, app_cls=app_cls)
+        if app is not None:
+            built.append(type(app).__name__)
+        return app, code
+
+    monkeypatch.setattr(ha, "_boot", _boot)
+
+    saved_com = (
+        rb._com_available, rb._com_released, rb.skC, rb.skQ, rb.skR, rb.skO, rb._discord,
+    )
+
+    def _prime_queue() -> None:
+        while True:
+            try:
+                rb._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+        rb._ui_queue.put(("conn", "ready"))
+        rb._ui_queue.put(("account", "TF,0001,,123456"))
+
+    cfg = tmp_path / "portfolio.yaml"
+    cfg.write_text(
+        "portfolio:\n"
+        "  symbol: TMF00\n"
+        f"  log_dir: \"{(tmp_path / 'live').as_posix()}\"\n"
+        f"  state_dir: \"{(tmp_path / 'state').as_posix()}\"\n"
+        "sleeves:\n"
+        "  - id: s1\n"
+        "    strategy: M1SmaCrossStrategy\n"
+        "    mode: real\n",
+        encoding="utf-8",
+    )
+    try:
+        for mode in ("paper", "auto"):
+            _prime_queue()
+            drains.clear()
+            built.clear()
+            logs.clear()
+            rb._discord = None
+            code = rp._run_live_single_skcom(cfg, mode, login_timeout_s=8)
+            text = "\n".join(logs)
+            assert code == 0, text
+            assert built == ["_PortfolioSkcomApp"]
+            assert drains and drains[0] is True
+            assert "登入成功" in text
+            assert "Subscribed single SKCOM" in text
+    finally:
+        while True:
+            try:
+                rb._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+        (
+            rb._com_available, rb._com_released, rb.skC, rb.skQ, rb.skR, rb.skO, rb._discord,
+        ) = saved_com
+
+
 def test_live_run_boots_com_and_exits_no_com_without_it(tmp_path, monkeypatch):
     import run_backtest as rb
     from scripts.run_portfolio import _run_live_single_skcom
