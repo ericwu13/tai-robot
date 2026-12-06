@@ -147,6 +147,11 @@ evolution:
   # window reports 100-226%. 0 / negative falls back to the default.
   # Not a credential; changing it only rescales evolution scores.
   capital_base_twd: 100000
+  # Master defaults; the fill-model flip is a later PR. Not a credential.
+  fill_model:
+    fill_mode: "on_close"
+    fill_policy: "limit_first"
+    cost_enabled: false
   # Classes with fewer than 2 rewritable Saturday-grid knobs are excluded
   # from the weekly run. "none" (default) does not codegen them.
   # "structural_lane" is the fallback name for the monthly lane. It does

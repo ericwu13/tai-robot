@@ -25,8 +25,11 @@ own forward P&L, which shows whether a decaying incumbent was left in
 place.
 
 Fill model: ``next_open`` by default, the GUI and live-paper parity
-model. The weekly validation itself still runs ``on_close`` (the
-engine default); ``fill_mode`` lets a caller reproduce that.
+model. The weekly validation itself still runs ``on_close`` (master,
+unless ``evolution.fill_model`` says otherwise); ``fill_mode`` lets a
+caller reproduce the ledger's next-open entries. Cost and the
+ambiguous-bar policy follow that settings block (cost off and
+``limit_first`` unless the block or ``model`` says otherwise).
 
 Timestamps: history ``ts`` is the bot machine's local wall clock;
 trades are TPE strings ``YYYY-MM-DD HH:MM``. Rows written from this
@@ -285,15 +288,28 @@ def bars_for_strategy(strategy, bars) -> list:
 
 
 def backtest_trades(cls, bars, point_value: int, *, fill_mode: str = "next_open",
-                    capital_base: int = 100_000) -> list:
-    """Default-constructed ``cls`` over ``bars``. Raises on engine errors."""
-    from src.backtest.engine import BacktestEngine
+                    capital_base: int = 100_000, max_bars: int | None = None,
+                    model=None) -> list:
+    """Default-constructed ``cls`` over ``bars``. Raises on engine errors.
+
+    Goes through ``evolution_engine``. ``fill_mode`` stays ``next_open``
+    unless the caller passes another, and that override does not clear
+    a settings cost or ``stop_first`` policy. ``max_bars`` is always
+    passed (the whole feed, at least 5000) so the engine window is not
+    the silent 5000-bar default. ``model`` replaces the settings block.
+    """
+    from .fill_model import evolution_engine, resolve_fill_model
     strategy = cls()
     feed = bars_for_strategy(strategy, bars)
-    engine = BacktestEngine(
-        strategy, point_value=int(point_value),
-        max_bars=max(5000, len(feed)), fill_mode=fill_mode,
-        initial_balance=int(capital_base))
+    if max_bars is None:
+        max_bars = max(5000, len(feed))
+    chosen = resolve_fill_model(model, fill_mode=fill_mode)
+    engine = evolution_engine(
+        cls, feed, int(point_value),
+        max_bars=int(max_bars),
+        capital_base=int(capital_base),
+        model=chosen,
+    )
     return list(engine.run(feed).trades)
 
 
