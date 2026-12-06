@@ -354,13 +354,18 @@ def _record_offset(record) -> int | None:
     return offset
 
 
+def counts_toward_n7(record) -> bool:
+    """Pass/fail counts for N7, including research_team. Skips do not."""
+    return str((record or {}).get("final_status") or "").lower() in _VERDICTS
+
+
 def _load_records(bot_dirs) -> list[dict]:
     records = []
     for bot_dir in bot_dirs or []:
         for record in load_evolution_history(evolution_history_path(bot_dir)):
             if not isinstance(record, dict):
                 continue
-            if str(record.get("final_status") or "") not in _VERDICTS:
+            if not counts_toward_n7(record):
                 continue
             item = dict(record)
             item["_offset"] = _record_offset(record)

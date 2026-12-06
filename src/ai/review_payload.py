@@ -60,12 +60,14 @@ def trade_lines(trades) -> list[str]:
         bars_held = t.exit_bar_index - t.entry_bar_index
         entry_dt = t.entry_dt or f"bar#{t.entry_bar_index}"
         exit_dt = t.exit_dt or f"bar#{t.exit_bar_index}"
+        exit_tag = str(getattr(t, "exit_tag", "") or "").strip()
+        exit_mark = f" [{exit_tag}]" if exit_tag else ""
         src_mark = " [real]" if getattr(t, "source", "") == "real" else ""
         lines.append(
             f"  {i}. {t.side.value} {t.tag}: "
             f"entry={entry_dt} @{t.entry_price:,} → "
             f"exit={exit_dt} @{t.exit_price:,} "
-            f"P&L={t.pnl:+,} ({bars_held} bars){src_mark}"
+            f"P&L={t.pnl:+,} ({bars_held} bars){exit_mark}{src_mark}"
         )
     return lines
 

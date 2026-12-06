@@ -174,6 +174,10 @@ def entries_from_history(records) -> list[LedgerEntry]:
         status = str(rec.get("final_status") or "")
         if status not in _VERDICTS:
             continue
+        # Research-team rows are recommend-only. They are not Saturday
+        # gate outcomes, so hit-rate and exit-criterion stats skip them.
+        if str(rec.get("reason_kind") or "") == "research_team":
+            continue
         ts = str(rec.get("ts") or "")
         if len(ts) < 16:
             continue

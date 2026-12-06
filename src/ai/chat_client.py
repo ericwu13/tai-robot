@@ -132,6 +132,22 @@ def model_for_tier(provider: str, tier: str, ultra_mode: bool = False) -> str | 
     return None
 
 
+def resolve_dual_models(
+    provider: str,
+    *,
+    ultra_mode: bool = False,
+) -> tuple[str | None, str | None]:
+    """Return ``(quick_think_model, deep_think_model)`` for TradingAgents-style dual-LLM split.
+
+    - ``quick_think``: cheap/fast model for critic/summarization/triage passes.
+    - ``deep_think``: strong reasoning model for strategy architect / patch design.
+    """
+    return (
+        model_for_tier(provider, "light", ultra_mode=ultra_mode),
+        model_for_tier(provider, "heavy", ultra_mode=ultra_mode),
+    )
+
+
 def _classify_model(model: str) -> tuple[str, str]:
     """Return ``(short_name, mode)`` for the usage-line footer.
 
@@ -328,6 +344,8 @@ class ChatClient:
         call_site: str = "unknown",
         model: str | None = None,
         max_tokens: int | None = None,
+        temperature: float | None = None,
+        thinking_budget: int | None = None,
     ) -> str:
         """Send a message and return the assistant's response text.
 
@@ -335,27 +353,45 @@ class ChatClient:
 
         ``max_tokens`` overrides ``self.max_tokens`` for this call only
         (None = the client default, unchanged for every existing caller).
-        Needed because thinking tokens share the output budget: a 4096
-        cap let Gemini spend the whole pool on reasoning and return ZERO
-        visible text for the evolution plan (issue #108).
+        ``temperature`` and ``thinking_budget`` are opt-in and only attached
+        to the provider request when explicitly passed (default None preserves
+        strict ``{"maxOutputTokens"}`` payloads for Gemini compatibility).
         """
         self.conversation.append({"role": "user", "content": user_message})
         self._enforce_conversation_size()
 
         try:
             if self.provider == PROVIDER_GOOGLE:
-                return self._send_google(user_message, call_site=call_site,
-                                         model=model, max_tokens=max_tokens)
+                return self._send_google(
+                    user_message,
+                    call_site=call_site,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    thinking_budget=thinking_budget,
+                )
             else:
-                return self._send_anthropic(user_message, call_site=call_site,
-                                            model=model, max_tokens=max_tokens)
+                return self._send_anthropic(
+                    user_message,
+                    call_site=call_site,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
         except Exception:
             # Remove the user message on failure
             self.conversation.pop()
             raise
 
-    def _send_anthropic(self, user_message: str, *, call_site: str,
-                        model: str | None, max_tokens: int | None = None) -> str:
+    def _send_anthropic(
+        self,
+        user_message: str,
+        *,
+        call_site: str,
+        model: str | None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> str:
         """Send via Anthropic API."""
         used_model = model or self.model
         payload: dict = {
@@ -363,6 +399,8 @@ class ChatClient:
             "max_tokens": max_tokens or self.max_tokens,
             "messages": self.conversation,
         }
+        if temperature is not None:
+            payload["temperature"] = float(temperature)
         if self.system_prompt:
             payload["system"] = self.system_prompt
 
@@ -426,8 +464,16 @@ class ChatClient:
             used_model = fallback
         return response, used_model
 
-    def _send_google(self, user_message: str, *, call_site: str,
-                     model: str | None, max_tokens: int | None = None) -> str:
+    def _send_google(
+        self,
+        user_message: str,
+        *,
+        call_site: str,
+        model: str | None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        thinking_budget: int | None = None,
+    ) -> str:
         """Send via Google Gemini API."""
         used_model = model or self.model
 
@@ -441,8 +487,7 @@ class ChatClient:
             system_instruction = None
 
         # Replay stored text only. This path does not use function calling,
-        # so Gemini 3 thought-signature checks do not apply. Do not attach a
-        # signature, tools, or sampling parameters.
+        # so Gemini 3 thought-signature checks do not apply.
         for msg in self.conversation:
             role = "user" if msg["role"] == "user" else "model"
             contents.append({
@@ -450,11 +495,17 @@ class ChatClient:
                 "parts": [{"text": msg["content"]}],
             })
 
+        gen_cfg: dict = {
+            "maxOutputTokens": max_tokens or self.max_tokens,
+        }
+        if temperature is not None:
+            gen_cfg["temperature"] = float(temperature)
+        if thinking_budget is not None:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+
         payload: dict = {
             "contents": contents,
-            "generationConfig": {
-                "maxOutputTokens": max_tokens or self.max_tokens,
-            },
+            "generationConfig": gen_cfg,
         }
         if system_instruction:
             payload["system_instruction"] = system_instruction
@@ -514,6 +565,8 @@ class ChatClient:
         *,
         call_site: str = "unknown",
         model: str | None = None,
+        temperature: float | None = None,
+        thinking_budget: int | None = None,
     ) -> str:
         """Single API call without modifying conversation history.
 
@@ -524,10 +577,23 @@ class ChatClient:
         prompt = system_prompt if system_prompt is not None else self.system_prompt
         tokens = max_tokens or self.max_tokens
         if self.provider == PROVIDER_GOOGLE:
-            return self._one_shot_google(user_message, prompt, tokens,
-                                         call_site=call_site, model=model)
-        return self._one_shot_anthropic(user_message, prompt, tokens,
-                                        call_site=call_site, model=model)
+            return self._one_shot_google(
+                user_message,
+                prompt,
+                tokens,
+                call_site=call_site,
+                model=model,
+                temperature=temperature,
+                thinking_budget=thinking_budget,
+            )
+        return self._one_shot_anthropic(
+            user_message,
+            prompt,
+            tokens,
+            call_site=call_site,
+            model=model,
+            temperature=temperature,
+        )
 
     def _post_with_retry(self, do_post, *, provider_label: str):
         """Run ``do_post()`` (returns an httpx response), retrying transient
@@ -564,15 +630,24 @@ class ChatClient:
             )
         return response
 
-    def _one_shot_anthropic(self, user_message: str, system_prompt: str = "",
-                            max_tokens: int = 0, *, call_site: str = "unknown",
-                            model: str | None = None) -> str:
+    def _one_shot_anthropic(
+        self,
+        user_message: str,
+        system_prompt: str = "",
+        max_tokens: int = 0,
+        *,
+        call_site: str = "unknown",
+        model: str | None = None,
+        temperature: float | None = None,
+    ) -> str:
         used_model = model or self.model
         payload: dict = {
             "model": used_model,
             "max_tokens": max_tokens or self.max_tokens,
             "messages": [{"role": "user", "content": user_message}],
         }
+        if temperature is not None:
+            payload["temperature"] = float(temperature)
         if system_prompt:
             payload["system"] = system_prompt
 
@@ -612,15 +687,29 @@ class ChatClient:
         assistant_text += _format_usage_line(in_tok, out_tok, think_tok, tot_tok, used_model)
         return assistant_text
 
-    def _one_shot_google(self, user_message: str, system_prompt: str = "",
-                         max_tokens: int = 0, *, call_site: str = "unknown",
-                         model: str | None = None) -> str:
+    def _one_shot_google(
+        self,
+        user_message: str,
+        system_prompt: str = "",
+        max_tokens: int = 0,
+        *,
+        call_site: str = "unknown",
+        model: str | None = None,
+        temperature: float | None = None,
+        thinking_budget: int | None = None,
+    ) -> str:
         used_model = model or self.model
         contents = [{"role": "user", "parts": [{"text": user_message}]}]
 
+        gen_cfg: dict = {"maxOutputTokens": max_tokens or self.max_tokens}
+        if temperature is not None:
+            gen_cfg["temperature"] = float(temperature)
+        if thinking_budget is not None:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+
         payload: dict = {
             "contents": contents,
-            "generationConfig": {"maxOutputTokens": max_tokens or self.max_tokens},
+            "generationConfig": gen_cfg,
         }
         if system_prompt:
             payload["system_instruction"] = {"parts": [{"text": system_prompt}]}
