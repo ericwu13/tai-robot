@@ -256,6 +256,45 @@ def real_mode_ack_error(mode: str, ack: str) -> str:
     return ""
 
 
+def auto_discord_error(mode: str, discord) -> str:
+    """``--mode auto`` runs unattended, so it needs Discord. Paper does not."""
+    if str(mode) != "auto":
+        return ""
+    if discord is None or not getattr(discord, "enabled", False):
+        return ("--mode auto refused: Discord alerts are off. Set discord_bot_token "
+                "and discord_channel_id in settings.yaml (halt, STOP and exit alerts "
+                "go there)")
+    return ""
+
+
+def portfolio_driver(app):
+    """``_Driver`` whose non-OK ``finish`` sends a priority alert first.
+
+    A login failure, a refused start, no OpenInterest snapshot, a lock
+    conflict and a failed tick subscription all exit through ``finish``.
+    The alert is queued before the main loop quits; the exit path then
+    flushes the notifier. Only the first ``finish`` counts, as in the base.
+    """
+    import run_backtest as rb
+    from src.live.headless import EXIT_OK
+    from src.live.headless_app import _Driver
+
+    class _PortfolioDriver(_Driver):
+        def finish(self, code: int, message: str = "") -> None:
+            if self.exit_code is None and code != EXIT_OK:
+                try:
+                    portfolio_discord_alert(
+                        getattr(rb, "_discord", None),
+                        f"[PORTFOLIO] EXIT {code}: {message or 'no reason given'}",
+                        priority=True,
+                    )
+                except Exception as exc:
+                    rb._log(f"[PORTFOLIO] exit alert failed: [{type(exc).__name__}] {exc}")
+            super().finish(code, message)
+
+    return _PortfolioDriver(app)
+
+
 def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     """Drive one STOP tick. ``wait``, ``done``, or ``expired``.
 
@@ -314,16 +353,41 @@ def finish_operator_stop(coord) -> None:
 
     ``LiveRunner.stop`` deletes each .lock, so the sleeve dirs stay ours
     for the whole flatten wait. The flatten is not sent again here.
+
+    A book that is not confirmed flat sends a priority alert: an open
+    book (a declined flatten), an order still unconfirmed (the deadline
+    passed), or a halt (nothing was sent). The process exits next.
     """
+    import run_backtest as rb
+
     for runner in coord.sleeves.values():
         try:
             runner.stop(keep_position=False)
         except Exception as exc:
-            logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
+            rb._log(f"[PORTFOLIO] Error stopping sleeve {runner.bot_name}: {exc}")
     net = int(getattr(coord, "current_real_net_qty", 0) or 0)
-    if net != 0:
-        logger.warning("[PORTFOLIO] STOP left open book %+d for the operator", net)
+    pending = getattr(coord, "_pending_order", None)
+    guard = getattr(coord, "guard", None)
+    halted = bool(getattr(guard, "halted", False))
     coord.persist_state()
+    if net == 0 and pending is None and not halted:
+        return
+    parts = [f"book {net:+d}"]
+    if pending is not None:
+        parts.append(
+            f"order seq={pending.get('seq') or '?'} to {int(pending.get('target') or 0):+d} "
+            "not confirmed")
+    if halted:
+        parts.append(f"HALTED: {getattr(guard, 'halt_reason', '') or '?'}")
+    msg = (
+        "[PORTFOLIO] STOP exit with the broker position UNCONFIRMED ("
+        + "; ".join(parts)
+        + "). Check the account and close by hand if needed."
+    )
+    rb._log(msg)
+    notify = getattr(coord, "_notify_priority", None)
+    if callable(notify):
+        notify(msg)
 
 
 def begin_portfolio(coord, lifecycle: dict, *, broker_net_qty: int | None = None) -> str:
@@ -929,8 +993,10 @@ def _run_live_single_skcom(
     import run_backtest as rb
     from src.live.fill_poller import FillPoller
     from src.live.fill_report import RealFillTracker
-    from src.live.headless import EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK, HeadlessPolicy
-    from src.live.headless_app import HeadlessBotApp, _boot, _Driver, _teardown
+    from src.live.headless import (
+        EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK, EXIT_USAGE, HeadlessPolicy,
+    )
+    from src.live.headless_app import HeadlessBotApp, _boot, _teardown
     from src.live.main_heartbeat import HEARTBEAT_INTERVAL_MS
     from src.market_data.bar_builder import BarBuilder
     from src.market_data.models import Tick
@@ -1156,6 +1222,12 @@ def _run_live_single_skcom(
         + ("on" if discord is not None and discord.enabled else
            "OFF (discord_bot_token / discord_channel_id not set)")
     )
+    discord_err = auto_discord_error(mode_override, discord)
+    if discord_err:
+        rb._log(f"[PORTFOLIO] {discord_err}")
+        print(discord_err, file=sys.stderr)
+        _teardown(app)
+        return EXIT_USAGE
     from src.live.loss_baseline import DailyLossBaseline
     app._portfolio_loss_baseline = DailyLossBaseline(
         str(Path(opts["state_dir"]) / "loss_baseline.json"),
@@ -1166,14 +1238,22 @@ def _run_live_single_skcom(
         app._portfolio_loss_baseline.load(rb._taipei_now())
     except Exception:
         pass
-    driver = _Driver(app)
+    driver = portfolio_driver(app)
     try:
         coord = build_coordinator_from_config(
             config_path,
             mode_override=mode_override,
             net_broker_executor=app.send_portfolio_net_order if mode_override == "auto" else None,
         )
-    except Exception:
+    except Exception as exc:
+        try:
+            portfolio_discord_alert(
+                getattr(rb, "_discord", None),
+                f"[PORTFOLIO] EXIT: config failed: [{type(exc).__name__}] {exc}",
+                priority=True,
+            )
+        except Exception:
+            rb._log("[PORTFOLIO] exit alert failed")
         _teardown(app)
         flush_portfolio_discord()
         raise

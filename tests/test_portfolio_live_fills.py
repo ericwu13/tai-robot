@@ -1743,3 +1743,201 @@ def test_live_app_overrides_resubscribe_and_runs_the_watchdog_loop():
     assert start.find("app.subscribe_portfolio_ticks()") < start.find(
         "check_portfolio_tick_watchdog(app)")
     assert "every_ms=TICK_WATCHDOG_MS" in start
+
+
+class _Notifier:
+    enabled = True
+
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+
+    def notify(self, message: str, *, priority: bool = False) -> None:
+        self.events.append(("sent", message, priority))
+
+    def flush(self, timeout_s: float = 5.0) -> bool:
+        self.events.append(("flush", timeout_s))
+        return True
+
+
+class _LoopRoot(_AfterRoot):
+    """Runs ``after`` callbacks in order until ``quit``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.quit_called = False
+
+    def quit(self) -> None:
+        self.quit_called = True
+
+    def mainloop(self) -> None:
+        i = 0
+        while not self.quit_called and i < len(self.calls):
+            _ms, fn = self.calls[i]
+            i += 1
+            fn()
+
+
+class _LoginApp:
+    def __init__(self) -> None:
+        self.root = _LoopRoot()
+        self._settings: dict = {}
+        self._live_tick_active = False
+
+    def send_portfolio_net_order(self, intent):
+        return None
+
+
+def _no_signals(monkeypatch) -> None:
+    import signal
+
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+
+
+def test_every_non_ok_exit_sends_one_priority_alert(monkeypatch):
+    import run_backtest as rb
+    from scripts.run_portfolio import portfolio_driver
+    from src.live.headless import EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK
+
+    _no_signals(monkeypatch)
+    monkeypatch.delenv("TAI_USER_ID", raising=False)
+    monkeypatch.delenv("TAI_PASSWORD", raising=False)
+    monkeypatch.setattr(rb, "_log", lambda msg: None)
+    note = _Notifier()
+    monkeypatch.setattr(rb, "_discord", note)
+
+    driver = portfolio_driver(_LoginApp())
+    driver.login(5, pytest.fail)  # the base login path: no credentials
+    assert driver.exit_code == EXIT_LOGIN
+    driver.finish(EXIT_DEPLOY_REFUSED, "second finish is ignored")
+    assert [(e[2], "EXIT 2" in e[1] and "no credentials" in e[1]) for e in note.events] == [
+        (True, True)]
+
+    for reason in ("portfolio start refused: s1 is locked by live pid 616161",
+                   "OpenInterest snapshot not received — refusing auto start",
+                   "SKCOM RequestTicks subscription failed"):
+        note.events.clear()
+        driver = portfolio_driver(_LoginApp())
+        driver.finish(EXIT_DEPLOY_REFUSED, reason)
+        assert note.events == [("sent", f"[PORTFOLIO] EXIT 4: {reason}", True)]
+
+    note.events.clear()
+    driver = portfolio_driver(_LoginApp())
+    driver.finish(EXIT_OK, "stopped by STOP file or signal")
+    assert note.events == []
+
+
+def _live_cfg_run(tmp_path, monkeypatch, mode: str, discord):
+    import run_backtest as rb
+    import scripts.run_portfolio as rp
+    import src.live.headless_app as ha
+
+    _no_signals(monkeypatch)
+    monkeypatch.delenv("TAI_USER_ID", raising=False)
+    monkeypatch.delenv("TAI_PASSWORD", raising=False)
+    logs: list[str] = []
+    monkeypatch.setattr(rb, "_log", logs.append)
+    monkeypatch.setattr(rb, "_safe_log", logs.append)
+    monkeypatch.setattr(rb, "_discord", discord)
+    monkeypatch.setattr(rb, "_load_settings", lambda: {})
+    app = _LoginApp()
+    monkeypatch.setattr(ha, "_boot", lambda policy, need_com, app_cls=None: (app, 0))
+    built: list[str] = []
+
+    def _catalog(strategies_dir=""):
+        built.append("catalog")
+        return {"AlwaysLong1m": _AlwaysLong1m}
+
+    monkeypatch.setattr(rp, "build_strategy_catalog", _catalog)
+    code = rp._run_live_single_skcom(_write_cfg(tmp_path), mode, login_timeout_s=1)
+    return code, logs, built
+
+
+@pytest.mark.parametrize("mode", ["paper", "auto"])
+def test_login_failure_alerts_then_flushes_on_exit(tmp_path, monkeypatch, mode):
+    from src.live.headless import EXIT_LOGIN
+
+    note = _Notifier()
+    code, _logs, _built = _live_cfg_run(tmp_path, monkeypatch, mode, note)
+    assert code == EXIT_LOGIN
+    assert note.events[0][0] == "sent" and note.events[0][2] is True
+    assert "EXIT 2" in note.events[0][1] and "no credentials" in note.events[0][1]
+    assert note.events[-1][0] == "flush"
+
+
+def test_auto_refuses_to_start_without_discord_paper_does_not(tmp_path, monkeypatch, capsys):
+    from scripts.run_portfolio import auto_discord_error
+    from src.live.headless import EXIT_LOGIN, EXIT_USAGE
+
+    assert auto_discord_error("paper", None) == ""
+    assert auto_discord_error("auto", _Notifier()) == ""
+    off = _Notifier()
+    off.enabled = False
+    assert "Discord" in auto_discord_error("auto", off)
+    assert "discord_bot_token" in auto_discord_error("auto", None)
+
+    code, logs, built = _live_cfg_run(tmp_path, monkeypatch, "auto", None)
+    assert code == EXIT_USAGE
+    assert built == []  # refused before the coordinator or any login
+    assert "--mode auto refused" in capsys.readouterr().err
+    assert any("--mode auto refused" in line for line in logs)
+
+    (tmp_path / "paper").mkdir()
+    code, _logs, built = _live_cfg_run(tmp_path / "paper", monkeypatch, "paper", None)
+    assert code == EXIT_LOGIN and built == ["catalog"]
+
+
+@pytest.mark.parametrize("case", ["declined", "expired", "halted", "flat"])
+def test_stop_exit_with_an_unconfirmed_book_alerts(tmp_path, monkeypatch, caplog, case):
+    import logging
+
+    import run_backtest as rb
+    from scripts.run_portfolio import (
+        begin_operator_stop, begin_portfolio, finish_operator_stop, service_operator_stop,
+    )
+
+    seq = {"declined": None, "expired": "SEQ-FLAT", "halted": "SEQ", "flat": "SEQ-FLAT"}[case]
+    coord = _two_sleeve_coord(tmp_path, lambda intent: seq)
+    assert begin_portfolio(coord, {"started": False}) == ""
+    alerts: list[tuple[str, bool]] = []
+    coord._discord_notify = lambda msg, priority=False: alerts.append((msg, priority))
+    logs: list[str] = []
+    monkeypatch.setattr(rb, "_log", logs.append)
+    coord.current_real_net_qty = 1
+    coord._last_price = 41000
+    if case == "halted":
+        coord.guard.on_position_unknown("position_unknown: test")
+        alerts.clear()
+    begin_operator_stop(_StopApp(), coord)
+    first = service_operator_stop(coord, now=90.0, deadline=100.0)
+    if case == "flat":
+        assert first == "wait"
+        assert coord.note_seq_fill("SEQ-FLAT", 40990) is True
+        assert service_operator_stop(coord, now=91.0, deadline=100.0) == "done"
+    elif case == "halted":
+        assert first == "done"
+    else:
+        assert service_operator_stop(coord, now=100.0, deadline=100.0) == "expired"
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="tai_robot.run_portfolio"):
+        finish_operator_stop(coord)
+    assert not [r for r in caplog.records if r.name == "tai_robot.run_portfolio"]
+    if case == "flat":
+        assert alerts == [] and not [x for x in logs if "UNCONFIRMED" in x]
+        return
+    assert len(alerts) == 1 and alerts[0][1] is True
+    msg = alerts[0][0]
+    assert "STOP" in msg and "UNCONFIRMED" in msg and "book +1" in msg
+    assert msg in logs
+    if case == "expired":
+        assert "seq=SEQ-FLAT to +0 not confirmed" in msg
+    if case == "halted":
+        assert "HALTED: position_unknown: test" in msg
+
+
+def test_live_run_uses_the_alerting_driver():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
+    assert "driver = portfolio_driver(app)" in body
+    assert "_Driver(app)" not in body
+    assert body.find("auto_discord_error(mode_override, discord)") < body.find(
+        "build_coordinator_from_config(")
