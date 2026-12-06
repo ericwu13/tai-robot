@@ -442,6 +442,123 @@ def flush_portfolio_discord() -> bool:
     return _log_discord_flush(getattr(rb, "_discord", None), FLUSH_EXIT_TIMEOUT_S)
 
 
+def portfolio_link_state(app, coord, mode: str) -> dict | None:
+    """Heartbeat ``link`` for the portfolio: the app's link snapshot, with the
+    mode and the open book taken from the coordinator, not ``_live_runner``."""
+    host = getattr(app, "_link_host", None)
+    if host is None:
+        return None
+    snap = host.snapshot()
+    snap["mode"] = "REAL" if mode == "auto" else "paper"
+    snap["position_open"] = int(coord.current_real_net_qty) != 0
+    return snap
+
+
+def portfolio_loss_state(coord) -> dict:
+    """Dashboard PAUSED badge fields from the coordinator's own guard."""
+    return {
+        "loss_paused": bool(coord.guard.paused),
+        "loss_net": int(getattr(coord, "_broker_loss_today", 0) or 0),
+        "loss_limit": int(coord.guard.daily_loss_limit),
+        "loss_day": str(getattr(coord, "_broker_loss_day_key", "") or ""),
+    }
+
+
+class PortfolioHeartbeat:
+    """heartbeat.json in every sleeve dir, written from the Tk main loop.
+
+    ``main_heartbeat`` has one writer and one hang watchdog per process.
+    The first sleeve dir gets both: inflight COM stamps, hang.json and the
+    P1 HUNG alert (#157, #233, #354). Each other sleeve dir gets a copy of
+    the same ts/pid/link on every tick, so the dashboard and check_bots
+    read every sleeve from its own file and a stalled loop is HUNG there
+    too. There is one P1 per process, not one per sleeve.
+    """
+
+    def __init__(self, bot_dirs, *, alert_fn=None, log_fn=None):
+        self.dirs: list[str] = []
+        for raw in bot_dirs:
+            text = str(raw or "")
+            if text and text not in self.dirs:
+                self.dirs.append(text)
+        self._alert_fn = alert_fn
+        self._log_fn = log_fn
+        self._writer = None
+        self._mirrors: list = []
+        self.active = False
+
+    def start(self) -> None:
+        from src.live import main_heartbeat as hb
+
+        if self.active or not self.dirs:
+            return
+        if self._log_fn is not None:
+            hb.set_replace_failure_logger(self._log_fn)
+        try:
+            self._writer = hb.start(self.dirs[0], alert_fn=self._alert_fn)
+        except Exception as exc:
+            # Same as the per-bot deploy: no heartbeat, trading continues.
+            self._log(f"[HEARTBEAT] start failed: [{type(exc).__name__}] {exc}")
+            return
+        err = getattr(self._writer, "initial_write_error", None)
+        if err is not None:
+            self._log(f"[HEARTBEAT] first write failed: [{type(err).__name__}] {err}")
+        self._mirrors = [hb.HeartbeatWriter(d) for d in self.dirs[1:]]
+        self.active = True
+        self._write_mirrors()
+
+    def tick(self) -> None:
+        """One write per dir. ``link``/``loss`` come from ``set_link_state``."""
+        from src.live import main_heartbeat as hb
+
+        if not self.active:
+            return
+        try:
+            hb.tick()
+        except Exception as exc:
+            if not getattr(exc, "hb_logged", False):
+                hb.note_heartbeat_failure(
+                    f"[HEARTBEAT] tick failed: [{type(exc).__name__}] {exc}")
+        self._write_mirrors()
+
+    def _write_mirrors(self) -> None:
+        from src.live import main_heartbeat as hb
+
+        primary = self._writer
+        for mirror in self._mirrors:
+            mirror.link_state = getattr(primary, "link_state", None)
+            mirror.loss_state = getattr(primary, "loss_state", None)
+            try:
+                mirror.write()
+            except Exception as exc:
+                if not getattr(exc, "hb_logged", False):
+                    hb.note_heartbeat_failure(
+                        f"[HEARTBEAT] {mirror.path} failed: [{type(exc).__name__}] {exc}")
+
+    def stop(self) -> None:
+        """Delete every heartbeat.json and idle the watchdog (clean stop)."""
+        from src.live import main_heartbeat as hb
+
+        if not self.active:
+            return
+        self.active = False
+        for mirror in self._mirrors:
+            try:
+                mirror.delete()
+            except Exception:
+                pass
+        try:
+            hb.stop()
+        except Exception as exc:
+            self._log(f"[HEARTBEAT] stop failed: [{type(exc).__name__}] {exc}")
+
+    def _log(self, msg: str) -> None:
+        if self._log_fn is not None:
+            self._log_fn(msg)
+        else:
+            logger.warning("%s", msg)
+
+
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
     """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
 
@@ -600,6 +717,7 @@ def _run_live_single_skcom(
     from src.live.fill_report import RealFillTracker
     from src.live.headless import EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK, HeadlessPolicy
     from src.live.headless_app import HeadlessBotApp, _boot, _Driver, _teardown
+    from src.live.main_heartbeat import HEARTBEAT_INTERVAL_MS
     from src.market_data.bar_builder import BarBuilder
     from src.market_data.models import Tick
     from src.utils.time_utils import combine_sk_datetime
@@ -653,6 +771,21 @@ def _run_live_single_skcom(
             except Exception as exc:
                 rb._log(f"[PORTFOLIO] RequestTicks exception: [{type(exc).__name__}] {exc}")
                 return False
+
+        def _publish_link_heartbeat(self) -> None:
+            # The base reads _live_runner and _trading_mode, which this
+            # process never sets. Publish the coordinator's book and guard.
+            coord = self._portfolio_coord
+            if coord is None:
+                return
+            from src.live.main_heartbeat import set_link_state, set_loss_state
+            try:
+                set_loss_state(portfolio_loss_state(coord))
+                set_link_state(portfolio_link_state(self, coord, mode_override))
+            except Exception as exc:
+                rb._log_debug(
+                    f"[HEARTBEAT] portfolio link snapshot skipped: "
+                    f"[{type(exc).__name__}] {exc}")
 
         def _on_reconnected(self):
             super()._on_reconnected()
@@ -859,6 +992,29 @@ def _run_live_single_skcom(
             raise
 
     coord._discord_notify = _discord_alert
+
+    def _hang_alert(message: str) -> None:
+        # Watchdog thread. Same P1 path as the per-bot _start_main_heartbeat.
+        rb._log(message)
+        notifier = getattr(rb, "_discord", None)
+        if notifier is not None and getattr(notifier, "enabled", False):
+            notifier.notify(message, priority=True)
+
+    heartbeat = PortfolioHeartbeat(
+        [getattr(r, "bot_dir", "") for r in coord.sleeves.values()],
+        alert_fn=_hang_alert, log_fn=rb._log,
+    )
+
+    def _heartbeat_tick():
+        if not heartbeat.active:
+            return
+        try:
+            app._publish_link_heartbeat()
+            heartbeat.tick()
+        finally:
+            if heartbeat.active:
+                root.after(HEARTBEAT_INTERVAL_MS, _heartbeat_tick)
+
     coord.on("on_status", lambda msg: rb._log(msg))
     coord.on("on_net_order", lambda it: rb._log(
         f"[PORTFOLIO NET ORDER] {it.buy_sell} {it.qty} {it.symbol} "
@@ -927,6 +1083,11 @@ def _run_live_single_skcom(
         if refusal:
             driver.finish(EXIT_DEPLOY_REFUSED, f"portfolio start refused: {refusal}")
             return
+        # The sleeve locks are ours now. Before the tick subscription, so a
+        # COM call on this thread is stamped (as the per-bot deploy does).
+        heartbeat.start()
+        app._publish_link_heartbeat()
+        root.after(HEARTBEAT_INTERVAL_MS, _heartbeat_tick)
         if not app.subscribe_portfolio_ticks():
             driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
             return
@@ -983,6 +1144,7 @@ def _run_live_single_skcom(
             # Crash / mainloop exit keeps the position. Only the STOP file flattens.
             end_portfolio(coord, lifecycle)
         finally:
+            heartbeat.stop()
             # LeaveMonitor, COM release and root.destroy, as headless deploy.
             _teardown(app)
             flush_portfolio_discord()

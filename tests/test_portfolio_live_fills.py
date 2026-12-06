@@ -819,6 +819,104 @@ def test_no_discord_settings_leaves_alerts_off(monkeypatch):
     assert flush_portfolio_discord() is True
 
 
+def _two_sleeve_coord(tmp_path) -> PortfolioCoordinator:
+    sleeves = {
+        name: LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name=name,
+        )
+        for name in ("alpha", "beta")
+    }
+    return PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", enable_regime_overlay=False, daily_loss_limit_ntd=5000,
+        ),
+        specs=[SleeveSpec(n, "AlwaysLong1m", execution_mode="real") for n in sleeves],
+        sleeves=sleeves,
+        state_dir=tmp_path / "portfolio",
+        execution_mode="auto",
+        net_broker_executor=lambda intent: "SEQ",
+    )
+
+
+def test_every_sleeve_dir_gets_a_live_heartbeat_the_dashboard_reads(tmp_path):
+    import json as _json
+    from datetime import timezone
+
+    from scripts.dashboard.snapshot import bot_state
+    from scripts.monitor.check_bots import classify_heartbeat
+    from scripts.run_portfolio import (
+        PortfolioHeartbeat, begin_portfolio, portfolio_link_state, portfolio_loss_state,
+    )
+    from src.live import main_heartbeat as hb
+
+    coord = _two_sleeve_coord(tmp_path)
+    assert begin_portfolio(coord, {"started": False}) == ""
+    dirs = [r.bot_dir for r in coord.sleeves.values()]
+    alerts: list[str] = []
+    beat = PortfolioHeartbeat(dirs + [dirs[0]], alert_fn=alerts.append)
+    assert beat.dirs == dirs
+    try:
+        beat.start()
+        assert beat.active is True
+        # One watchdog for the process, on the first sleeve.
+        assert hb._watchdog is not None and hb._watchdog.bot_dir == dirs[0]
+        coord.current_real_net_qty = 1
+
+        class _Host:
+            def snapshot(self):
+                return {"quote": "UP", "reply": "UP", "degraded": False,
+                        "entries_blocked": False}
+
+        class _App:
+            _link_host = _Host()
+
+        hb.set_link_state(portfolio_link_state(_App(), coord, "auto"))
+        hb.set_loss_state(portfolio_loss_state(coord))
+        beat.tick()
+        now = datetime.now(timezone.utc)
+        for d in dirs:
+            data = _json.loads(Path(d, "heartbeat.json").read_text(encoding="utf-8"))
+            assert data["pid"] == os.getpid()
+            assert data["link"]["mode"] == "REAL"
+            assert data["link"]["position_open"] is True
+            assert data["loss_limit"] == 5000
+            assert bot_state(now, d)["state"] == "RUNNING"
+            state, _detail = classify_heartbeat(
+                now, data, lambda pid: True, os.getpid(), has_lock=True)
+            assert state == "ALIVE"
+        # A stalled loop reads HUNG in every sleeve dir, not only the first.
+        later = datetime.fromtimestamp(time_now() + 200, tz=timezone.utc)
+        for d in dirs:
+            data = _json.loads(Path(d, "heartbeat.json").read_text(encoding="utf-8"))
+            assert classify_heartbeat(
+                later, data, lambda pid: True, os.getpid(), has_lock=True)[0] == "HUNG"
+    finally:
+        beat.stop()
+    assert beat.active is False
+    for d in dirs:
+        assert not os.path.isfile(os.path.join(d, "heartbeat.json"))
+    assert alerts == []
+
+
+def time_now() -> float:
+    import time
+    return time.time()
+
+
+def test_live_run_starts_heartbeat_after_the_locks_and_stops_it_on_exit():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    start = text[text.find("def _start_portfolio"):]
+    assert start.find("begin_portfolio(") < start.find("heartbeat.start()") < start.find(
+        "app.subscribe_portfolio_ticks()")
+    body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
+    exit_at = body.find("root.mainloop()")
+    assert body.find("end_portfolio(coord, lifecycle)", exit_at) < body.find(
+        "heartbeat.stop()", exit_at) < body.find("_teardown(app)", exit_at)
+    assert "def _publish_link_heartbeat(self)" in body
+    assert "PortfolioHeartbeat(" in body and "alert_fn=_hang_alert" in body
+
+
 def test_live_run_opens_discord_after_boot_and_flushes_on_exit():
     text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
     body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
