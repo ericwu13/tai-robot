@@ -137,6 +137,11 @@ class BrokerPort(Protocol):
     def place_order(self, user_id, order, async_order: bool = False):
         """``SendFutureOrderCLR(user_id, async_order, order)``. ``async_order`` is False."""
 
+    def cancel_order_by_seq(
+        self, user_id: str, account: str, seq_no: str, async_order: bool = False
+    ):
+        """``SKOrderLib.CancelOrderBySeqNo(user_id, async_order, account, seq_no)``."""
+
     def return_code_message(self, code):
         """``SKCenterLib_GetReturnCodeMessage``, stamped ``GetReturnCodeMessage``.
 
