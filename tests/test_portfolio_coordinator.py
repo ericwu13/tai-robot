@@ -918,6 +918,119 @@ class TestMustFixes:
         resumed.stop_all(keep_position=False)
         assert resumed.current_real_net_qty == 0
 
+    def test_inv_vol_refresh_sees_restored_sleeve_trades(self, tmp_path):
+        from src.backtest.broker import Trade
+
+        coord, runner = _fresh_coord(tmp_path, bot_name="iv")
+        coord.start_all()
+        runner.broker.trades.append(Trade(
+            tag="Long", side=OrderSide.LONG, qty=1, entry_price=41000,
+            exit_price=41100, entry_bar_index=1, exit_bar_index=2, pnl=1000,
+            entry_dt="2026-12-02T10:00:00", exit_dt="2026-12-02T10:30:00",
+        ))
+        runner.broker.position_size = 1
+        runner.broker.position_side = OrderSide.LONG
+        runner.broker.entry_price = 41000
+        runner.broker.entry_tag = "Long"
+        coord.current_real_net_qty = 1
+        coord.stop_all(keep_position=True)
+
+        fresh, runner2 = _fresh_coord(tmp_path, bot_name="iv")
+        seen: list[int] = []
+        fresh.refresh_inv_vol_weights = (
+            lambda **_kw: seen.append(len(runner2.broker.trades)) or {}
+        )
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert seen == [1]
+        assert fresh._prev_sleeve_positions["iv"] == 1
+        fresh._collect_sleeve_positions()
+        assert fresh._stats["gross_sleeve_transitions"] == 0
+
+    def test_reconnect_replay_bars_are_dropped(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path, bot_name="replay")
+        coord.start_all()
+        rolls: list[str] = []
+        real_roll = coord.guard.roll_day
+        coord.guard.roll_day = lambda key: rolls.append(key) or real_roll(key)
+
+        def _b(dt: datetime) -> Bar:
+            return Bar("TMF00", dt, 41000, 41010, 40990, 41005, 50, 60)
+
+        night = [datetime(2026, 12, 3, 15, 0), datetime(2026, 12, 3, 15, 1)]
+        coord.on_1m_bar(_b(datetime(2026, 12, 3, 13, 40)))
+        for dt in night:
+            coord.on_1m_bar(_b(dt))
+        assert len(rolls) == 1
+        day_key = coord._last_trading_day
+        # The replay after a reconnect: an older day bar and the same night bars.
+        assert coord.on_1m_bar(_b(datetime(2026, 12, 3, 13, 40))) is None
+        for dt in night:
+            assert coord.on_1m_bar(_b(dt)) is None
+        assert [b.dt for b in coord._bars_1m] == [datetime(2026, 12, 3, 13, 40), *night]
+        assert coord._stats["bars_processed"] == 3
+        assert coord._last_trading_day == day_key
+        assert len(rolls) == 1
+        coord.on_1m_bar(_b(datetime(2026, 12, 3, 15, 2)))
+        assert len(coord._bars_1m) == 4
+
+    def _open_one_lot_and_stop(self, tmp_path, name: str, price: int = 41000):
+        coord, _runner = _fresh_coord(tmp_path, bot_name=name)
+        coord.start_all()
+        when = datetime(2026, 12, 3, 10, 0)
+        coord._commit_book(NetOrderIntent(
+            symbol="TMF00", current_net_qty=0, target_net_qty=1, delta_qty=1,
+            buy_sell="BUY", qty=1, is_risk_reducing=False, price_hint=price,
+        ), "SEQ-OPEN", when, fill_price=price)
+        assert coord._avg_real_entry_price == price
+        coord.stop_all(keep_position=True, now=when)
+        return coord
+
+    def test_resume_restores_avg_entry_so_a_close_books_real_pnl(self, tmp_path):
+        self._open_one_lot_and_stop(tmp_path, "avg")
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["avg_real_entry_price"] == 41000
+        fresh, _runner = _fresh_coord(tmp_path, bot_name="avg")
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert fresh._avg_real_entry_price == 41000
+        fresh._update_simulated_net_pnl(-1, 41100, datetime(2026, 12, 3, 10, 5))
+        expected = 100 * 10 - fresh.risk_cfg.cost_per_rt_twd
+        assert fresh.overlay.cumulative_realized_pnl_twd == pytest.approx(expected)
+        assert fresh._realized_net_pnl_twd == pytest.approx(expected)
+
+    def test_resume_reads_the_older_snapshot_avg(self, tmp_path):
+        self._open_one_lot_and_stop(tmp_path, "old")
+        path = tmp_path / "portfolio" / STATE_FILENAME
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        del raw["avg_real_entry_price"]
+        assert raw["stats"]["avg_real_entry_price"] == 41000
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        fresh, _runner = _fresh_coord(tmp_path, bot_name="old")
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert fresh._avg_real_entry_price == 41000
+
+    def test_open_book_with_unknown_avg_realizes_nothing(self, tmp_path):
+        # Resumed at the STOP target, not the saved net: no average is known.
+        coord, _runner = _fresh_coord(tmp_path, bot_name="unknown")
+        coord._pending_target_net = 1
+        coord.persist_state(now=datetime(2026, 12, 3, 10, 0))
+        fresh, _other = _fresh_coord(tmp_path, bot_name="unknown2")
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert fresh.current_real_net_qty == 1
+        assert fresh._avg_real_entry_price == 0.0
+        when = datetime(2026, 12, 3, 10, 5)
+        # Adding to an unknown average keeps it unknown.
+        fresh._update_simulated_net_pnl(1, 41000, when)
+        fresh.current_real_net_qty = 2
+        assert fresh._avg_real_entry_price == 0.0
+        fresh._update_simulated_net_pnl(-2, 41100, when)
+        assert fresh.overlay.cumulative_realized_pnl_twd == 0.0
+        assert fresh._realized_net_pnl_twd == 0.0
+        assert fresh.overlay.dd_throttle_mult == 1.0
+        # The next open from flat has a known average again.
+        fresh.current_real_net_qty = 0
+        fresh._update_simulated_net_pnl(1, 41200, when)
+        assert fresh._avg_real_entry_price == 41200
+
     def test_session_end_0458_sends_flatten(self, tmp_path):
         sent: list[NetOrderIntent] = []
 
@@ -1824,19 +1937,29 @@ class TestMustFixes:
         short_only = tmp_path / "live" / "TMF00_ShortOnly"
         short_only.mkdir()
         (short_only / ".lock").write_text("515151", encoding="utf-8")
-        coord = PortfolioCoordinator(
-            risk_config=PortfolioRiskConfig(symbol="TMF00", enable_regime_overlay=False),
-            specs=[SleeveSpec("sleeve", "AlwaysLong1m", execution_mode="real")],
-            sleeves={"sleeve": runner},
-            state_dir=tmp_path / "portfolio",
-            execution_mode="paper",
-        )
+
+        def _coord(mode: str) -> PortfolioCoordinator:
+            return PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(symbol="TMF00", enable_regime_overlay=False),
+                specs=[SleeveSpec("sleeve", "AlwaysLong1m", execution_mode="real")],
+                sleeves={"sleeve": runner},
+                state_dir=tmp_path / "portfolio",
+                execution_mode=mode,
+            )
+
         monkeypatch.setattr(
             LiveRunner, "_pid_alive", staticmethod(lambda pid: int(pid) == 515151),
         )
         with pytest.raises(PortfolioStartRefused, match="DEPV2|ShortOnly"):
-            coord.start_all()
+            _coord("auto").start_all()
         assert (foreign / ".lock").read_text(encoding="utf-8").strip() == "515151"
+        # Paper sends no order: it runs beside the per-bot fleet, and only
+        # its own sleeve dirs are checked.
+        paper = _coord("paper")
+        assert paper.start_all() == "started"
+        assert (foreign / ".lock").read_text(encoding="utf-8").strip() == "515151"
+        assert (short_only / ".lock").read_text(encoding="utf-8").strip() == "515151"
+        paper.stop_all(keep_position=True)
 
     def test_crash_exit_keeps_position_and_loss_wire_is_in_the_ui_poll(self, tmp_path):
         sent: list[NetOrderIntent] = []
@@ -2024,6 +2147,39 @@ class TestSessionEndLatchAndReversal:
         assert coord.current_real_net_qty == 0
         assert coord.on_regime_poll(now=close) is None
         assert len(sent) == 1
+
+    def test_session_close_late_fill_and_flat_oi_lift_the_halt_once(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from scripts.run_portfolio import advance_portfolio_fill_poll
+
+        sent: list[NetOrderIntent] = []
+        coord = _live_long(tmp_path, sent)
+        opened = datetime(2026, 12, 3, 9, 0)
+        coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        _fill_entry(coord, opened)
+        sent.clear()
+        close = datetime(2026, 12, 3, 13, 43)
+        assert coord.on_regime_poll(now=close) is not None
+        seq = coord._pending_order["seq"]
+        poller = FillPoller(coord.guard, timeout=10)
+        poller.start("exit", 1, order_seq=seq)
+        poller._start_time = 0
+        assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+        assert coord.guard.halted is True
+        assert coord.note_seq_fill(seq, 40990, oi_gen=6, now=close) is True
+        assert coord.guard.halted is True
+        assert coord.reconcile_account_net(0, reply_gen=7, now=close) is True
+        assert coord.guard.halted is False
+        assert any("RECOVERED" in msg for msg in coord.alerts)
+        late = datetime(2026, 12, 3, 13, 44)
+        assert coord.on_regime_poll(now=late) is None
+        assert coord.on_1m_bar(
+            Bar("TMF00", late, 41000, 41010, 40990, 41005, 40, 60), now=late,
+        ) is None
+        assert len(sent) == 1
+        assert coord._session_end_flattened_key != ""
 
     def _one_halt_alert(self, coord) -> None:
         calls: list[tuple[str, bool]] = []

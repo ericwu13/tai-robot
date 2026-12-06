@@ -190,6 +190,90 @@ def test_fill_for_lookup_and_reset():
     assert t.fill_for("111") is None
 
 
+def _deal(seq, deal_no, qty="1", msg_no="2120000209785", time="16:46:00",
+          price="41720.000000"):
+    """A production-shaped D row: [30] message no, [38] deal no."""
+    f = make_deal_row(seq=seq, price=price, qty=qty, time=time).split(",")
+    f[30] = msg_no
+    f[38] = deal_no
+    return ",".join(f)
+
+
+def test_one_lot_order_books_once_and_a_login_replay_is_ignored():
+    # Production 2026-12-04: the replay after a login has a new [30] and
+    # the same [38].
+    t = RealFillTracker()
+    t.register_order("2315626931462", "exit", bar_index=1, sim_price=41700)
+    first = t.on_new_data(_deal("2315626931462", "0000001133"))
+    assert first is not None and first.qty == 1
+    replay = _deal("2315626931462", "0000001133", msg_no="2120000011718")
+    assert t.on_new_data(replay) is None
+    assert t.on_new_data(_deal("2315626931462", "0000009999")) is None
+
+
+def test_multi_lot_deal_rows_add_up_to_the_registered_qty():
+    t = RealFillTracker()
+    t.register_order("777", "entry", bar_index=1, sim_price=41700, qty=3)
+    a = t.on_new_data(_deal("777", "0000000001", qty="1"))
+    b = t.on_new_data(_deal("777", "0000000002", qty="2", price="41721.000000"))
+    assert (a.qty, a.price) == (1, 41720)
+    assert (b.qty, b.price) == (2, 41721)
+    assert t.on_new_data(_deal("777", "0000000003", qty="1")) is None
+    assert t.fill_for("777").price == 41721
+
+
+def test_replay_of_a_partial_deal_is_not_the_second_lot():
+    t = RealFillTracker()
+    t.register_order("777", "entry", bar_index=1, sim_price=41700, qty=2)
+    assert t.on_new_data(_deal("777", "0000000001")).qty == 1
+    assert t.on_new_data(_deal("777", "0000000001", msg_no="2120000000001")) is None
+    second = t.on_new_data(_deal("777", "0000000002"))
+    assert second is not None and second.qty == 1
+
+
+def test_deal_qty_is_capped_at_the_registered_qty():
+    t = RealFillTracker()
+    t.register_order("111", "exit", bar_index=1, sim_price=41700)
+    fill = t.on_new_data(_deal("111", "0000000001", qty="2"))
+    assert fill.qty == 1
+
+
+def test_cancel_after_partial_fill_reports_once_with_filled_qty():
+    seen = []
+    t = RealFillTracker(on_order_rejected=seen.append)
+    t.register_order("777", "exit", bar_index=1, sim_price=41700, qty=2)
+    assert t.on_new_data(_deal("777", "0000000001")).qty == 1
+    assert t.on_new_data(make_row(seq="777", typ="C", price="0", qty="1")) is None
+    assert len(seen) == 1
+    assert seen[0].seq_no == "777" and seen[0].filled_qty == 1
+    # A second C or Y row for the same order is not reported again.
+    assert t.on_new_data(make_row(seq="777", typ="C", price="0", qty="1")) is None
+    assert t.on_new_data(make_row(seq="777", typ="N", err="Y", price="0")) is None
+    assert len(seen) == 1
+
+
+def test_cancel_after_complete_fill_is_ignored():
+    seen = []
+    t = RealFillTracker(on_order_rejected=seen.append)
+    t.register_order("111", "exit", bar_index=1, sim_price=41700)
+    assert t.on_new_data(_deal("111", "0000000001")) is not None
+    assert t.on_new_data(make_row(seq="111", typ="C", price="0", qty="0")) is None
+    assert seen == []
+
+
+def test_cancel_row_with_order_seq_in_last_field_matches():
+    # A P row (2026-08-18) has its own request seq at [0] and the order's
+    # seq at [-1]. A C row in that layout still belongs to the order.
+    seen = []
+    t = RealFillTracker(on_order_rejected=seen.append)
+    t.register_order("2315609131848", "entry", bar_index=1, sim_price=41700)
+    f = make_deal_row(seq="2315609131848", price="0.0000", qty="1").split(",")
+    f[0] = "2315609134133"
+    f[2] = "C"
+    assert t.on_new_data(",".join(f)) is None
+    assert len(seen) == 1 and seen[0].seq_no == "2315609131848"
+
+
 def test_order_book_is_bounded():
     t = RealFillTracker()
     for i in range(40):
