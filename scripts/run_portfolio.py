@@ -316,10 +316,15 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     ):
         coord._operator_stop_flatten_sent = True
         coord.flatten_for_operator_stop()
+        if getattr(coord, "_pending_order", None) is not None:
+            # A flatten sent now gets its own fill wait: the caller moves
+            # the deadline when it sees the new seq. Checking the old
+            # deadline here would expire a flatten sent at that moment.
+            return "wait"
     pending = getattr(coord, "_pending_order", None)
     net = int(getattr(coord, "current_real_net_qty", 0) or 0)
-    # One deadline check, after any send. A pending order that has reached
-    # it saves its target; a declined flatten with no order does not.
+    # One deadline check. A pending order that has reached it saves its
+    # target; a declined flatten with no order does not.
     if now >= deadline and (pending is not None or (net != 0 and not halted)):
         if pending is not None:
             coord.note_unconfirmed_pending_target()
@@ -335,6 +340,21 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
         return "wait"
     coord.persist_state()
     return "done"
+
+
+def step_operator_stop(coord, stop_wait: dict, *, now: float, timeout: float) -> str:
+    """One STOP tick plus the deadline bookkeeping. Same states as above.
+
+    ``stop_wait`` holds ``deadline`` and ``seen_seq``. A pending seq not
+    seen before (the flatten just sent) gets a full ``timeout`` from now.
+    """
+    state = service_operator_stop(coord, now=now, deadline=stop_wait["deadline"])
+    pending = getattr(coord, "_pending_order", None) or {}
+    seq = pending.get("seq")
+    if state == "wait" and seq and seq != stop_wait.get("seen_seq"):
+        stop_wait["deadline"] = now + timeout
+    stop_wait["seen_seq"] = seq
+    return state
 
 
 def begin_operator_stop(app, coord) -> None:
@@ -1384,14 +1404,10 @@ def _run_live_single_skcom(
             pending = getattr(coord, "_pending_order", None) or {}
             stop_wait["seen_seq"] = pending.get("seq")
         if stop_wait["active"]:
-            state = service_operator_stop(
-                coord, now=time.monotonic(), deadline=stop_wait["deadline"],
+            state = step_operator_stop(
+                coord, stop_wait, now=time.monotonic(),
+                timeout=FillPoller.FILL_POLL_TIMEOUT,
             )
-            pending = getattr(coord, "_pending_order", None) or {}
-            seq = pending.get("seq")
-            if state == "wait" and seq and seq != stop_wait.get("seen_seq"):
-                stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
-            stop_wait["seen_seq"] = seq
             if state == "wait":
                 root.after(250, _fast_tick)
                 return
