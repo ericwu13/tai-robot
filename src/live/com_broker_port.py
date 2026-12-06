@@ -216,6 +216,19 @@ class ComBrokerPort:
             "SendFutureOrderCLR", sko.SendFutureOrderCLR,
             user_id, async_order, order)
 
+    def cancel_order_by_seq(
+        self, user_id: str, account: str, seq_no: str, async_order: bool = False
+    ):
+        _skc, _skq, _skr, sko = self._libs()
+        if sko is None:
+            return ("", -1)
+        fn = getattr(sko, "CancelOrderBySeqNo", None)
+        if not callable(fn):
+            return ("CancelOrderBySeqNo unavailable", -1)
+        return self._direct(
+            "CancelOrderBySeqNo", fn,
+            user_id, async_order, account, str(seq_no).strip())
+
     def return_code_message(self, code):
         skc, _skq, _skr, _sko = self._libs()
         if skc is None:

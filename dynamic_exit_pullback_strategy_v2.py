@@ -17,6 +17,28 @@ from src.market_data.sessions import is_last_bar_of_session
 from src.strategy.indicators import ema, atr
 
 
+def _position_side(broker) -> OrderSide | None:
+    """Side of an open position.
+
+    ``on_bar`` is given a ``BrokerContext``, which has ``position_size``
+    and not ``position_side``. This strategy only buys, so a positive
+    size is a long. A broker that already exposes ``position_side`` wins.
+    """
+    try:
+        side = broker.position_side
+    except AttributeError:
+        side = None
+    if side is not None:
+        return side
+    try:
+        size = int(broker.position_size)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if size > 0:
+        return OrderSide.LONG
+    return None
+
+
 class DynamicExitPullbackStrategyV2(BacktestStrategy):
     """
     Pullback entry on an EMA trend with ATR trailing stop.
@@ -27,6 +49,7 @@ class DynamicExitPullbackStrategyV2(BacktestStrategy):
     """
     kline_type = 0
     kline_minute = 15
+    STATE_FIELDS = ("side", "trailing_stop_price")
 
     def __init__(self, **kwargs):
         """Initializes strategy parameters and state."""
@@ -97,6 +120,16 @@ class DynamicExitPullbackStrategyV2(BacktestStrategy):
         _, current_atr = self._get_indicators(data_store)
         if current_atr is None:
             return
+
+        # Legacy session.json has no strategy_state. Rebuild the stop
+        # from the open long so a restart does not trade without one.
+        if self.side is None:
+            resumed = _position_side(broker)
+            if resumed is not None:
+                self.side = resumed
+        if self.side == OrderSide.LONG and self.trailing_stop_price <= 0:
+            ep = broker.effective_entry_price() or bar.close
+            self.trailing_stop_price = ep - (current_atr * self.atr_stop_mult)
 
         if self.side == OrderSide.LONG:
             # 1. Check if the current bar hits the trailing stop
