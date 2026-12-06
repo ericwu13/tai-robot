@@ -1477,11 +1477,11 @@ class _BookApp:
             self._account_monitor.apply_open_interest(row, generation=gen)
 
 
-def _book_app(monkeypatch, rows, codes=None, sleeps=None):
+def _book_app(monkeypatch, rows, codes=None, sleeps=None, app=None):
     import run_backtest as rb
     from src.live import account_monitor as am
 
-    app = _BookApp()
+    app = app if app is not None else _BookApp()
     broker = _OiBroker(app, rows, codes)
     monkeypatch.setattr(rb, "_com_available", True)
     monkeypatch.setattr(rb, "skO", object())
@@ -1591,6 +1591,98 @@ def test_pre_start_open_interest_rejected_twice_refuses_auto(monkeypatch):
     assert broker.oi_calls == 2 and sleeps == [5.0]
     assert broker.rights_calls == 0
     assert app.root.calls == [] and app._portfolio_reconcile is False
+
+
+def _rights_reply(net: int) -> dict:
+    return {"realized_pnl": str(net), "realized_cost": "0", "tax": "0",
+            "float_pnl": "0", "valid": True}
+
+
+class _ReplyBookApp(_BookApp):
+    """The portfolio UI pass on top of the base one: rights, loss, reconcile."""
+
+    def __init__(self, coord, tmp_path) -> None:
+        from src.live.loss_baseline import DailyLossBaseline
+
+        super().__init__()
+        self._portfolio_coord = coord
+        self._portfolio_book_taken = False
+        self._portfolio_fill_poller = None
+        self._portfolio_loss_baseline = DailyLossBaseline(
+            str(tmp_path / "loss_baseline.json"), "acct")
+        self._portfolio_rights_seen = -1
+        self._rights: list[dict] = []
+
+    def _process_ui_queue(self) -> None:
+        from scripts.run_portfolio import apply_portfolio_account_replies
+
+        super()._process_ui_queue()
+        while self._rights:
+            self._account_monitor.update_rights(self._rights.pop(0))
+        apply_portfolio_account_replies(
+            self, "TMF00", lambda: datetime(2026, 12, 7, 10, 0))
+
+
+def _reply_book(tmp_path, monkeypatch):
+    """Saved +1 at 41000, broker +1, FutureRights answered in the same pass."""
+    coord = _saved_net_coord(tmp_path, 1)
+    state = tmp_path / "portfolio" / "portfolio_state.json"
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["avg_real_entry_price"] = 41000.0
+    state.write_text(json.dumps(raw), encoding="utf-8")
+    app, broker = _book_app(monkeypatch, [_oi_row()], app=_ReplyBookApp(coord, tmp_path))
+    broker.get_future_rights = lambda *a: app._rights.append(_rights_reply(-15_000)) or 0
+    return coord, app, state
+
+
+def test_a_rights_reply_in_the_pre_start_wait_keeps_the_saved_net(tmp_path, monkeypatch):
+    from scripts.run_portfolio import start_auto_after_book
+
+    coord, app, state = _reply_book(tmp_path, monkeypatch)
+    results: list[str] = []
+
+    def _start(net: int) -> None:
+        # The wait applied the rights reply. It used to persist net 0 here.
+        assert app._account_monitor.rights_seq == 1
+        assert json.loads(state.read_text(encoding="utf-8"))["current_real_net_qty"] == 1
+        results.append(coord.start_all(broker_net_qty=net, oi_known=True))
+        app._portfolio_book_taken = True  # _start_portfolio, after begin_portfolio
+
+    start_auto_after_book(app, "TMF00", refuse=pytest.fail, start=_start)
+    assert results == ["resumed"] and coord.guard.halted is False
+    assert (coord.current_real_net_qty, coord._avg_real_entry_price) == (1, 41000.0)
+    # The first pass after the start observes the early reply.
+    app._process_ui_queue()
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["broker_loss_today"] == -15_000
+    assert (saved["current_real_net_qty"], saved["avg_real_entry_price"]) == (1, 41000.0)
+    assert coord.guard.halted is False
+    coord.stop_all(keep_position=True)
+
+
+def test_a_refused_start_applies_no_account_reply(tmp_path, monkeypatch):
+    from scripts.run_portfolio import start_auto_after_book
+
+    coord, app, state = _reply_book(tmp_path, monkeypatch)
+    before = state.read_text(encoding="utf-8")
+    # begin_portfolio refused (a live sleeve lock): the book was not taken.
+    start_auto_after_book(app, "TMF00", refuse=pytest.fail, start=lambda net: None)
+    # A UI pass before the quit, with a fresh OpenInterest reply.
+    gen = app._account_monitor.begin_oi_query()
+    app._ui_rows += [(gen, _oi_row()), (gen, "##")]
+    app._process_ui_queue()
+    # It used to halt on +1 vs 0 and save net 0 over the saved +1.
+    assert state.read_text(encoding="utf-8") == before
+    assert coord.guard.halted is False
+
+
+def test_live_start_takes_the_book_before_account_replies_apply():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    start = text[text.find("def _start_portfolio"):text.find("def _start_auto_after_book")]
+    taken = start.find("app._portfolio_book_taken = True")
+    assert start.find("if refusal:") < taken < start.find("subscribe_portfolio_ticks()")
+    ui = text.find("def _process_ui_queue")
+    assert "apply_portfolio_account_replies(self" in text[ui:ui + 300]
 
 
 def test_live_auto_start_goes_through_the_one_read_helper():

@@ -1986,9 +1986,9 @@ class TestMustFixes:
         exit_at = text.find("root.mainloop()", live)
         assert "end_portfolio(coord, lifecycle)" in text[exit_at:exit_at + 400]
         ui = text.find("def _process_ui_queue")
-        observe = text.find("def _observe_portfolio_loss")
-        assert observe != -1 and "_observe_portfolio_loss()" in text[ui:ui + 500]
-        assert "observe_portfolio_broker_loss(" in text[observe:observe + 700]
+        observe = text.find("def apply_portfolio_account_replies")
+        assert observe != -1 and "apply_portfolio_account_replies(self" in text[ui:ui + 300]
+        assert "observe_portfolio_broker_loss(" in text[observe:observe + 1500]
 
 
 def _live_long(tmp_path, sent: list, *, name: str = "s"):
