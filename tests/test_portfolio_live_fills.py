@@ -819,7 +819,7 @@ def test_no_discord_settings_leaves_alerts_off(monkeypatch):
     assert flush_portfolio_discord() is True
 
 
-def _two_sleeve_coord(tmp_path) -> PortfolioCoordinator:
+def _two_sleeve_coord(tmp_path, executor=None) -> PortfolioCoordinator:
     sleeves = {
         name: LiveRunner(
             strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
@@ -835,8 +835,118 @@ def _two_sleeve_coord(tmp_path) -> PortfolioCoordinator:
         sleeves=sleeves,
         state_dir=tmp_path / "portfolio",
         execution_mode="auto",
-        net_broker_executor=lambda intent: "SEQ",
+        net_broker_executor=executor or (lambda intent: "SEQ"),
     )
+
+
+class _StopApp:
+    _live_tick_active = True
+    _portfolio_stopping = False
+
+
+def _locks(coord) -> list[bool]:
+    return [os.path.isfile(r._lock_path) for r in coord.sleeves.values()]
+
+
+def test_stop_keeps_sleeve_locks_until_the_flatten_fills(tmp_path):
+    from scripts.run_portfolio import (
+        begin_operator_stop, begin_portfolio, finish_operator_stop, service_operator_stop,
+    )
+    from src.live.live_runner import LiveState
+
+    sent: list[NetOrderIntent] = []
+
+    def _exec(intent):
+        sent.append(intent)
+        return "SEQ-FLAT"
+
+    coord = _two_sleeve_coord(tmp_path, _exec)
+    assert begin_portfolio(coord, {"started": False}) == ""
+    coord.current_real_net_qty = 1
+    coord._last_price = 41000
+    app = _StopApp()
+    begin_operator_stop(app, coord)
+    assert app._live_tick_active is False and app._portfolio_stopping is True
+    assert coord._suppress_orders is True
+    assert _locks(coord) == [True, True]
+    assert service_operator_stop(coord, now=90.0, deadline=100.0) == "wait"
+    assert [(i.buy_sell, i.qty, i.target_net_qty) for i in sent] == [("SELL", 1, 0)]
+    # Flatten in flight: the dirs are still ours, the sleeves still running.
+    assert _locks(coord) == [True, True]
+    assert all(r.state != LiveState.STOPPED for r in coord.sleeves.values())
+    assert coord.note_seq_fill("SEQ-FLAT", 40990) is True
+    assert service_operator_stop(coord, now=91.0, deadline=100.0) == "done"
+    assert _locks(coord) == [True, True]
+    finish_operator_stop(coord)
+    assert _locks(coord) == [False, False]
+    assert all(r.state == LiveState.STOPPED for r in coord.sleeves.values())
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("seq", ["SEQ-FLAT", None])
+def test_stop_releases_locks_at_the_deadline_without_a_second_flatten(tmp_path, seq):
+    import json as _json
+
+    from scripts.run_portfolio import (
+        begin_operator_stop, begin_portfolio, finish_operator_stop, service_operator_stop,
+    )
+    from src.portfolio.coordinator import STATE_FILENAME
+
+    sent: list[NetOrderIntent] = []
+
+    def _exec(intent):
+        sent.append(intent)
+        return seq
+
+    coord = _two_sleeve_coord(tmp_path, _exec)
+    assert begin_portfolio(coord, {"started": False}) == ""
+    coord.current_real_net_qty = 1
+    coord._last_price = 41000
+    begin_operator_stop(_StopApp(), coord)
+    assert service_operator_stop(coord, now=90.0, deadline=100.0) == "wait"
+    assert _locks(coord) == [True, True]
+    assert service_operator_stop(coord, now=100.0, deadline=100.0) == "expired"
+    finish_operator_stop(coord)
+    # One flatten attempt, sent or declined. Locks go only now.
+    assert len(sent) == 1
+    assert _locks(coord) == [False, False]
+    raw = _json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+    assert raw["current_real_net_qty"] == 1
+    if seq is not None:
+        assert raw["pending_target_net"] == 0
+
+
+def test_halted_stop_sends_nothing_and_still_stops_the_sleeves(tmp_path):
+    from scripts.run_portfolio import (
+        begin_operator_stop, begin_portfolio, finish_operator_stop, service_operator_stop,
+    )
+
+    sent: list[NetOrderIntent] = []
+    coord = _two_sleeve_coord(tmp_path, lambda intent: sent.append(intent) or "SEQ")
+    assert begin_portfolio(coord, {"started": False}) == ""
+    coord.current_real_net_qty = 1
+    coord.guard.on_position_unknown("test halt")
+    begin_operator_stop(_StopApp(), coord)
+    assert service_operator_stop(coord, now=1.0, deadline=100.0) == "done"
+    finish_operator_stop(coord)
+    assert sent == []
+    assert _locks(coord) == [False, False]
+
+
+def test_live_stop_flattens_before_it_stops_the_sleeves():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    fast = text[text.find("def _fast_tick"):text.find("def _slow_tick")]
+    assert "coord.stop_all(" not in fast
+    assert fast.find("begin_operator_stop(app, coord)") < fast.find(
+        "service_operator_stop(") < fast.find("finish_operator_stop(coord)") < fast.find(
+        'driver.finish(EXIT_OK, "stopped by STOP file or signal")')
+    slow = text[text.find("def _slow_tick"):]
+    assert 'stop_wait["active"]' in slow[:300]
+    assert slow.find('stop_wait["active"]') < slow.find("coord.on_regime_poll()")
+    recon = text[text.find("def _on_reconnected"):]
+    assert "not self._portfolio_stopping" in recon[:400]
+    assert recon.find("not self._portfolio_stopping") < recon.find(
+        "self.subscribe_portfolio_ticks()")
 
 
 def test_every_sleeve_dir_gets_a_live_heartbeat_the_dashboard_reads(tmp_path):
