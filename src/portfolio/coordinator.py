@@ -201,13 +201,11 @@ class PortfolioCoordinator:
         self._late_fill_recovery: dict[str, Any] | None = None
         self._install_guard_watch()
         self.overlay = PortfolioOverlayState()
-        self._restore_drawdown_state()
 
         # Shared 1m bars buffer for portfolio-level Mode B RegimeManager
         self._bars_1m: list[Bar] = []
         self._last_price: int = 0
         self.current_real_net_qty: int = 0
-        self._restore_persisted_halt()
         # Accepted real order whose fill is not confirmed yet. The net book
         # stays put until a seq-matched deal or a fresh OpenInterest read.
         self._pending_order: dict[str, Any] | None = None
@@ -223,6 +221,11 @@ class PortfolioCoordinator:
         self._pending_target_net: int | None = None
         self._operator_stop_flatten_sent: bool = False
         self.alerts: list[str] = []
+        # After the fields above. Restoring first, then assigning the zeros,
+        # wiped the daily loss, its day key and the pending target, and the
+        # next persist saved a fresh day over a pause.
+        self._restore_drawdown_state()
+        self._restore_persisted_halt()
         self._discord_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
@@ -340,8 +343,7 @@ class PortfolioCoordinator:
                 self.guard.restore_inflight(guard_raw)
             # The pending order itself is not in the file. A restored
             # fill_pending with nothing to wait for would block every order.
-            # getattr: this runs from __init__ before _pending_order exists.
-            if getattr(self, "_pending_order", None) is None:
+            if self._pending_order is None:
                 self.guard.fill_pending = False
                 self.guard.fill_pending_type = ""
             target = raw.get("pending_target_net", None)
@@ -499,6 +501,29 @@ class PortfolioCoordinator:
         self.persist_state()
         return triggered
 
+    def _release_stale_loss_day(self, day_key: str, *, now: datetime | None = None) -> bool:
+        """Drop a daily-loss latch that belongs to another trading day.
+
+        Master keeps the latch on ``TradingGuard`` (``roll_day`` /
+        ``update_pnl``), fed from ``BacktestApp._update_real_account_display``.
+        The same ``trading_day_key`` stays paused. A new key releases it,
+        and only that call's broker figure can pause again. The portfolio
+        persists the figure so a restart on the same key is still paused;
+        a later key is not that figure, so the number and the pause reset.
+        """
+        saved = self._broker_loss_day_key
+        if not saved or not day_key or saved == day_key:
+            return False
+        self.guard.roll_day(day_key)
+        self._broker_loss_today = 0
+        self._broker_loss_day_key = ""
+        self.guard._last_net_pnl = 0
+        if self.guard.paused:
+            self.guard.paused = False
+            self.guard._pause_day_key = ""
+        self.persist_state(now=now)
+        return True
+
     def note_unconfirmed_pending_target(self) -> int | None:
         """Remember the in-flight order's target when a STOP fill times out."""
         pending = self._pending_order
@@ -609,9 +634,13 @@ class PortfolioCoordinator:
             self._flush_halt_alert(now)
         result = "started"
         self._sleeves_unrestored = False
+        if now is not None:
+            self._release_stale_loss_day(trading_day_key(_now_tpe(now)), now=now)
         if oi_known:
             result = self.resume_real_book(int(broker_net_qty or 0), now=now)
             self._sleeves_unrestored = result == "halted"
+        elif self.execution_mode == "paper":
+            result = self.resume_paper_book(now=now)
         # After the resume, so the restored sleeve trades are in the window.
         self.refresh_inv_vol_weights(now=now)
         return result
@@ -624,8 +653,6 @@ class PortfolioCoordinator:
         flatten, and does not replace the saved net. Sleeve sessions and
         exit levels are restored only on a match while not halted.
         """
-        from ..live.session_store import load_session
-
         if self.guard.halted:
             self._flush_halt_alert(now)
             return "halted"
@@ -661,12 +688,23 @@ class PortfolioCoordinator:
             _saved_avg_entry(raw) if broker_net == persisted and broker_net != 0 else 0.0
         )
         self._pending_target_net = None
+        self._restore_sleeve_sessions()
+        self._emit("on_status", f"[PORTFOLIO] resumed net {persisted:+d}")
+        self.persist_state(now=now)
+        return "resumed"
+
+    def _restore_sleeve_sessions(self) -> int:
+        """Put each sleeve's ``session.json`` back. Returns how many loaded."""
+        from ..live.session_store import load_session
+
+        restored = 0
         for runner in self.sleeves.values():
             data = load_session(getattr(runner, "_session_path", ""))
             if not data:
                 continue
             try:
                 runner.restore_session(data)
+                restored += 1
             except Exception as exc:
                 logger.warning(
                     "[PORTFOLIO] Sleeve %s session restore failed: %s",
@@ -676,7 +714,29 @@ class PortfolioCoordinator:
         self._prev_sleeve_positions = {
             sid: _signed_runner_position(r) for sid, r in self.sleeves.items()
         }
-        self._emit("on_status", f"[PORTFOLIO] resumed net {persisted:+d}")
+        return restored
+
+    def resume_paper_book(self, *, now: datetime | None = None) -> str:
+        """Paper restart: saved sleeve sessions and the paper book. No OI check.
+
+        Master paper ``--resume`` loads ``session.json`` in ``DeployDriver.start``
+        and ``LiveRunner.restore_session`` in ``_deploy_live_continue``.
+        ``_reconcile_resumed_guard`` leaves the sim position authoritative
+        in paper and does not call GetOpenInterest. Real mode stays on
+        ``resume_real_book``.
+        """
+        raw = self._read_state_file()
+        restored = self._restore_sleeve_sessions()
+        if restored == 0 and not isinstance(raw, dict):
+            return "started"
+        data = raw if isinstance(raw, dict) else {}
+        try:
+            persisted = int(data.get("current_real_net_qty", 0) or 0)
+        except (TypeError, ValueError):
+            persisted = 0
+        self.current_real_net_qty = persisted
+        self._avg_real_entry_price = _saved_avg_entry(data) if persisted else 0.0
+        self._emit("on_status", f"[PORTFOLIO] paper resumed net {persisted:+d}")
         self.persist_state(now=now)
         return "resumed"
 
@@ -715,9 +775,12 @@ class PortfolioCoordinator:
         self._last_price = int(round(bar.close))
         self._stats["bars_processed"] += 1
 
-        # Roll daily loss pause latch across 15:00 TPE trading day boundary
+        # Roll daily loss pause latch across 15:00 TPE trading day boundary.
+        # A fresh process has no ``_last_trading_day``, so the persisted
+        # figure is checked on its own: another key resets it.
         bar_tpe = _now_tpe(now or bar.dt)
         day_k = trading_day_key(bar_tpe)
+        self._release_stale_loss_day(day_k, now=bar_tpe)
         if self._last_trading_day and day_k != self._last_trading_day:
             self.guard.roll_day(day_k)
             self._realized_net_pnl_twd = 0.0

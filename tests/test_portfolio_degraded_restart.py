@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import datetime
@@ -14,7 +15,8 @@ from src.live import degraded_restart as dr
 from src.live.headless import EXIT_OK, EXIT_TIMEOUT
 from src.live.live_runner import LiveRunner
 from src.live.session_store import load_session
-from src.live.trading_guard import TradingGuard
+from src.live.trading_guard import TradingGuard, trading_day_key
+from src.market_data.models import Bar
 from src.portfolio.coordinator import PortfolioCoordinator
 from src.portfolio.models import PortfolioRiskConfig, SleeveSpec
 from src.portfolio.restart import (
@@ -253,6 +255,96 @@ def test_restart_keeps_the_position_and_sends_no_order(tmp_path, monkeypatch):
     assert saved["broker"]["position_side"] == "LONG"
     state = load_session(str(coord.state_dir / "portfolio_state.json"))
     assert state["current_real_net_qty"] == 1
+
+
+def test_paused_self_restart_keeps_the_loss_until_the_next_day(tmp_path, monkeypatch):
+    """Same trading day stays paused. The next trading day resets it.
+
+    Master releases the latch in ``TradingGuard.roll_day`` when
+    ``trading_day_key`` changes (``BacktestApp._update_real_account_display``).
+    """
+    same = datetime(2026, 12, 3, 10, 0)
+    day = trading_day_key(same)
+    later = datetime(2026, 12, 3, 15, 0)
+    assert day == "2026-12-02" and trading_day_key(later) == "2026-12-03"
+    sent: list = []
+    coord, _runner = _coord(tmp_path, lambda intent: sent.append(intent) or "SEQ")
+    coord.start_all()
+    assert coord.note_broker_loss(-20_001, day_key=day) is True
+    app = _app("auto")
+    policy = _Clock().policy()
+    _arm(policy)
+    app._restart_policy = policy
+    driver = _driver()
+    monkeypatch.setattr(rb, "_discord", _Discord())
+    maybe_portfolio_degraded_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto", "--real-ack", "實單"])
+    assert driver.exit_code == EXIT_OK and sent == []
+    end_portfolio(coord, {"started": True})
+
+    child_sent: list = []
+    child, _child_runner = _coord(tmp_path, lambda intent: child_sent.append(intent) or "SEQ")
+    assert child.guard.paused is True
+    assert child._broker_loss_today == -20_001
+    assert child._broker_loss_day_key == day
+    assert child.start_all(broker_net_qty=0, oi_known=True) == "resumed"
+    state_path = child.state_dir / "portfolio_state.json"
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["broker_loss_today"] == -20_001
+    assert saved["broker_loss_day_key"] == day
+    again, _again_runner = _coord(tmp_path, lambda intent: None)
+    assert again.guard.paused is True and again._broker_loss_today == -20_001
+    blocked = child.on_1m_bar(
+        Bar("TMF00", same, 41000, 41010, 40990, 41005, 50, 60), now=same,
+    )
+    assert blocked is None and child_sent == [] and child.guard.paused is True
+    child.on_1m_bar(
+        Bar("TMF00", later, 41000, 41010, 40990, 41005, 40, 60), now=later,
+    )
+    assert child.guard.paused is False
+    assert child._broker_loss_today == 0 and child._broker_loss_day_key == ""
+    rolled = json.loads(state_path.read_text(encoding="utf-8"))
+    assert rolled["broker_loss_today"] == 0
+    assert rolled["broker_loss_day_key"] == ""
+    nxt, _nxt_runner = _coord(tmp_path, lambda intent: None)
+    assert nxt.guard.paused is False and nxt._broker_loss_today == 0
+    child.stop_all(keep_position=True)
+
+
+def test_paper_quote_restart_restores_sleeves_and_sends_no_first_order(tmp_path, monkeypatch):
+    coord, runner = _coord(tmp_path)
+    assert coord.start_all() == "started"
+    opened = datetime(2026, 12, 3, 9, 0)
+    first = coord.on_1m_bar(
+        Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+    )
+    assert first is not None and first.buy_sell == "BUY"
+    assert coord.current_real_net_qty == 1
+    assert runner.broker.position_size == 1
+    app = _app("paper")
+    policy = _Clock().policy()
+    _arm(policy)
+    app._restart_policy = policy
+    driver = _driver()
+    monkeypatch.setattr(rb, "_discord", _Discord())
+    maybe_portfolio_degraded_restart(
+        app, coord, driver, mode="paper",
+        raw_argv=["--config", "p.yaml", "--mode", "paper"])
+    assert driver.exit_code == EXIT_OK
+    end_portfolio(coord, {"started": True})
+    child, child_runner = _coord(tmp_path)
+    assert child.start_all() == "resumed"
+    assert child.current_real_net_qty == 1
+    assert child_runner.broker.position_size == 1
+    assert child_runner.broker.position_side is not None
+    nxt = datetime(2026, 12, 3, 9, 1)
+    assert child.on_1m_bar(
+        Bar("TMF00", nxt, 41005, 41010, 40990, 41000, 40, 60), now=nxt,
+    ) is None
+    assert child.current_real_net_qty == 1
+    assert child_runner.broker.position_size == 1
+    child.stop_all(keep_position=True)
 
 
 def test_child_argv_preserves_mode_and_config(tmp_path):
