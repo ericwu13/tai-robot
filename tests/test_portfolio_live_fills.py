@@ -168,6 +168,75 @@ def test_c_reject_leaves_net_unchanged(tmp_path):
     assert coord.guard.real_entry_confirmed is False
 
 
+def _error_row(seq: str) -> str:
+    fields = [""] * 26
+    fields[0] = seq
+    fields[2] = "N"
+    fields[3] = "Y"
+    return ",".join(fields)
+
+
+def test_second_reject_row_after_the_order_cleared_does_not_halt(tmp_path, caplog):
+    from src.live.fill_report import TrackedRejection
+
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    assert coord.on_1m_bar(_bar()) is not None
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord._pending_order is None
+    assert coord.guard.halted is False
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    handle_portfolio_new_data(coord, tracker, poller, _error_row(SEQ))
+    assert coord.guard.halted is False
+    # The callback itself, for an order that is no longer pending.
+    with caplog.at_level("WARNING", logger="tai_robot.run_portfolio"):
+        tracker._on_order_rejected(TrackedRejection(
+            seq_no=SEQ, action_type="entry", row_type="C", order_err="N",
+            bar_index=0, sim_price=41005,
+        ))
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == 0
+    assert "not pending" in caplog.text
+
+
+@pytest.mark.parametrize("action,released", [
+    ("entry", True), ("exit", True), ("exit", False),
+])
+def test_reject_after_open_interest_booked_the_order_does_not_halt(
+        tmp_path, action, released):
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    current, target = (0, 1) if action == "entry" else (1, 0)
+    coord.current_real_net_qty = current
+    coord._arm_pending(SEQ, NetOrderIntent(
+        symbol="TMF00", current_net_qty=current, target_net_qty=target,
+        delta_qty=target - current, buy_sell="BUY" if target > current else "SELL",
+        qty=1, is_risk_reducing=action == "exit", price_hint=41005,
+    ), _bar().dt)
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, action, 0, 41005, product="TM0000")
+    poller.start(action, current, com_available=True, order_seq=SEQ)
+    started = poller._start_time
+    assert coord.reconcile_account_net(target, reply_gen=5) is True
+    assert coord._pending_order is None
+    if released:
+        # What _process_ui_queue does right after the OpenInterest confirm.
+        assert release_portfolio_fill_wait(coord, poller, was_pending=True) is True
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == target
+    assert poller.active is False
+    outcome, _ = advance_portfolio_fill_poll(
+        coord, poller, now=started + poller.FILL_POLL_TIMEOUT + 1)
+    assert outcome == "idle"
+    assert coord.guard.halted is False
+
+
 def test_reconcile_uses_fresh_poll_and_ignores_replies_older_than_fill(tmp_path):
     def _exec(intent: NetOrderIntent) -> str:
         return SEQ
