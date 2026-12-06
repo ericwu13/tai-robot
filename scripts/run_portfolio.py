@@ -544,6 +544,37 @@ def release_portfolio_fill_wait(coord, poller, *, was_pending: bool) -> bool:
     return True
 
 
+def apply_portfolio_account_replies(app, symbol: str, clock) -> None:
+    """After the base UI queue: the loss figure, then the OpenInterest reconcile.
+
+    Both wait for ``_portfolio_book_taken`` (start_all took the book).
+    The pre-start wait runs the UI queue, and a refused start leaves the
+    coordinator at net 0: a loss persist or a reconcile halt then saves
+    0 over the saved net, and the next start halts on a book it holds.
+    An early rights reply is not marked seen, so the first pass after
+    the start observes it. ``clock()`` is Taipei now.
+    """
+    coord = getattr(app, "_portfolio_coord", None)
+    if coord is None or not getattr(app, "_portfolio_book_taken", False):
+        return
+    monitor = app._account_monitor
+    baseline = getattr(app, "_portfolio_loss_baseline", None)
+    seq = int(getattr(monitor, "rights_seq", 0) or 0)
+    if (
+        baseline is not None
+        and getattr(monitor, "rights", None)
+        and seq != getattr(app, "_portfolio_rights_seen", -1)
+    ):
+        app._portfolio_rights_seen = seq
+        observe_portfolio_broker_loss(coord, monitor, baseline, clock())
+    if not getattr(app, "_portfolio_reconcile", False):
+        return
+    pending = coord._pending_order is not None
+    reconcile_fresh_open_interest(coord, monitor, symbol)
+    if release_portfolio_fill_wait(coord, app._portfolio_fill_poller, was_pending=pending):
+        app._cancel_portfolio_fill_poll()
+
+
 def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> tuple[str, int]:
     """One FillPoller step. An inactive poller cannot time out into a halt."""
     if poller is None or coord is None or not getattr(poller, "active", False):
@@ -1158,6 +1189,7 @@ def _run_live_single_skcom(
             self._portfolio_fill_poller = None
             self._portfolio_fill_tracker = None
             self._portfolio_reconcile = False
+            self._portfolio_book_taken = False
             self._portfolio_fill_poll_id = None
             self._portfolio_stopping = False
             # Replaced by the process's PortfolioLoopErrors once it exists.
@@ -1236,33 +1268,9 @@ def _run_live_single_skcom(
             ):
                 self._cancel_portfolio_fill_poll()
 
-        def _observe_portfolio_loss(self) -> None:
-            coord = self._portfolio_coord
-            baseline = getattr(self, "_portfolio_loss_baseline", None)
-            if coord is None or baseline is None:
-                return
-            seq = int(getattr(self._account_monitor, "rights_seq", 0) or 0)
-            if seq == getattr(self, "_portfolio_rights_seen", -1):
-                return
-            if not getattr(self._account_monitor, "rights", None):
-                return
-            self._portfolio_rights_seen = seq
-            observe_portfolio_broker_loss(
-                coord, self._account_monitor, baseline, rb._taipei_now(),
-            )
-
         def _process_ui_queue(self) -> None:
             super()._process_ui_queue()
-            self._observe_portfolio_loss()
-            coord = self._portfolio_coord
-            if not self._portfolio_reconcile or coord is None:
-                return
-            pending = coord._pending_order is not None
-            reconcile_fresh_open_interest(coord, self._account_monitor, risk_cfg.symbol)
-            if release_portfolio_fill_wait(
-                coord, self._portfolio_fill_poller, was_pending=pending,
-            ):
-                self._cancel_portfolio_fill_poll()
+            apply_portfolio_account_replies(self, risk_cfg.symbol, rb._taipei_now)
 
         def _cancel_portfolio_fill_poll(self) -> None:
             if self._portfolio_fill_poll_id:
@@ -1528,6 +1536,8 @@ def _run_live_single_skcom(
         if refusal:
             driver.finish(EXIT_DEPLOY_REFUSED, f"portfolio start refused: {refusal}")
             return
+        # start_all took the book: account replies may move it from here.
+        app._portfolio_book_taken = True
         # The sleeve locks are ours now. Before the tick subscription, so a
         # COM call on this thread is stamped (as the per-bot deploy does).
         heartbeat.start()
