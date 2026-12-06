@@ -2165,6 +2165,25 @@ def test_live_loops_run_through_the_guard():
     assert "run_portfolio_guarded(" in tick and "self._portfolio_loop_errors" in tick
 
 
+def test_portfolio_logs_the_raw_new_data_row_masked(monkeypatch):
+    import run_backtest as rb
+    from scripts.run_portfolio import log_portfolio_new_data
+
+    logs: list[str] = []
+    monkeypatch.setattr(rb, "_log", logs.append)
+    row = _deal_row(SEQ, deal="0000012345").replace(",TM0000,", ",TM0000,F1234567,", 1)
+    log_portfolio_new_data(row, "F1234567")
+    assert len(logs) == 1 and logs[0].startswith("回報 OnNewData: ")
+    assert "F1234567" not in logs[0]
+    fields = logs[0][len("回報 OnNewData: "):].split(",")
+    assert "0000012345" in fields and SEQ in fields and "41005.000000" in fields
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    over = text[text.find("def _on_new_data(self, raw: str)"):]
+    assert over.find("return super()._on_new_data(raw)") < over.find(
+        "log_portfolio_new_data(raw, self._futures_account)") < over.find(
+        "handle_portfolio_new_data(")
+
+
 def test_live_run_uses_the_alerting_driver():
     text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
     body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]

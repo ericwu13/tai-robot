@@ -982,6 +982,17 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
     tracker._on_order_rejected = _reject
 
 
+def log_portfolio_new_data(raw: str, account: str) -> None:
+    """The raw OnNewData row, masked the way the base ``_on_new_data`` logs it.
+
+    The seq, price, qty and deal number (field [38]) stay readable, so
+    the deal-row matching can be checked from the production log.
+    """
+    import run_backtest as rb
+
+    rb._log(f"回報 OnNewData: {rb.mask_new_data_row(raw, account or '')}")
+
+
 def handle_portfolio_new_data(
     coord, tracker, poller, raw: str, *, oi_gen: int | None = None,
 ) -> None:
@@ -1214,6 +1225,7 @@ def _run_live_single_skcom(
             tracker = self._portfolio_fill_tracker
             if coord is None or tracker is None:
                 return super()._on_new_data(raw)
+            log_portfolio_new_data(raw, self._futures_account)
             pending = coord._pending_order is not None
             handle_portfolio_new_data(
                 coord, tracker, self._portfolio_fill_poller, raw,
