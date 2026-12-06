@@ -392,13 +392,26 @@ def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
 
 
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
-    """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
+    """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put.
+
+    The tracker reports only seqs this process sent, once per order. A
+    reject for an order that is no longer pending (already filled,
+    rejected, or booked from OpenInterest) is only logged: a reject adds
+    no position, and the next OpenInterest read still checks the book.
+    """
 
     def _reject(rej) -> None:
         reason = f"type={rej.row_type} err={rej.order_err}"
         pending = getattr(coord, "_pending_order", None)
-        if (pending is not None and pending.get("seq") == rej.seq_no
-                and int(pending.get("filled") or 0) > 0):
+        if pending is None or pending.get("seq") != rej.seq_no:
+            logger.warning(
+                "[PORTFOLIO] reject seq=%s (%s) for an order that is not "
+                "pending; ignored", rej.seq_no or "?", reason,
+            )
+            if poller is not None and getattr(poller, "_order_seq", "") == rej.seq_no:
+                poller.reset()
+            return
+        if int(pending.get("filled") or 0) > 0:
             # IOC remainder cancel after a partial fill: book what filled.
             # The poller's exit-reject halt is for an order that did not fill.
             if poller is not None and getattr(poller, "_order_seq", "") == rej.seq_no:
