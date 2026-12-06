@@ -961,6 +961,165 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
         ) = saved_com
 
 
+def test_paper_child_start_keeps_long_and_schedules_restart(tmp_path, monkeypatch):
+    """Paper ``_wait_account`` starts with no OpenInterest read.
+
+    The child must come back LONG x1, and the recovered alert must say
+    kept. ``_start_portfolio`` must schedule ``_restart_tick``; without
+    that line this boot never records the callback.
+    """
+    import queue
+
+    import run_backtest as rb
+    import src.portfolio.restart as pr
+    from scripts.run_portfolio import build_coordinator_from_config
+    from src.live.degraded_restart import save_auto_restart
+    from src.live.discord_notify import DiscordNotifier
+    from src.portfolio.restart import RESTART_POLL_MS
+
+    _no_signals(monkeypatch)
+    strategies = tmp_path / "strategies"
+    strategies.mkdir()
+    (strategies / "always_long.py").write_text(
+        "from src.backtest.strategy import BacktestStrategy\n"
+        "from src.backtest.broker import OrderSide\n"
+        "class AlwaysLong1m(BacktestStrategy):\n"
+        "    display_name = 'AlwaysLong1m'\n"
+        "    kline_type = 0\n"
+        "    kline_minute = 1\n"
+        "    def required_bars(self):\n"
+        "        return 1\n"
+        "    def on_bar(self, bar, data_store, broker):\n"
+        "        if broker.position_size == 0:\n"
+        "            broker.entry('Long', OrderSide.LONG, qty=1)\n",
+        encoding="utf-8",
+    )
+    cfg = tmp_path / "portfolio.yaml"
+    cfg.write_text(
+        "portfolio:\n"
+        "  symbol: TMF00\n"
+        f"  log_dir: \"{(tmp_path / 'live').as_posix()}\"\n"
+        f"  state_dir: \"{(tmp_path / 'state').as_posix()}\"\n"
+        f"  strategies_dir: \"{strategies.as_posix()}\"\n"
+        "sleeves:\n"
+        "  - id: s1\n"
+        "    strategy: AlwaysLong1m\n"
+        "    mode: real\n",
+        encoding="utf-8",
+    )
+    parent = build_coordinator_from_config(cfg, mode_override="paper")
+    parent.start_all()
+    opened = datetime(2026, 12, 3, 9, 0)
+    assert parent.on_1m_bar(
+        Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+    ) is not None
+    assert parent.current_real_net_qty == 1
+    assert parent.sleeves["s1"].broker.position_size == 1
+    parent.stop_all(keep_position=True)
+    save_auto_restart(str(parent.state_dir), "2026-12-03|DAY")
+
+    snap: dict = {}
+    real_live = pr.on_portfolio_ticks_live
+
+    def _live(app, symbol):
+        coord = app._portfolio_coord
+        runner = coord.sleeves["s1"]
+        side = runner.broker.position_side
+        snap["net"] = int(coord.current_real_net_qty)
+        snap["qty"] = int(runner.broker.position_size)
+        snap["side"] = getattr(side, "value", side)
+        return real_live(app, symbol)
+
+    monkeypatch.setattr(pr, "on_portfolio_ticks_live", _live)
+    recovered: list[str] = []
+    real_recovered = DiscordNotifier.degraded_restart_recovered
+
+    def _recovered(self, *, strategy, position, mode, session_key):
+        recovered.append(position)
+        return real_recovered(
+            self, strategy=strategy, position=position, mode=mode,
+            session_key=session_key)
+
+    monkeypatch.setattr(DiscordNotifier, "degraded_restart_recovered", _recovered)
+    monkeypatch.setattr(DiscordNotifier, "_deliver", lambda self, content, target: True)
+    scheduled: list[int] = []
+    import tkinter as tk
+    real_after = tk.Misc.after
+
+    def _after(self, ms, func=None, *args):
+        if getattr(func, "__name__", "") == "_restart_tick":
+            scheduled.append(int(ms))
+        return real_after(self, ms, func, *args)
+
+    monkeypatch.setattr(tk.Misc, "after", _after)
+    real_mainloop = tk.Tk.mainloop
+
+    def _bounded(self, *args, **kwargs):
+        self.after(3000, self.quit)
+        return real_mainloop(self, *args, **kwargs)
+
+    monkeypatch.setattr(tk.Tk, "mainloop", _bounded)
+    monkeypatch.setattr(rb, "_discord", None)
+    monkeypatch.setattr(rb, "_log", lambda msg: None)
+    monkeypatch.setattr(rb, "_safe_log", lambda msg: None)
+    monkeypatch.setattr(rb, "_log_debug", lambda msg: None)
+    monkeypatch.setattr(rb, "_load_settings", lambda: {
+        "user_id": "U1",
+        "password": "secret",
+        "discord_bot_token": "token",
+        "discord_channel_id": "1",
+    })
+    monkeypatch.setenv("TAI_USER_ID", "U1")
+    monkeypatch.setenv("TAI_PASSWORD", "secret")
+    order = _ComLib()
+
+    def _open_interest(*_a, **_k):
+        rb._ui_queue.put(("open_interest", "001,查無資料"))
+        rb._ui_queue.put(("open_interest", "##"))
+        return 0
+
+    order.GetOpenInterestGW = _open_interest
+
+    def _init_com() -> None:
+        rb._com_available = True
+        rb._com_released = False
+        rb.skC = _ComLib()
+        rb.skQ = _ComLib(SKQuoteLib_IsConnected=1)
+        rb.skR = _ComLib()
+        rb.skO = order
+
+    monkeypatch.setattr(rb, "_init_com", _init_com)
+    monkeypatch.setattr(rb, "register_com_events", lambda: None)
+    saved_com = (
+        rb._com_available, rb._com_released, rb.skC, rb.skQ, rb.skR, rb.skO, rb._discord,
+    )
+    while True:
+        try:
+            rb._ui_queue.get_nowait()
+        except queue.Empty:
+            break
+    rb._ui_queue.put(("conn", "ready"))
+    rb._ui_queue.put(("account", "TF,0001,,123456"))
+    import scripts.run_portfolio as rp
+    try:
+        code = rp._run_live_single_skcom(cfg, "paper", login_timeout_s=8)
+    finally:
+        while True:
+            try:
+                rb._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+        (
+            rb._com_available, rb._com_released, rb.skC, rb.skQ, rb.skR, rb.skO, rb._discord,
+        ) = saved_com
+    assert code == 0
+    assert snap == {"net": 1, "qty": 1, "side": "LONG"}
+    assert recovered == ["real LONG x1 kept"]
+    # Start schedules the poll, and the poll schedules the next one.
+    # Either line removed leaves this list short.
+    assert scheduled[:2] == [RESTART_POLL_MS, RESTART_POLL_MS]
+
+
 def test_live_run_boots_com_and_exits_no_com_without_it(tmp_path, monkeypatch):
     import run_backtest as rb
     from scripts.run_portfolio import _run_live_single_skcom
