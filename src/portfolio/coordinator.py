@@ -1233,12 +1233,26 @@ class PortfolioCoordinator:
         return True
 
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
-        """C/Y reject: net stays, pending clears. Does not assume a fill."""
+        """C/Y reject: net stays, pending clears. Does not assume a fill.
+
+        After a partial fill (an IOC market order cancels what it could not
+        fill) the lots already booked stay, and the order is done: the
+        current net is now its end state.
+        """
         pending = self._pending_order
         seq = str(seq_no or "").strip()
         if pending is None or seq != pending["seq"]:
             return False
         self._pending_order = None
+        if int(pending.get("filled") or 0) > 0:
+            self._pending_target_net = None
+            self._finish_fill_guard(pending["action"])
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] seq={seq} partial fill {int(pending['filled'])}/"
+                f"{abs(int(pending['delta']))}, rest cancelled; net "
+                f"{int(self.current_real_net_qty):+d}",
+            )
         if self.guard.fill_pending:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
@@ -1313,10 +1327,12 @@ class PortfolioCoordinator:
 
         Returns True when it matches, False when the guard halts, or None
         when the reply is not newer than our last own fill (or the order is
-        still pending and this read is still the pre-fill book). A pending
-        order whose target qty is on this read is confirmed only when the
-        reply generation is strictly newer than the floor. The generation
-        in flight when we sent (gen == floor) stays unconfirmed.
+        still pending and this read is the pre-fill book or a partial fill
+        between the book and the target, which its own deal and cancel rows
+        settle). A pending order whose target qty is on this read is
+        confirmed only when the reply generation is strictly newer than the
+        floor. The generation in flight when we sent (gen == floor) stays
+        unconfirmed.
         """
         broker_net = int(broker_net_qty)
         moment = _now_tpe(now)
@@ -1336,8 +1352,10 @@ class PortfolioCoordinator:
             return True
         if not self.oi_reply_confirms(reply_gen):
             return None
-        if pending is not None and broker_net == self.current_real_net_qty:
-            return None
+        if pending is not None:
+            low, high = sorted((int(self.current_real_net_qty), int(pending["target"])))
+            if low <= broker_net <= high:
+                return None
         if broker_net == self.current_real_net_qty:
             if reply_gen is not None:
                 self.note_book_change(reply_gen)
