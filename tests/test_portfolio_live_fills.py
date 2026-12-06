@@ -6,6 +6,7 @@ fresh OpenInterest read does. A C reject leaves the net unchanged.
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime
 
@@ -88,15 +89,17 @@ def _bar(minute: int = 0) -> Bar:
     )
 
 
-def _deal_row(seq: str, price: str = "41005.000000") -> str:
+def _deal_row(seq: str, price: str = "41005.000000", *, qty: str = "1",
+              deal: str = "") -> str:
     fields = [""] * 48
     fields[2] = "D"
     fields[3] = "N"
     fields[8] = "TM0000"
     fields[11] = price
-    fields[20] = "1"
+    fields[20] = qty
     fields[23] = "20261201"
     fields[24] = "09:01:02"
+    fields[38] = deal
     fields[47] = seq
     return ",".join(fields)
 
@@ -164,6 +167,75 @@ def test_c_reject_leaves_net_unchanged(tmp_path):
     assert coord.guard.fill_pending is False
     assert coord.guard.halted is False
     assert coord.guard.real_entry_confirmed is False
+
+
+def _error_row(seq: str) -> str:
+    fields = [""] * 26
+    fields[0] = seq
+    fields[2] = "N"
+    fields[3] = "Y"
+    return ",".join(fields)
+
+
+def test_second_reject_row_after_the_order_cleared_does_not_halt(tmp_path, caplog):
+    from src.live.fill_report import TrackedRejection
+
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    assert coord.on_1m_bar(_bar()) is not None
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord._pending_order is None
+    assert coord.guard.halted is False
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    handle_portfolio_new_data(coord, tracker, poller, _error_row(SEQ))
+    assert coord.guard.halted is False
+    # The callback itself, for an order that is no longer pending.
+    with caplog.at_level("WARNING", logger="tai_robot.run_portfolio"):
+        tracker._on_order_rejected(TrackedRejection(
+            seq_no=SEQ, action_type="entry", row_type="C", order_err="N",
+            bar_index=0, sim_price=41005,
+        ))
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == 0
+    assert "not pending" in caplog.text
+
+
+@pytest.mark.parametrize("action,released", [
+    ("entry", True), ("exit", True), ("exit", False),
+])
+def test_reject_after_open_interest_booked_the_order_does_not_halt(
+        tmp_path, action, released):
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    current, target = (0, 1) if action == "entry" else (1, 0)
+    coord.current_real_net_qty = current
+    coord._arm_pending(SEQ, NetOrderIntent(
+        symbol="TMF00", current_net_qty=current, target_net_qty=target,
+        delta_qty=target - current, buy_sell="BUY" if target > current else "SELL",
+        qty=1, is_risk_reducing=action == "exit", price_hint=41005,
+    ), _bar().dt)
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, action, 0, 41005, product="TM0000")
+    poller.start(action, current, com_available=True, order_seq=SEQ)
+    started = poller._start_time
+    assert coord.reconcile_account_net(target, reply_gen=5) is True
+    assert coord._pending_order is None
+    if released:
+        # What _process_ui_queue does right after the OpenInterest confirm.
+        assert release_portfolio_fill_wait(coord, poller, was_pending=True) is True
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == target
+    assert poller.active is False
+    outcome, _ = advance_portfolio_fill_poll(
+        coord, poller, now=started + poller.FILL_POLL_TIMEOUT + 1)
+    assert outcome == "idle"
+    assert coord.guard.halted is False
 
 
 def test_reconcile_uses_fresh_poll_and_ignores_replies_older_than_fill(tmp_path):
@@ -404,6 +476,81 @@ def test_partial_fill_books_qty_then_exit(tmp_path):
     assert exit_intent.buy_sell == "SELL"
     assert exit_intent.is_risk_reducing is True
     assert coord.guard.halted is False
+
+
+def _two_lot(tmp_path, *, current: int, target: int):
+    """Coordinator with one armed 2-lot order, its poller and tracker."""
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    coord.current_real_net_qty = current
+    delta = target - current
+    action = "exit" if abs(target) < abs(current) else "entry"
+    intent = NetOrderIntent(
+        symbol="TMF00", current_net_qty=current, target_net_qty=target,
+        delta_qty=delta, buy_sell="BUY" if delta > 0 else "SELL", qty=abs(delta),
+        is_risk_reducing=action == "exit", price_hint=41005,
+    )
+    coord._arm_pending(SEQ, intent, _bar().dt)
+    poller = FillPoller(coord.guard)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, action, 0, 41005, qty=abs(delta))
+    poller.start(action, current, com_available=True, order_seq=SEQ)
+    return coord, poller, tracker
+
+
+@pytest.mark.parametrize("current,target,booked", [(0, 2, 1), (2, 0, 1), (0, -2, -1)])
+def test_partial_fill_then_ioc_cancel_books_the_fill_and_does_not_halt(
+        tmp_path, current, target, booked):
+    coord, poller, tracker = _two_lot(tmp_path, current=current, target=target)
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=3)
+    assert coord.current_real_net_qty == booked
+    assert coord._pending_order is not None
+    assert poller.active is True
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord._pending_order is None
+    assert coord.current_real_net_qty == booked
+    assert coord.guard.halted is False
+    assert coord.guard.fill_pending is False
+    assert poller.active is False
+    assert release_portfolio_fill_wait(coord, poller, was_pending=True) is True
+    outcome, _ = advance_portfolio_fill_poll(
+        coord, poller, now=poller._start_time + poller.FILL_POLL_TIMEOUT + 1)
+    assert outcome == "idle"
+    assert coord.guard.halted is False
+    assert coord.reconcile_account_net(booked, reply_gen=4) is True
+    assert coord.guard.halted is False
+
+
+def test_two_deal_rows_fill_a_two_lot_order_and_a_replay_is_ignored(tmp_path):
+    coord, poller, tracker = _two_lot(tmp_path, current=0, target=2)
+    first = _deal_row(SEQ, deal="0000000001")
+    handle_portfolio_new_data(coord, tracker, poller, first)
+    assert coord.current_real_net_qty == 1 and poller.active is True
+    handle_portfolio_new_data(coord, tracker, poller, _deal_row(SEQ, deal="0000000002"))
+    assert coord.current_real_net_qty == 2
+    assert coord._pending_order is None
+    assert poller.active is False
+    handle_portfolio_new_data(coord, tracker, poller, first)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord.current_real_net_qty == 2
+    assert coord.guard.halted is False
+
+
+def test_open_interest_at_a_partial_fill_waits_for_the_order_rows(tmp_path):
+    coord, poller, tracker = _two_lot(tmp_path, current=0, target=2)
+    assert coord.reconcile_account_net(1, reply_gen=5) is None
+    assert coord.guard.halted is False
+    assert coord.current_real_net_qty == 0
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=5)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord.reconcile_account_net(1, reply_gen=6) is True
+    assert coord.current_real_net_qty == 1
+    # Outside the book..target range is still a mismatch.
+    coord2, _p, _t = _two_lot(tmp_path / "b", current=0, target=2)
+    assert coord2.reconcile_account_net(3, reply_gen=5) is False
+    assert coord2.guard.halted is True
 
 
 def test_fill_poll_begins_a_new_oi_generation():
@@ -1113,3 +1260,110 @@ def test_live_run_opens_discord_after_boot_and_flushes_on_exit():
     assert 0 < boot < opened
     exit_at = body.find("root.mainloop()")
     assert body.find("flush_portfolio_discord()", exit_at) > body.find("_teardown(app)", exit_at)
+
+
+# ── #421: a fill-timeout halt lifts on the order's own late fill ──
+
+
+def _timed_out(tmp_path, *, current: int, target: int, filled_first: bool = False):
+    """Armed order whose fill poll timed out and halted."""
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    calls: list[tuple[str, bool]] = []
+    coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+    coord.current_real_net_qty = current
+    delta = target - current
+    action = "exit" if abs(target) < abs(current) else "entry"
+    coord._arm_pending(SEQ, NetOrderIntent(
+        symbol="TMF00", current_net_qty=current, target_net_qty=target,
+        delta_qty=delta, buy_sell="BUY" if delta > 0 else "SELL", qty=abs(delta),
+        is_risk_reducing=action == "exit", price_hint=41005,
+        reason="rebalance: test",
+    ), _bar().dt)
+    poller = FillPoller(coord.guard, timeout=10)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, action, 0, 41005, qty=abs(delta))
+    poller.start(action, current, com_available=True, order_seq=SEQ)
+    if filled_first:
+        handle_portfolio_new_data(
+            coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=3)
+    poller._start_time = 0
+    assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+    assert coord.guard.halted is True
+    return coord, poller, tracker, calls
+
+
+@pytest.mark.parametrize("current,target", [(0, 1), (1, 0), (0, -1)])
+def test_own_late_fill_then_matching_open_interest_lifts_the_timeout_halt(
+        tmp_path, current, target):
+    coord, poller, tracker, calls = _timed_out(tmp_path, current=current, target=target)
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=7)
+    assert coord.current_real_net_qty == target
+    assert coord._pending_order is None
+    # The fill alone does not lift it: OpenInterest must agree first.
+    assert coord.guard.halted is True
+    assert coord.reconcile_account_net(target, reply_gen=7) is None
+    assert coord.guard.halted is True
+    assert coord.reconcile_account_net(target, reply_gen=8) is True
+    assert coord.guard.halted is False
+    assert any("RECOVERED" in msg and priority for msg, priority in calls)
+    state = tmp_path / "portfolio" / "portfolio_state.json"
+    assert json.loads(state.read_text(encoding="utf-8"))["guard_halted"] is False
+
+
+def test_open_interest_at_the_target_after_a_timeout_lifts_the_halt(tmp_path):
+    coord, _poller, _tracker, calls = _timed_out(tmp_path, current=0, target=1)
+    assert coord.reconcile_account_net(1, reply_gen=5) is True
+    assert coord.current_real_net_qty == 1
+    assert coord.guard.halted is False
+    assert any("RECOVERED" in msg for msg, _p in calls)
+
+
+def test_partial_fill_then_cancel_after_a_timeout_lifts_the_halt(tmp_path):
+    coord, poller, tracker, _calls = _timed_out(
+        tmp_path, current=0, target=2, filled_first=True)
+    assert coord.current_real_net_qty == 1
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord._pending_order is None
+    assert coord.guard.halted is True
+    assert coord.reconcile_account_net(1, reply_gen=4) is True
+    assert coord.guard.halted is False
+
+
+def test_late_fill_after_a_hand_close_stays_halted(tmp_path):
+    coord, poller, tracker, _calls = _timed_out(tmp_path, current=0, target=1)
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=7)
+    # The operator closed the lot by hand after the halt alert.
+    assert coord.reconcile_account_net(0, reply_gen=8) is False
+    assert coord.guard.halted is True
+    reason = coord.guard.halt_reason
+    assert "mismatch" in reason
+    assert coord.reconcile_account_net(1, reply_gen=9) is True
+    assert coord.guard.halted is True
+    assert coord.guard.halt_reason == reason
+
+
+def test_zero_fill_reject_after_a_timeout_stays_halted(tmp_path):
+    coord, poller, tracker, _calls = _timed_out(tmp_path, current=0, target=1)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord.reconcile_account_net(0, reply_gen=8) in (True, None)
+    assert coord.guard.halted is True
+
+
+def test_a_halt_that_was_already_set_is_not_lifted_by_the_late_fill(tmp_path):
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    assert coord.on_1m_bar(_bar()) is not None
+    poller = FillPoller(coord.guard, timeout=10)
+    tracker = RealFillTracker()
+    tracker.register_order(SEQ, "entry", 0, 41005)
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    coord.guard.on_position_unknown("position_unknown: operator check")
+    poller._start_time = 0
+    assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=7)
+    assert coord.current_real_net_qty == 1
+    assert coord.reconcile_account_net(1, reply_gen=8) is True
+    assert coord.guard.halted is True

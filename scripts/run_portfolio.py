@@ -396,11 +396,15 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
     action = poller.check_poll(now=now)
     if action.type == "timeout":
         result = poller.timeout()
-        if coord.release_unconfirmed_session_flatten(result.order_seq):
-            return "timeout", 0
-        coord.guard.on_position_unknown(
-            f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
-        )
+        was_halted = bool(coord.guard.halted)
+        if not coord.release_unconfirmed_session_flatten(result.order_seq):
+            coord.guard.on_position_unknown(
+                f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
+            )
+        if not was_halted:
+            # #421: the order's own late fill, then a matching OpenInterest
+            # read, lifts this halt. A halt that was already there stays.
+            coord.arm_late_fill_recovery(result.order_seq)
         return "timeout", 0
     return "again", int(getattr(action, "delay_ms", 0) or 0)
 
@@ -596,10 +600,32 @@ class PortfolioHeartbeat:
 
 
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
-    """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
+    """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put.
+
+    The tracker reports only seqs this process sent, once per order. A
+    reject for an order that is no longer pending (already filled,
+    rejected, or booked from OpenInterest) is only logged: a reject adds
+    no position, and the next OpenInterest read still checks the book.
+    """
 
     def _reject(rej) -> None:
         reason = f"type={rej.row_type} err={rej.order_err}"
+        pending = getattr(coord, "_pending_order", None)
+        if pending is None or pending.get("seq") != rej.seq_no:
+            logger.warning(
+                "[PORTFOLIO] reject seq=%s (%s) for an order that is not "
+                "pending; ignored", rej.seq_no or "?", reason,
+            )
+            if poller is not None and getattr(poller, "_order_seq", "") == rej.seq_no:
+                poller.reset()
+            return
+        if int(pending.get("filled") or 0) > 0:
+            # IOC remainder cancel after a partial fill: book what filled.
+            # The poller's exit-reject halt is for an order that did not fill.
+            if poller is not None and getattr(poller, "_order_seq", "") == rej.seq_no:
+                poller.reset()
+            coord.note_order_rejected(rej.seq_no)
+            return
         tracked = False
         if poller is not None:
             tracked = poller.on_order_rejected(rej.seq_no, reason) is not None
@@ -623,6 +649,11 @@ def handle_portfolio_new_data(
     if fill is None:
         return
     if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty):
+        logger.warning(
+            "[PORTFOLIO] own fill seq=%s x%d @%d not booked: no pending order "
+            "(OpenInterest booked it, or the order was already closed)",
+            fill.seq_no, fill.qty, fill.price,
+        )
         return
     if getattr(coord, "_pending_order", None) is not None:
         return
