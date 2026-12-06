@@ -689,7 +689,14 @@ class PortfolioCoordinator:
     # ── Single-Feed Market Data Fan-Out ──
 
     def on_1m_bar(self, bar: Bar, *, now: datetime | None = None) -> NetOrderIntent | None:
-        """Fan out ONE 1-min bar to all sleeves, then reconcile net target."""
+        """Fan out ONE 1-min bar to all sleeves, then reconcile net target.
+
+        A bar not newer than the last one is dropped. A reconnect replays
+        the session's ticks; sleeves already skip a seen bar dt, and the
+        regime buffer and the trading-day roll must not see it either.
+        """
+        if self._bars_1m and bar.dt <= self._bars_1m[-1].dt:
+            return None
         self._bars_1m.append(bar)
         if len(self._bars_1m) > 20_000:
             self._bars_1m = self._bars_1m[-15_000:]
