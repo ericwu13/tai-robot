@@ -918,6 +918,34 @@ class TestMustFixes:
         resumed.stop_all(keep_position=False)
         assert resumed.current_real_net_qty == 0
 
+    def test_inv_vol_refresh_sees_restored_sleeve_trades(self, tmp_path):
+        from src.backtest.broker import Trade
+
+        coord, runner = _fresh_coord(tmp_path, bot_name="iv")
+        coord.start_all()
+        runner.broker.trades.append(Trade(
+            tag="Long", side=OrderSide.LONG, qty=1, entry_price=41000,
+            exit_price=41100, entry_bar_index=1, exit_bar_index=2, pnl=1000,
+            entry_dt="2026-12-02T10:00:00", exit_dt="2026-12-02T10:30:00",
+        ))
+        runner.broker.position_size = 1
+        runner.broker.position_side = OrderSide.LONG
+        runner.broker.entry_price = 41000
+        runner.broker.entry_tag = "Long"
+        coord.current_real_net_qty = 1
+        coord.stop_all(keep_position=True)
+
+        fresh, runner2 = _fresh_coord(tmp_path, bot_name="iv")
+        seen: list[int] = []
+        fresh.refresh_inv_vol_weights = (
+            lambda **_kw: seen.append(len(runner2.broker.trades)) or {}
+        )
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert seen == [1]
+        assert fresh._prev_sleeve_positions["iv"] == 1
+        fresh._collect_sleeve_positions()
+        assert fresh._stats["gross_sleeve_transitions"] == 0
+
     def _open_one_lot_and_stop(self, tmp_path, name: str, price: int = 41000):
         coord, _runner = _fresh_coord(tmp_path, bot_name=name)
         coord.start_all()

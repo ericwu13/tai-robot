@@ -595,12 +595,14 @@ class PortfolioCoordinator:
                 runner.state = LiveState.RUNNING
             # stop() releases this lock. Acquire here so the two match.
             runner.acquire_lock()
-        self.refresh_inv_vol_weights(now=now)
         if self.guard.halted:
             self._flush_halt_alert(now)
+        result = "started"
         if oi_known:
-            return self.resume_real_book(int(broker_net_qty or 0), now=now)
-        return "started"
+            result = self.resume_real_book(int(broker_net_qty or 0), now=now)
+        # After the resume, so the restored sleeve trades are in the window.
+        self.refresh_inv_vol_weights(now=now)
+        return result
 
     def resume_real_book(self, broker_net_qty: int, *, now: datetime | None = None) -> str:
         """Resume when broker OI matches the persisted net. Otherwise halt.
@@ -658,6 +660,10 @@ class PortfolioCoordinator:
                     "[PORTFOLIO] Sleeve %s session restore failed: %s",
                     getattr(runner, "bot_name", "?"), exc,
                 )
+        # A restored sleeve position is not a new sleeve transition.
+        self._prev_sleeve_positions = {
+            sid: _signed_runner_position(r) for sid, r in self.sleeves.items()
+        }
         self._emit("on_status", f"[PORTFOLIO] resumed net {persisted:+d}")
         self.persist_state(now=now)
         return "resumed"
