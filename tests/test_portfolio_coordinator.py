@@ -871,7 +871,7 @@ class TestMustFixes:
                 specs=[SleeveSpec("loss", "AlwaysLong1m", execution_mode="real")],
                 sleeves={"loss": runner},
                 state_dir=tmp_path / "portfolio",
-                execution_mode="paper",
+                execution_mode="auto",
             )
 
         c1 = _make()
@@ -917,7 +917,7 @@ class TestMustFixes:
                 specs=[SleeveSpec("loss", "AlwaysLong1m", execution_mode="real")],
                 sleeves={"loss": runner},
                 state_dir=tmp_path / "portfolio",
-                execution_mode="paper",
+                execution_mode="auto",
             )
 
         first = _make()
@@ -934,6 +934,104 @@ class TestMustFixes:
         assert raw["broker_loss_today"] == -20_001
         assert raw["broker_loss_day_key"] == day
         assert raw["guard_paused"] is True
+
+    def test_night_bar_does_not_lift_a_loss_pause_before_rights(self, tmp_path):
+        """A 15:00 bar is not a rights reading.
+
+        Real mode rolls only in ``note_broker_loss`` -> ``update_pnl``
+        (``trading_guard.py`` 315-337, ``run_backtest.py`` 13919-13937).
+        Paper rolls only in the other branch (``run_backtest.py``
+        13964-13969): ``roll_day``, and a still-bad figure does not pause.
+        """
+        from src.live.trading_guard import trading_day_key
+
+        day = datetime(2026, 12, 3, 10, 0)
+        night0 = datetime(2026, 12, 3, 15, 0)
+        key = trading_day_key(day)
+        nxt = trading_day_key(night0)
+        assert key == "2026-12-02" and nxt == "2026-12-03"
+
+        def _make(mode: str, name: str):
+            sent: list[NetOrderIntent] = []
+
+            def _exec(intent: NetOrderIntent) -> str:
+                sent.append(intent)
+                return "SEQ"
+
+            runner = LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(tmp_path / "live" / name), bot_name=name,
+            )
+            coord = PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, daily_loss_limit_ntd=20_000,
+                    enable_regime_overlay=False,
+                ),
+                specs=[SleeveSpec(name, "AlwaysLong1m", execution_mode="real")],
+                sleeves={name: runner},
+                state_dir=tmp_path / "portfolio" / name,
+                execution_mode=mode,
+                net_broker_executor=_exec if mode == "auto" else None,
+            )
+            return coord, sent
+
+        def _bars(coord, sent):
+            for minute in (0, 1, 2):
+                when = datetime(2026, 12, 3, 15, minute)
+                assert coord.on_1m_bar(
+                    Bar("TMF00", when, 41000, 41010, 40990, 41005, 40, 60),
+                    now=when,
+                ) is None
+            assert coord.guard.paused is True
+            assert sent == []
+            assert coord._broker_loss_today == -20_001
+            assert coord._broker_loss_day_key == key
+
+        auto, _auto_sent = _make("auto", "real")
+        assert auto.note_broker_loss(-20_001, day_key=key) is True
+        child, sent = _make("auto", "real-child")
+        child = PortfolioCoordinator(
+            risk_config=auto.risk_cfg,
+            specs=[SleeveSpec("real-child", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"real-child": LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(tmp_path / "live" / "real-child"), bot_name="real-child",
+            )},
+            state_dir=auto.state_dir,
+            execution_mode="auto",
+            net_broker_executor=lambda intent: sent.append(intent) or "SEQ",
+        )
+        assert child.guard.paused is True
+        assert child._broker_loss_today == -20_001
+        child.start_all()
+        _bars(child, sent)
+        raw = json.loads((auto.state_dir / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["broker_loss_today"] == -20_001
+        assert raw["broker_loss_day_key"] == key
+        assert child.note_broker_loss(-1_000, day_key=nxt) is False
+        assert child.guard.paused is False
+        child.stop_all(keep_position=True)
+
+        carried, _ = _make("auto", "carried")
+        assert carried.note_broker_loss(-20_001, day_key=key) is True
+        paper_sent: list[NetOrderIntent] = []
+        paper = PortfolioCoordinator(
+            risk_config=carried.risk_cfg,
+            specs=[SleeveSpec("paper", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"paper": LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(tmp_path / "live" / "paper"), bot_name="paper",
+            )},
+            state_dir=carried.state_dir,
+            execution_mode="paper",
+        )
+        assert paper.guard.paused is True
+        paper.start_all()
+        _bars(paper, paper_sent)
+        # Still past the limit. Master paper does not re-pause.
+        assert paper.note_broker_loss(-20_001, day_key=nxt) is False
+        assert paper.guard.paused is False
+        paper.stop_all(keep_position=True)
 
     def test_pending_target_net_survives_init(self, tmp_path):
         box: dict = {}
@@ -1083,7 +1181,7 @@ class TestMustFixes:
         coord.on_1m_bar(_b(datetime(2026, 12, 3, 13, 40)))
         for dt in night:
             coord.on_1m_bar(_b(dt))
-        assert len(rolls) == 1
+        assert rolls == []
         day_key = coord._last_trading_day
         # The replay after a reconnect: an older day bar and the same night bars.
         assert coord.on_1m_bar(_b(datetime(2026, 12, 3, 13, 40))) is None
@@ -1092,7 +1190,7 @@ class TestMustFixes:
         assert [b.dt for b in coord._bars_1m] == [datetime(2026, 12, 3, 13, 40), *night]
         assert coord._stats["bars_processed"] == 3
         assert coord._last_trading_day == day_key
-        assert len(rolls) == 1
+        assert rolls == []
         coord.on_1m_bar(_b(datetime(2026, 12, 3, 15, 2)))
         assert len(coord._bars_1m) == 4
 
@@ -2483,6 +2581,7 @@ class TestSessionEndLatchAndReversal:
 
     def test_daily_loss_pause_alerts_once(self, tmp_path):
         coord, _runner = _fresh_coord(tmp_path)
+        coord.execution_mode = "auto"
         calls: list[tuple[str, bool]] = []
         coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
         coord.note_broker_loss(-20_001, day_key="2026-12-03")

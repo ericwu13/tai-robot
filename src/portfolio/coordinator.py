@@ -488,41 +488,27 @@ class PortfolioCoordinator:
         return True
 
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
-        """Feed AccountMonitor ``loss_today`` into the guard.
+        """Feed one broker loss reading into the guard.
 
-        Simulated sleeve P&L is not the daily-loss basis. The figure is
-        persisted so a restart keeps the broker loss already observed.
+        Real mode is ``TradingGuard.update_pnl`` (``trading_guard.py``
+        315-337), the call ``_update_real_account_display`` makes for
+        semi_auto/auto (``run_backtest.py`` 13919-13937): roll the day,
+        then re-check this figure. Paper is the other branch
+        (``run_backtest.py`` 13964-13969): ``roll_day`` only, so a
+        carried pause ends on a new key and this reading does not start
+        another. A bar clock does neither.
         """
         self._broker_loss_today = int(loss_today)
         self._broker_loss_day_key = str(day_key or "")
+        if self.execution_mode != "auto":
+            self.guard.roll_day(self._broker_loss_day_key)
+            self.persist_state()
+            return False
         triggered = self.guard.update_pnl(
             self._broker_loss_today, day_key=self._broker_loss_day_key,
         )
         self.persist_state()
         return triggered
-
-    def _release_stale_loss_day(self, day_key: str, *, now: datetime | None = None) -> bool:
-        """Drop a daily-loss latch that belongs to another trading day.
-
-        Master keeps the latch on ``TradingGuard`` (``roll_day`` /
-        ``update_pnl``), fed from ``BacktestApp._update_real_account_display``.
-        The same ``trading_day_key`` stays paused. A new key releases it,
-        and only that call's broker figure can pause again. The portfolio
-        persists the figure so a restart on the same key is still paused;
-        a later key is not that figure, so the number and the pause reset.
-        """
-        saved = self._broker_loss_day_key
-        if not saved or not day_key or saved == day_key:
-            return False
-        self.guard.roll_day(day_key)
-        self._broker_loss_today = 0
-        self._broker_loss_day_key = ""
-        self.guard._last_net_pnl = 0
-        if self.guard.paused:
-            self.guard.paused = False
-            self.guard._pause_day_key = ""
-        self.persist_state(now=now)
-        return True
 
     def note_unconfirmed_pending_target(self) -> int | None:
         """Remember the in-flight order's target when a STOP fill times out."""
@@ -634,8 +620,6 @@ class PortfolioCoordinator:
             self._flush_halt_alert(now)
         result = "started"
         self._sleeves_unrestored = False
-        if now is not None:
-            self._release_stale_loss_day(trading_day_key(_now_tpe(now)), now=now)
         if oi_known:
             result = self.resume_real_book(int(broker_net_qty or 0), now=now)
             self._sleeves_unrestored = result == "halted"
@@ -775,14 +759,12 @@ class PortfolioCoordinator:
         self._last_price = int(round(bar.close))
         self._stats["bars_processed"] += 1
 
-        # Roll daily loss pause latch across 15:00 TPE trading day boundary.
-        # A fresh process has no ``_last_trading_day``, so the persisted
-        # figure is checked on its own: another key resets it.
+        # Simulated net P&L and inv-vol weights follow the trading day.
+        # The loss pause does not: master rolls it only from a rights
+        # reading (``update_pnl`` / paper ``roll_day``), never from a bar.
         bar_tpe = _now_tpe(now or bar.dt)
         day_k = trading_day_key(bar_tpe)
-        self._release_stale_loss_day(day_k, now=bar_tpe)
         if self._last_trading_day and day_k != self._last_trading_day:
-            self.guard.roll_day(day_k)
             self._realized_net_pnl_twd = 0.0
             self.refresh_inv_vol_weights(now=bar_tpe)
         self._last_trading_day = day_k
