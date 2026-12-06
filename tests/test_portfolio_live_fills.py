@@ -1452,8 +1452,9 @@ class _BookApp:
             self._account_monitor.apply_open_interest(row, generation=gen)
 
 
-def _book_app(monkeypatch, rows, codes=None):
+def _book_app(monkeypatch, rows, codes=None, sleeps=None):
     import run_backtest as rb
+    from src.live import account_monitor as am
 
     app = _BookApp()
     broker = _OiBroker(app, rows, codes)
@@ -1461,6 +1462,9 @@ def _book_app(monkeypatch, rows, codes=None):
     monkeypatch.setattr(rb, "skO", object())
     monkeypatch.setattr(rb, "_broker", broker)
     monkeypatch.setattr(rb, "_log", lambda msg: None)
+    # The process-wide 5s OpenInterest clock: no stamp, no real sleep.
+    monkeypatch.setattr(am, "_last_oi_query_mono", None)
+    monkeypatch.setattr(am, "_oi_sleep", (sleeps if sleeps is not None else []).append)
     return app, broker
 
 
@@ -1531,6 +1535,36 @@ def test_auto_start_without_an_open_interest_reply_is_refused(monkeypatch):
     refused: list[str] = []
     start_auto_after_book(app, "TMF00", refuse=refused.append, start=pytest.fail)
     assert refused and "not received" in refused[0]
+    assert app.root.calls == [] and app._portfolio_reconcile is False
+
+
+def test_pre_start_open_interest_1019_retries_once_after_the_gap(monkeypatch):
+    from scripts.run_portfolio import start_auto_after_book
+    from src.live import account_monitor as am
+
+    sleeps: list[float] = []
+    app, broker = _book_app(monkeypatch, [_oi_row()], codes=[1019, 0], sleeps=sleeps)
+    # A reconcile query 2s ago: the first query waits out the other 3s.
+    monkeypatch.setattr(am, "_oi_monotonic", lambda: 102.0)
+    monkeypatch.setattr(am, "_last_oi_query_mono", 100.0)
+    started: list[int] = []
+    start_auto_after_book(app, "TMF00", refuse=pytest.fail, start=started.append)
+    assert sleeps == [3.0, am.OI_QUERY_MIN_INTERVAL_S]
+    assert broker.oi_calls == 2 and broker.rights_calls == 1
+    assert started == [1]
+
+
+def test_pre_start_open_interest_rejected_twice_refuses_auto(monkeypatch):
+    from scripts.run_portfolio import start_auto_after_book
+
+    sleeps: list[float] = []
+    app, broker = _book_app(monkeypatch, [_oi_row()], codes=[1019, 1019], sleeps=sleeps)
+    refused: list[str] = []
+    start_auto_after_book(app, "TMF00", refuse=refused.append, start=pytest.fail)
+    assert len(refused) == 1
+    assert "code=1019" in refused[0] and "UNKNOWN" in refused[0]
+    assert broker.oi_calls == 2 and sleeps == [5.0]
+    assert broker.rights_calls == 0
     assert app.root.calls == [] and app._portfolio_reconcile is False
 
 

@@ -432,6 +432,49 @@ def portfolio_broker_net(monitor, symbol: str) -> int:
 ACCOUNT_POLL_MS = 30_000
 
 
+def query_portfolio_open_interest(app) -> str:
+    """Pre-start GetOpenInterestGW, as the per-bot pre-deploy query does.
+
+    Capital wants 5s between GetOpenInterestGW calls and answers a closer
+    one with a non-zero code (1019). Wait out the gap, query, retry once
+    after one full gap, then wait for the reply. FutureRights is asked
+    after the accepted query; it is not on that clock. Returns "" or why
+    the real position is UNKNOWN (a non-zero code: no reply is coming).
+    """
+    import run_backtest as rb
+    from src.live.account_monitor import (
+        OI_QUERY_MIN_INTERVAL_S, open_interest_query_rejected,
+        sleep_open_interest_interval, wait_open_interest_spacing,
+    )
+
+    user_id = app.login_user_var.get().strip()
+    account = app._futures_account
+    monitor = app._account_monitor
+    try:
+        wait_open_interest_spacing()
+        monitor.begin_oi_query()
+        code = rb._broker.get_open_interest(user_id, account, 1)
+        rb._log(f"[PORTFOLIO] Pre-start GetOpenInterestGW: code={code}")
+        if open_interest_query_rejected(code):
+            rb._log(
+                f"[PORTFOLIO] Pre-start GetOpenInterestGW rejected: code={code} "
+                f"— retry once after {OI_QUERY_MIN_INTERVAL_S:.0f}s")
+            sleep_open_interest_interval()
+            monitor.begin_oi_query()
+            code = rb._broker.get_open_interest(user_id, account, 1)
+            rb._log(f"[PORTFOLIO] Pre-start GetOpenInterestGW retry: code={code}")
+        if open_interest_query_rejected(code):
+            return f"pre-start GetOpenInterestGW code={code} — real position UNKNOWN"
+    except Exception as exc:
+        return f"pre-start position check failed: [{type(exc).__name__}] {exc}"
+    try:
+        rb._broker.get_future_rights(user_id, account, 1)  # 1=TWD
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] Pre-start GetFutureRights error: {exc}")
+    app._wait_oi_snapshot_blocking()
+    return ""
+
+
 def start_auto_after_book(app, symbol: str, *, refuse, start) -> None:
     """Query the book, read the broker net, then start auto with it.
 
@@ -442,8 +485,10 @@ def start_auto_after_book(app, symbol: str, *, refuse, start) -> None:
     with 1019). ``refuse(reason)`` ends the run; ``start(broker_net)``
     runs start_all.
     """
-    app._query_real_account()
-    app._wait_oi_snapshot_blocking()
+    unknown = query_portfolio_open_interest(app)
+    if unknown:
+        refuse(unknown)
+        return
     reason = auto_start_block_reason(app._account_monitor, symbol)
     if reason:
         refuse(reason)
