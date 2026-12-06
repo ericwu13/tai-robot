@@ -347,6 +347,33 @@ def test_paper_quote_restart_restores_sleeves_and_sends_no_first_order(tmp_path,
     child.stop_all(keep_position=True)
 
 
+def test_restart_does_not_fire_before_start_takes_the_book(tmp_path, monkeypatch):
+    """The book-taken gate. A due restart before ``_start_portfolio`` stays put.
+
+    Removing that gate lets this armed policy finish the driver.
+    """
+    sent: list = []
+    coord, _runner = _coord(tmp_path, lambda intent: sent.append(intent) or "SEQ")
+    coord.start_all()
+    app = _app("paper")
+    app._portfolio_book_taken = False
+    policy = _Clock().policy()
+    _arm(policy)
+    app._restart_policy = policy
+    driver = _driver()
+    discord = _Discord()
+    monkeypatch.setattr(rb, "_discord", discord)
+    maybe_portfolio_degraded_restart(
+        app, coord, driver, mode="paper",
+        raw_argv=["--config", "p.yaml", "--mode", "paper"])
+    assert driver.exit_code is None
+    assert app._pending_restart_cmd is None
+    assert discord.started == []
+    assert sent == []
+    assert not os.path.exists(dr.auto_restart_path(str(coord.state_dir)))
+    coord.stop_all(keep_position=True)
+
+
 def test_child_argv_preserves_mode_and_config(tmp_path):
     cmd = portfolio_restart_command(
         ["--config", "portfolio.yaml", "--mode", "auto", "--real-ack", "實單"],
