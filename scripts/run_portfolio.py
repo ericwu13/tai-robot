@@ -422,6 +422,26 @@ def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     discord.notify(msg, priority=priority)
 
 
+def open_portfolio_discord(symbol: str):
+    """``rb._discord`` from settings.yaml, the way a headless deploy builds it.
+
+    None when the token or channel is not set. Halt, hang and STOP alerts
+    all go through this one notifier.
+    """
+    from src.live.headless_app import _resolve_discord
+
+    return _resolve_discord(bot="portfolio", symbol=symbol)
+
+
+def flush_portfolio_discord() -> bool:
+    """Let queued alerts post before the process exits (daemon worker)."""
+    import run_backtest as rb
+    from src.live.discord_notify import FLUSH_EXIT_TIMEOUT_S
+    from src.live.headless_app import _log_discord_flush
+
+    return _log_discord_flush(getattr(rb, "_discord", None), FLUSH_EXIT_TIMEOUT_S)
+
+
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
     """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put."""
 
@@ -800,6 +820,12 @@ def _run_live_single_skcom(
     if app is None:
         return boot_code
     root = app.root
+    discord = open_portfolio_discord(risk_cfg.symbol)
+    rb._log(
+        "[PORTFOLIO] Discord alerts "
+        + ("on" if discord is not None and discord.enabled else
+           "OFF (discord_bot_token / discord_channel_id not set)")
+    )
     from src.live.loss_baseline import DailyLossBaseline
     app._portfolio_loss_baseline = DailyLossBaseline(
         str(Path(opts["state_dir"]) / "loss_baseline.json"),
@@ -819,6 +845,7 @@ def _run_live_single_skcom(
         )
     except Exception:
         _teardown(app)
+        flush_portfolio_discord()
         raise
     app._portfolio_coord = coord
     app._portfolio_fill_poller = FillPoller(coord.guard)
@@ -903,6 +930,15 @@ def _run_live_single_skcom(
         if not app.subscribe_portfolio_ticks():
             driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
             return
+        try:
+            portfolio_discord_alert(
+                getattr(rb, "_discord", None),
+                f"[PORTFOLIO] started mode={mode_override} sleeves={len(coord.sleeves)} "
+                f"book {int(coord.current_real_net_qty):+d}"
+                + (f" HALTED: {coord.guard.halt_reason}" if coord.guard.halted else ""),
+            )
+        except Exception as exc:
+            rb._log(f"[PORTFOLIO] Discord start line failed: [{type(exc).__name__}] {exc}")
         root.after(250, _fast_tick)
         root.after(30_000, _slow_tick)
 
@@ -949,6 +985,7 @@ def _run_live_single_skcom(
         finally:
             # LeaveMonitor, COM release and root.destroy, as headless deploy.
             _teardown(app)
+            flush_portfolio_discord()
     return int(driver.exit_code or 0)
 
 
