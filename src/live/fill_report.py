@@ -48,6 +48,11 @@ from src.utils.log_redact import scrub_ids
 #   [11] 價格 — the actual fill price on D rows
 #   [20] 數量 — the fill qty on D rows
 #   [23],[24] date, time
+#   [38] deal number on D rows. A login replays the day's D rows; [38]
+#        is the same on the replay, [30] is not (production rows,
+#        2026-12-04). One order's deal rows are told apart by it.
+#   [-1] the order's own seq on a 48-field row. A P row carries its own
+#        request seq at [0] and the order's seq here.
 _IDX_SEQ = 0
 _IDX_TYPE = 2
 _IDX_ERR = 3
@@ -57,6 +62,8 @@ _IDX_PRICE = 11
 _IDX_QTY = 20
 _IDX_DATE = 23
 _IDX_TIME = 24
+_IDX_DEAL = 38
+_FULL_FIELDS = 48
 _MIN_FIELDS = 25
 
 
@@ -72,6 +79,8 @@ class NewDataRow:
     qty: int
     date: str
     time: str
+    deal_no: str = ""
+    order_seq: str = ""
 
     @property
     def is_fill(self) -> bool:
@@ -93,6 +102,9 @@ class TrackedRejection:
     bar_index: int
     sim_price: int
     reject_dt: str = ""
+    # Lots of this order already filled by its own deal rows. Above 0 is
+    # an IOC remainder cancel after a partial fill, not a plain reject.
+    filled_qty: int = 0
 
 
 def parse_new_data(raw) -> NewDataRow | None:
@@ -114,6 +126,7 @@ def parse_new_data(raw) -> NewDataRow | None:
     row_type = fields[_IDX_TYPE].strip()
     if not seq and row_type == "D":
         seq = fields[-1].strip()
+    full = len(fields) >= _FULL_FIELDS
     return NewDataRow(
         seq_no=seq,
         row_type=row_type,
@@ -124,6 +137,8 @@ def parse_new_data(raw) -> NewDataRow | None:
         qty=qty,
         date=fields[_IDX_DATE].strip(),
         time=fields[_IDX_TIME].strip(),
+        deal_no=fields[_IDX_DEAL].strip() if full else "",
+        order_seq=fields[-1].strip() if full else "",
     )
 
 
@@ -195,6 +210,8 @@ class RealFillTracker:
             "new_close": str(new_close or "").strip().upper(),
             "send_time": send_time,
             "qty": int(qty or 1),
+            "filled": 0,
+            "deals": set(),
         }
         while len(self._orders) > self._MAX_ORDERS:
             self._orders.popitem(last=False)
@@ -214,50 +231,76 @@ class RealFillTracker:
             old = self._credited_order.pop(0)
             self._credited.discard(old)
 
+    def _order_for(self, row: NewDataRow) -> tuple[str, dict | None]:
+        """``(registered seq, order)`` for a row. Field [0] first, then [-1]."""
+        order = self._orders.get(row.seq_no)
+        if order is not None:
+            return row.seq_no, order
+        if row.order_seq and row.order_seq != row.seq_no:
+            order = self._orders.get(row.order_seq)
+            if order is not None:
+                return row.order_seq, order
+        return row.seq_no, None
+
     def on_new_data(self, raw) -> TrackedFill | None:
         """Feed one OnNewData row; returns the fill if it's ours and new.
 
         An accept row (type ``N``) for one of our seqs stores field ``[10]``
-        (the book number) on that order. Deal rows are matched by seq as
-        before. Duplicate deal rows for an already-filled order return None
-        (all orders are 1-lot, so the first deal row is the whole fill).
+        (the book number) on that order. Deal rows are matched by seq and
+        add up to the registered qty. Each new deal row comes back with
+        the lots it adds. A deal row already seen (a login replays the
+        day's rows) and any deal row once the order is complete return
+        None, so a 1-lot order still books exactly one fill.
+
+        A cancel or error row is reported once, and only while the order
+        is not complete. ``filled_qty`` says how much had filled before it.
         """
         row = parse_new_data(raw)
         if row is None:
             return None
-        order = self._orders.get(row.seq_no)
+        seq, order = self._order_for(row)
+        if order is None:
+            return None
         # Issue #218: the accept row carries the book number OnNewData
         # uses at field [10]. Headless sessions may never deliver this
         # row; the report fallback does not need it.
-        if (order is not None and row.row_type == "N"
-                and row.book_no and not order.get("book_no")):
+        if row.row_type == "N" and row.book_no and not order.get("book_no"):
             order["book_no"] = row.book_no
-        if order is not None and row.is_cancel_or_error and order["fill"] is None:
+        filled = int(order.get("filled") or 0)
+        complete = filled >= int(order["qty"])
+        if row.is_cancel_or_error:
+            if complete or order.get("rejection") is not None:
+                return None
             rej = TrackedRejection(
-                seq_no=row.seq_no,
+                seq_no=seq,
                 action_type=order["action_type"],
                 row_type=row.row_type,
                 order_err=row.order_err,
                 bar_index=order["bar_index"],
                 sim_price=order["sim_price"],
                 reject_dt=f"{row.date} {row.time}".strip(),
+                filled_qty=filled,
             )
             order["rejection"] = rej
             cb = getattr(self, "_on_order_rejected", None)
             if callable(cb):
                 cb(rej)
             return None
-        if not row.is_fill:
+        if not row.is_fill or complete:
             return None
-        if order is None:
+        price = int(round(row.price))
+        deal_key = (row.deal_no, row.date, row.time, price, row.qty)
+        if deal_key in order["deals"]:
             return None
-        if order["fill"] is not None:
-            return None
+        remaining = int(order["qty"]) - filled
+        take = min(row.qty, remaining) if row.qty > 0 else remaining
+        order["deals"].add(deal_key)
+        order["filled"] = filled + take
         fill = TrackedFill(
-            seq_no=row.seq_no,
+            seq_no=seq,
             action_type=order["action_type"],
-            price=int(round(row.price)),
-            qty=row.qty,
+            price=price,
+            qty=take,
             bar_index=order["bar_index"],
             sim_price=order["sim_price"],
             fill_dt=f"{row.date} {row.time}".strip(),

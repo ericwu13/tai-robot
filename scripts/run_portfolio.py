@@ -396,6 +396,15 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
 
     def _reject(rej) -> None:
         reason = f"type={rej.row_type} err={rej.order_err}"
+        pending = getattr(coord, "_pending_order", None)
+        if (pending is not None and pending.get("seq") == rej.seq_no
+                and int(pending.get("filled") or 0) > 0):
+            # IOC remainder cancel after a partial fill: book what filled.
+            # The poller's exit-reject halt is for an order that did not fill.
+            if poller is not None and getattr(poller, "_order_seq", "") == rej.seq_no:
+                poller.reset()
+            coord.note_order_rejected(rej.seq_no)
+            return
         tracked = False
         if poller is not None:
             tracked = poller.on_order_rejected(rej.seq_no, reason) is not None
@@ -419,6 +428,11 @@ def handle_portfolio_new_data(
     if fill is None:
         return
     if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty):
+        logger.warning(
+            "[PORTFOLIO] own fill seq=%s x%d @%d not booked: no pending order "
+            "(OpenInterest booked it, or the order was already closed)",
+            fill.seq_no, fill.qty, fill.price,
+        )
         return
     if getattr(coord, "_pending_order", None) is not None:
         return
