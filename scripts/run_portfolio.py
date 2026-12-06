@@ -433,17 +433,21 @@ def handle_portfolio_new_data(
 def portfolio_order_new_close(current_net_qty: int, target_net_qty: int) -> int:
     """sNewClose for one net order. Master's constants, not a new knob.
 
-    Target 0 is close-only (1): ``TradingGuard.decide`` for ``FORCE_CLOSE``
-    and the stop-close in ``run_backtest``. Adding exposure is new (0), an
-    entry. A same-side reduce stays 2, master's ordinary exit. A sign change
-    also stays 2, the value this sender used for every order.
+    Any reduce is close-only (1): a target of 0, and a same-side reduce
+    such as +2 -> +1. Master sends 1 for ``FORCE_CLOSE``, the stop-close
+    and the manual flatten, because 2 (auto) opens a naked position when
+    the account does not hold what the book says. Close-only is rejected
+    instead. Adding exposure is new (0), an entry. A sign change stays 2;
+    ``rebalance`` never sends one (it closes to flat first).
     """
     current = int(current_net_qty)
     target = int(target_net_qty)
     if target == 0:
         return 1
-    if current == 0 or (current > 0 and target > current) or (current < 0 and target < current):
+    if current == 0:
         return 0
+    if (current > 0) == (target > 0):
+        return 0 if abs(target) > abs(current) else 1
     return 2
 
 
