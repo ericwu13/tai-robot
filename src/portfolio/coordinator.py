@@ -83,6 +83,23 @@ def _signed_runner_position(runner: LiveRunner) -> int:
     return sz
 
 
+def _saved_avg_entry(raw: dict) -> float:
+    """Average real entry from the state file, or 0.0 when not known.
+
+    A file written before the top-level key still has the snapshot's
+    rounded ``stats.avg_real_entry_price``.
+    """
+    value = raw.get("avg_real_entry_price")
+    if value is None:
+        stats = raw.get("stats")
+        value = stats.get("avg_real_entry_price") if isinstance(stats, dict) else None
+    try:
+        price = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return price if price > 0 else 0.0
+
+
 def _is_risk_reducing(current_net: int, target_net: int) -> bool:
     """True when moving from current_net -> target_net reduces or flattens exposure."""
     if target_net == 0:
@@ -624,6 +641,11 @@ class PortfolioCoordinator:
             self.persist_state(now=now)
             return "halted"
         self.current_real_net_qty = broker_net
+        # The saved average belongs to the saved net. A book that resumed
+        # at the STOP target instead has no known average.
+        self._avg_real_entry_price = (
+            _saved_avg_entry(raw) if broker_net == persisted and broker_net != 0 else 0.0
+        )
         self._pending_target_net = None
         for runner in self.sleeves.values():
             data = load_session(getattr(runner, "_session_path", ""))
@@ -907,15 +929,27 @@ class PortfolioCoordinator:
         return pos_map, strat_map
 
     def _update_simulated_net_pnl(self, delta_qty: int, fill_price: int, now: datetime) -> None:
-        """Track simulated net P&L for the drawdown throttle. Not the loss limit."""
+        """Track simulated net P&L for the drawdown throttle. Not the loss limit.
+
+        An open book with no known average entry (0.0, e.g. a resume that
+        could not restore it) realizes nothing. Booking against 0 would add
+        the whole contract value as profit.
+        """
         if fill_price <= 0 or delta_qty == 0:
             return
         cur = self.current_real_net_qty
         pv = int(self.risk_cfg.point_value)
         cost_half = float(self.risk_cfg.cost_per_rt_twd) / 2.0
+        avg_known = self._avg_real_entry_price > 0
 
         # Closing / reducing portion realizes PnL
-        if cur != 0 and ((cur > 0 and delta_qty < 0) or (cur < 0 and delta_qty > 0)):
+        reducing = cur != 0 and ((cur > 0 and delta_qty < 0) or (cur < 0 and delta_qty > 0))
+        if reducing and not avg_known:
+            logger.warning(
+                "[PORTFOLIO] avg entry unknown for book %+d; close at %d not realized",
+                cur, fill_price,
+            )
+        elif reducing:
             closed = min(abs(cur), abs(delta_qty))
             direction = 1 if cur > 0 else -1
             pnl = (fill_price - self._avg_real_entry_price) * direction * closed * pv - (cost_half * 2 * closed)
@@ -935,8 +969,9 @@ class PortfolioCoordinator:
             self._avg_real_entry_price = 0.0
         elif cur == 0 or (cur > 0 and new_net < 0) or (cur < 0 and new_net > 0):
             self._avg_real_entry_price = float(fill_price)
-        elif abs(new_net) > abs(cur):
-            # Adding to same side: weighted average entry price
+        elif abs(new_net) > abs(cur) and avg_known:
+            # Adding to same side: weighted average entry price. An unknown
+            # average stays unknown.
             added = abs(new_net) - abs(cur)
             self._avg_real_entry_price = (
                 (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
@@ -1497,6 +1532,7 @@ class PortfolioCoordinator:
         payload["broker_loss_day_key"] = self._broker_loss_day_key
         if self._pending_target_net is not None:
             payload["pending_target_net"] = int(self._pending_target_net)
+        payload["avg_real_entry_price"] = float(self._avg_real_entry_price)
         try:
             _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
         except OSError:

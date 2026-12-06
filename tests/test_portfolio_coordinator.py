@@ -918,6 +918,64 @@ class TestMustFixes:
         resumed.stop_all(keep_position=False)
         assert resumed.current_real_net_qty == 0
 
+    def _open_one_lot_and_stop(self, tmp_path, name: str, price: int = 41000):
+        coord, _runner = _fresh_coord(tmp_path, bot_name=name)
+        coord.start_all()
+        when = datetime(2026, 12, 3, 10, 0)
+        coord._commit_book(NetOrderIntent(
+            symbol="TMF00", current_net_qty=0, target_net_qty=1, delta_qty=1,
+            buy_sell="BUY", qty=1, is_risk_reducing=False, price_hint=price,
+        ), "SEQ-OPEN", when, fill_price=price)
+        assert coord._avg_real_entry_price == price
+        coord.stop_all(keep_position=True, now=when)
+        return coord
+
+    def test_resume_restores_avg_entry_so_a_close_books_real_pnl(self, tmp_path):
+        self._open_one_lot_and_stop(tmp_path, "avg")
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["avg_real_entry_price"] == 41000
+        fresh, _runner = _fresh_coord(tmp_path, bot_name="avg")
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert fresh._avg_real_entry_price == 41000
+        fresh._update_simulated_net_pnl(-1, 41100, datetime(2026, 12, 3, 10, 5))
+        expected = 100 * 10 - fresh.risk_cfg.cost_per_rt_twd
+        assert fresh.overlay.cumulative_realized_pnl_twd == pytest.approx(expected)
+        assert fresh._realized_net_pnl_twd == pytest.approx(expected)
+
+    def test_resume_reads_the_older_snapshot_avg(self, tmp_path):
+        self._open_one_lot_and_stop(tmp_path, "old")
+        path = tmp_path / "portfolio" / STATE_FILENAME
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        del raw["avg_real_entry_price"]
+        assert raw["stats"]["avg_real_entry_price"] == 41000
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        fresh, _runner = _fresh_coord(tmp_path, bot_name="old")
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert fresh._avg_real_entry_price == 41000
+
+    def test_open_book_with_unknown_avg_realizes_nothing(self, tmp_path):
+        # Resumed at the STOP target, not the saved net: no average is known.
+        coord, _runner = _fresh_coord(tmp_path, bot_name="unknown")
+        coord._pending_target_net = 1
+        coord.persist_state(now=datetime(2026, 12, 3, 10, 0))
+        fresh, _other = _fresh_coord(tmp_path, bot_name="unknown2")
+        assert fresh.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+        assert fresh.current_real_net_qty == 1
+        assert fresh._avg_real_entry_price == 0.0
+        when = datetime(2026, 12, 3, 10, 5)
+        # Adding to an unknown average keeps it unknown.
+        fresh._update_simulated_net_pnl(1, 41000, when)
+        fresh.current_real_net_qty = 2
+        assert fresh._avg_real_entry_price == 0.0
+        fresh._update_simulated_net_pnl(-2, 41100, when)
+        assert fresh.overlay.cumulative_realized_pnl_twd == 0.0
+        assert fresh._realized_net_pnl_twd == 0.0
+        assert fresh.overlay.dd_throttle_mult == 1.0
+        # The next open from flat has a known average again.
+        fresh.current_real_net_qty = 0
+        fresh._update_simulated_net_pnl(1, 41200, when)
+        assert fresh._avg_real_entry_price == 41200
+
     def test_session_end_0458_sends_flatten(self, tmp_path):
         sent: list[NetOrderIntent] = []
 
