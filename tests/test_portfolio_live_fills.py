@@ -2049,6 +2049,122 @@ def test_flatten_sent_at_the_stop_deadline_gets_its_own_wait(tmp_path, fills):
     coord2.stop_all(keep_position=True)
 
 
+def _raise_here(exc: Exception) -> None:
+    raise exc
+
+
+def test_loop_errors_log_every_raise_and_alert_once_per_distinct_error():
+    from scripts.run_portfolio import PortfolioLoopErrors
+
+    logs: list[str] = []
+    debug: list[str] = []
+    alerts: list[str] = []
+    errors = PortfolioLoopErrors(logs.append, debug.append, alerts.append)
+    for _ in range(3):
+        try:
+            _raise_here(KeyError("sleeve"))
+        except KeyError as exc:
+            errors("fast tick", exc)
+    assert len(alerts) == 1 and len(logs) == 1 and len(debug) == 2
+    assert "fast tick raised at test_portfolio_live_fills.py:" in alerts[0]
+    assert "KeyError" in alerts[0] and "Traceback" in logs[0]
+    try:
+        _raise_here(ValueError("bad price"))
+    except ValueError as exc:
+        errors("fast tick", exc)
+    try:
+        _raise_here(KeyError("sleeve"))
+    except KeyError as exc:
+        errors("regime poll", exc)
+    assert len(alerts) == 3
+
+    def _alert_down(msg):
+        raise RuntimeError("discord down")
+
+    broken = PortfolioLoopErrors(logs.append, debug.append, _alert_down)
+    try:
+        _raise_here(KeyError("x"))
+    except KeyError as exc:
+        broken("tick path", exc)
+    assert "loop error alert failed" in logs[-1]
+
+
+def test_a_raising_loop_body_is_rescheduled_until_finish():
+    from scripts.run_portfolio import PortfolioLoopErrors, portfolio_loop
+
+    root = _AfterRoot()
+    alerts: list[str] = []
+    errors = PortfolioLoopErrors(lambda m: None, lambda m: None, alerts.append)
+    state = {"exit": None, "runs": 0}
+
+    def _body():
+        state["runs"] += 1
+        if state["runs"] == 3:
+            state["exit"] = 0  # driver.finish inside the body
+            return
+        raise RuntimeError("on_streaming_poll bug")
+
+    step = portfolio_loop("fast tick", _body, every_ms=250, after=root.after,
+                          alive=lambda: state["exit"] is None, on_error=errors)
+    step()
+    step()
+    assert root.calls == [(250, step), (250, step)]
+    assert len(alerts) == 1
+    step()
+    assert len(root.calls) == 2  # nothing after finish
+    step()
+    assert state["runs"] == 3
+
+
+def test_a_raise_in_the_tick_path_does_not_end_the_drain(monkeypatch):
+    import queue
+
+    import run_backtest as rb
+    from scripts.run_portfolio import PortfolioLoopErrors, run_portfolio_guarded
+
+    monkeypatch.setattr(rb, "_tick_queue", queue.Queue())
+    alerts: list[str] = []
+    seen: list[int] = []
+
+    class _DrainApp:
+        _live_tick_active = True
+        root = _AfterRoot()
+        _drain_tick_queue = rb.BacktestApp._drain_tick_queue
+        _portfolio_loop_errors = PortfolioLoopErrors(
+            lambda m: None, lambda m: None, alerts.append)
+
+        def _portfolio_on_com_tick(self, *args):
+            seen.append(args[5])
+            if args[5] == 2:
+                raise ZeroDivisionError("bar math")
+
+        def _on_com_tick(self, *args):
+            run_portfolio_guarded(
+                "tick path", self._portfolio_on_com_tick, self._portfolio_loop_errors, *args)
+
+    for close in (1, 2, 3):
+        rb._tick_queue.put((20261207, 100000, 0, close, close, close, 1, 0, False))
+    app = _DrainApp()
+    app._drain_tick_queue()
+    assert seen == [1, 2, 3]
+    assert len(alerts) == 1 and "tick path" in alerts[0]
+    assert app.root.calls and app.root.calls[-1][1] == app._drain_tick_queue
+
+
+def test_live_loops_run_through_the_guard():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
+    assert "loop_errors = PortfolioLoopErrors(" in body
+    assert "app._portfolio_loop_errors = loop_errors" in body
+    assert '"fast tick", _fast_tick,' in body and '"regime poll", _slow_tick,' in body
+    assert body.count("on_error=loop_errors") == 3
+    assert "root.after(250, fast_loop)" in body and "root.after(30_000, slow_loop)" in body
+    fast = body[body.find("def _fast_tick"):body.find("def _slow_tick")]
+    assert "root.after(" not in fast
+    tick = body[body.find("def _on_com_tick"):body.find("def _portfolio_on_com_tick")]
+    assert "run_portfolio_guarded(" in tick and "self._portfolio_loop_errors" in tick
+
+
 def test_live_run_uses_the_alerting_driver():
     text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
     body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]

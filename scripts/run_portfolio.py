@@ -749,6 +749,53 @@ def portfolio_loop(name: str, body, *, every_ms: int, after, alive, on_error):
     return _step
 
 
+class PortfolioLoopErrors:
+    """``on_error`` for the portfolio loops. One priority alert per distinct error.
+
+    Distinct is the same loop, exception type and raising line. The first
+    one is logged with its traceback; a repeat goes to the debug log, so
+    a loop that raises every 250ms floods neither the log nor Discord.
+    """
+
+    def __init__(self, log, debug, alert) -> None:
+        self._log = log
+        self._debug = debug
+        self._alert = alert
+        self._seen: set[tuple[str, str, str]] = set()
+
+    def __call__(self, loop: str, exc: BaseException) -> None:
+        import traceback
+
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = (f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}"
+                 if frames else "?")
+        key = (loop, type(exc).__name__, where)
+        msg = f"[PORTFOLIO] {loop} raised at {where}: [{type(exc).__name__}] {exc}"
+        if key in self._seen:
+            self._debug(msg)
+            return
+        self._seen.add(key)
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self._log(f"{msg}\n{tb.rstrip()}")
+        try:
+            self._alert(f"{msg}. The loop keeps running; check the log.")
+        except Exception as alert_exc:
+            self._log(f"[PORTFOLIO] loop error alert failed: "
+                      f"[{type(alert_exc).__name__}] {alert_exc}")
+
+
+def run_portfolio_guarded(name: str, fn, on_error, *args) -> None:
+    """``fn(*args)``; a raise goes to ``on_error(name, exc)``, not the caller.
+
+    The base tick drain reschedules itself only after ``_on_com_tick``
+    returns, so a raise in the portfolio tick path would end the drain.
+    """
+    try:
+        fn(*args)
+    except Exception as exc:
+        on_error(name, exc)
+
+
 def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     """One portfolio line through the process notifier. ``priority`` is threaded."""
     if discord is None or not getattr(discord, "enabled", False):
@@ -1102,6 +1149,9 @@ def _run_live_single_skcom(
             self._portfolio_reconcile = False
             self._portfolio_fill_poll_id = None
             self._portfolio_stopping = False
+            # Replaced by the process's PortfolioLoopErrors once it exists.
+            self._portfolio_loop_errors = lambda name, exc: rb._log(
+                f"[PORTFOLIO] {name} raised: [{type(exc).__name__}] {exc}")
 
         def subscribe_portfolio_ticks(self) -> bool:
             """Subscribe ONE SKCOM tick stream for all sleeves (the start)."""
@@ -1241,6 +1291,18 @@ def _run_live_single_skcom(
             bid: int, ask: int, close: int, qty: int, simulate: int,
             is_history: bool = False,
         ):
+            # A raise must not end the base drain loop that calls this.
+            run_portfolio_guarded(
+                "tick path", self._portfolio_on_com_tick, self._portfolio_loop_errors,
+                date, time_hms, time_millismicros, bid, ask, close, qty, simulate,
+                is_history,
+            )
+
+        def _portfolio_on_com_tick(
+            self, date: int, time_hms: int, time_millismicros: int,
+            bid: int, ask: int, close: int, qty: int, simulate: int,
+            is_history: bool = False,
+        ):
             coord = self._portfolio_coord
             if coord is None or simulate:
                 return
@@ -1353,8 +1415,9 @@ def _run_live_single_skcom(
 
     coord._discord_notify = _discord_alert
 
-    def _loop_error(name: str, exc: Exception) -> None:
-        rb._log(f"[PORTFOLIO] {name} raised: [{type(exc).__name__}] {exc}")
+    loop_errors = PortfolioLoopErrors(
+        rb._log, rb._log_debug, lambda msg: _discord_alert(msg, priority=True))
+    app._portfolio_loop_errors = loop_errors
 
     def _hang_alert(message: str) -> None:
         # Watchdog thread. Same P1 path as the per-bot _start_main_heartbeat.
@@ -1387,9 +1450,11 @@ def _run_live_single_skcom(
     stop_file = Path(opts["state_dir"]) / "STOP"
     stop_wait = {"active": False, "deadline": 0.0}
 
+    def _running() -> bool:
+        return driver.exit_code is None
+
     def _fast_tick():
-        if driver.exit_code is not None:
-            return
+        # One body run. fast_loop reschedules it, also after a raise.
         if not stop_wait["active"] and (driver._stop_flag or stop_file.exists()):
             if stop_file.exists():
                 try:
@@ -1409,7 +1474,6 @@ def _run_live_single_skcom(
                 timeout=FillPoller.FILL_POLL_TIMEOUT,
             )
             if state == "wait":
-                root.after(250, _fast_tick)
                 return
             try:
                 finish_operator_stop(coord)
@@ -1417,14 +1481,22 @@ def _run_live_single_skcom(
                 driver.finish(EXIT_OK, "stopped by STOP file or signal")
             return
         coord.on_streaming_poll()
-        root.after(250, _fast_tick)
 
     def _slow_tick():
         # No regime rebalance while a STOP flatten is in flight.
-        if driver.exit_code is not None or stop_wait["active"]:
+        if stop_wait["active"]:
             return
         coord.on_regime_poll()
-        root.after(30_000, _slow_tick)
+
+    # After driver.finish nothing is rescheduled.
+    fast_loop = portfolio_loop(
+        "fast tick", _fast_tick, every_ms=250, after=root.after,
+        alive=_running, on_error=loop_errors,
+    )
+    slow_loop = portfolio_loop(
+        "regime poll", _slow_tick, every_ms=30_000, after=root.after,
+        alive=lambda: _running() and not stop_wait["active"], on_error=loop_errors,
+    )
 
     lifecycle = {"started": False}
 
@@ -1455,7 +1527,7 @@ def _run_live_single_skcom(
         root.after(TICK_WATCHDOG_MS, portfolio_loop(
             "tick watchdog", lambda: check_portfolio_tick_watchdog(app),
             every_ms=TICK_WATCHDOG_MS, after=root.after,
-            alive=lambda: driver.exit_code is None, on_error=_loop_error,
+            alive=_running, on_error=loop_errors,
         ))
         try:
             portfolio_discord_alert(
@@ -1466,8 +1538,8 @@ def _run_live_single_skcom(
             )
         except Exception as exc:
             rb._log(f"[PORTFOLIO] Discord start line failed: [{type(exc).__name__}] {exc}")
-        root.after(250, _fast_tick)
-        root.after(30_000, _slow_tick)
+        root.after(250, fast_loop)
+        root.after(30_000, slow_loop)
 
     def _start_auto_after_book():
         # Query OpenInterest and FutureRights before any order. The 30s poll
