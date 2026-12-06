@@ -1857,9 +1857,11 @@ class TestMustFixes:
         assert coord.current_real_net_qty == 1
         assert sent == []
         text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
-        assert text.find("coord.stop_all(keep_position=False)") < text.find(
-            "coord.stop_all(keep_position=True)"
-        )
+        end = text.find("def end_portfolio")
+        assert "coord.stop_all(keep_position=True)" in text[end:end + 600]
+        live = text.find("def _run_live_single_skcom")
+        exit_at = text.find("root.mainloop()", live)
+        assert "end_portfolio(coord, lifecycle)" in text[exit_at:exit_at + 400]
         ui = text.find("def _process_ui_queue")
         observe = text.find("def _observe_portfolio_loss")
         assert observe != -1 and "_observe_portfolio_loss()" in text[ui:ui + 500]
