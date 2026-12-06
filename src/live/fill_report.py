@@ -38,6 +38,19 @@ from src.utils.log_redact import scrub_ids
 
 logger = logging.getLogger(__name__)
 
+
+def _refuse_overfill(seq: str, qty: int, remaining: int) -> None:
+    msg = (f"deal row for seq {seq} qty {qty} > remaining {remaining}: "
+           "booked nothing")
+    logger.warning(msg)
+    try:
+        import run_backtest as rb
+        notify = getattr(getattr(rb, "_discord", None), "notify", None)
+        if callable(notify):
+            notify(msg, priority=True)
+    except Exception:
+        logger.warning("overfill alert failed", exc_info=True)
+
 # OnNewData comma-field indices (Capital API 2.13.57, futures TF).
 # Source: the SDK's own example, PythonExample/Reply_Service/Reply.py:
 #   [0]  委託序號 KeyNo — 13-digit seq, matches SendFutureOrderCLR's return
@@ -305,7 +318,10 @@ class RealFillTracker:
                 seq, remaining, price, row.deal_no or "?",
             )
             return None
-        take = min(row.qty, remaining)
+        if row.qty > remaining:
+            _refuse_overfill(seq, row.qty, remaining)
+            return None
+        take = row.qty
         order["deals"].add(deal_key)
         order["filled"] = filled + take
         fill = TrackedFill(

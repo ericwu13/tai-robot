@@ -382,7 +382,7 @@ def finish_operator_stop(coord) -> None:
 
     for runner in coord.sleeves.values():
         try:
-            runner.stop(keep_position=False)
+            coord._stop_sleeve(runner, keep_position=False)
         except Exception as exc:
             rb._log(f"[PORTFOLIO] Error stopping sleeve {runner.bot_name}: {exc}")
     net = int(getattr(coord, "current_real_net_qty", 0) or 0)
@@ -752,6 +752,64 @@ def request_portfolio_ticks(app, symbol: str, *, first: bool, retry: int = 0):
     except Exception as exc:
         rb._log(f"[PORTFOLIO] RequestTicks exception: [{type(exc).__name__}] {exc}")
         return None
+
+
+def mirror_link_entries_blocked(app) -> None:
+    coord, guard = getattr(app, "_portfolio_coord", None), getattr(app, "_trading_guard", None)
+    if coord is not None and guard is not None:
+        coord.guard.link_entries_blocked = bool(guard.link_entries_blocked)
+
+
+def maybe_clear_portfolio_quote_stuck(app, *, is_history: bool, tick_age: float) -> None:
+    import run_backtest as rb
+    if not is_history and tick_age <= rb.HISTORY_STALENESS_SECONDS:
+        app._clear_quote_stuck_if_ticks_resumed()
+
+
+def portfolio_quote_stuck_resubscribe(app) -> None:
+    """Base one-shot refuses without ``_live_runner``. This feed stands in for it."""
+    import run_backtest as rb
+    sentinel = None
+    if getattr(app, "_live_runner", None) is None and getattr(app, "_portfolio_coord", None) is not None:
+        sentinel = app._portfolio_coord
+        app._live_runner = sentinel
+    try:
+        rb.BacktestApp._maybe_quote_stuck_resubscribe(app)
+    finally:
+        if sentinel is not None:
+            app._live_runner = None
+
+
+def pause_portfolio_feed(app) -> None:
+    if getattr(app, "_portfolio_coord", None) is None or not getattr(app, "_live_tick_active", False):
+        return
+    if getattr(app, "_portfolio_stopping", False):
+        return
+    app._live_tick_active = False
+    import run_backtest as rb
+    rb._log("[PORTFOLIO] Connection lost — pausing tick feed")
+
+
+def clear_stale_portfolio_stop(state_dir, log) -> None:
+    from src.live.headless import clear_stop_file
+    if not (Path(state_dir) / "STOP").exists():
+        return
+    log("[PORTFOLIO] warning: removing stale STOP from an earlier run")
+    clear_stop_file(str(state_dir))
+
+
+def arm_portfolio_debug_log(state_dir) -> None:
+    import run_backtest as rb
+    state = str(state_dir)
+    for name, fn in (
+        ("log handlers", rb.attach_app_log_handlers),
+        ("debug log", lambda: rb._open_debug_log(state)),
+        ("faulthandler", lambda: rb.enable_reconnect_faulthandler(state)),
+    ):
+        try:
+            fn()
+        except Exception as exc:
+            rb._log(f"[PORTFOLIO] {name} not armed: [{type(exc).__name__}] {exc}")
 
 
 def resubscribe_portfolio_ticks(app, symbol: str, retry: int = 0):
@@ -1218,6 +1276,7 @@ def _run_live_single_skcom(
             self._portfolio_held_bar = None
             self._portfolio_fill_poll_id = None
             self._portfolio_stopping = False
+            self._trading_mode = mode_override or "paper"
             # Replaced by the process's PortfolioLoopErrors once it exists.
             self._portfolio_loop_errors = lambda name, exc: rb._log(
                 f"[PORTFOLIO] {name} raised: [{type(exc).__name__}] {exc}")
@@ -1245,6 +1304,17 @@ def _run_live_single_skcom(
                 rb._log_debug(
                     f"[HEARTBEAT] portfolio link snapshot skipped: "
                     f"[{type(exc).__name__}] {exc}")
+
+        def _apply_link_gate(self) -> None:
+            super()._apply_link_gate()
+            mirror_link_entries_blocked(self)
+
+        def _maybe_quote_stuck_resubscribe(self) -> None:
+            portfolio_quote_stuck_resubscribe(self)
+
+        def _on_disconnected(self, *, from_event: bool = False):
+            super()._on_disconnected(from_event=from_event)
+            pause_portfolio_feed(self)
 
         def _on_reconnected(self):
             super()._on_reconnected()
@@ -1363,6 +1433,8 @@ def _run_live_single_skcom(
                 return
             now_naive = rb._taipei_now().replace(tzinfo=None)
             tick_age = (now_naive - dt).total_seconds()
+            maybe_clear_portfolio_quote_stuck(
+                self, is_history=is_history, tick_age=tick_age)
             verdict, scaled = portfolio_live_tick(
                 tick_age_seconds=tick_age,
                 is_history=is_history,
@@ -1569,6 +1641,12 @@ def _run_live_single_skcom(
             return
         # start_all took the book: account replies may move it from here.
         app._portfolio_book_taken = True
+        clear_stale_portfolio_stop(opts["state_dir"], rb._log)
+        arm_portfolio_debug_log(opts["state_dir"])
+        try:
+            app._apply_link_gate()
+        except Exception as exc:
+            rb._log(f"[PORTFOLIO] link gate skipped: [{type(exc).__name__}] {exc}")
         # The sleeve locks are ours now. Before the tick subscription, so a
         # COM call on this thread is stamped (as the per-bot deploy does).
         heartbeat.start()
@@ -1634,6 +1712,7 @@ def _run_live_single_skcom(
             heartbeat.stop()
             # LeaveMonitor, COM release and root.destroy, as headless deploy.
             _teardown(app)
+            rb._close_debug_log()
             flush_portfolio_discord()
     return int(driver.exit_code or 0)
 

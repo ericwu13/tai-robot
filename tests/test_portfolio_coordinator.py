@@ -81,6 +81,21 @@ class _AlwaysLong1m(BacktestStrategy):
             broker.entry("Long", OrderSide.LONG, qty=1)
 
 
+class _ShortAt1344(BacktestStrategy):
+    """Enters short only on the 13:44 bar, after the day flatten has latched."""
+
+    display_name = "ShortAt1344"
+    kline_type = 0
+    kline_minute = 1
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if bar.dt.hour == 13 and bar.dt.minute == 44 and broker.position_size == 0:
+            broker.entry("Short", OrderSide.SHORT, qty=1)
+
+
 class _AlwaysShort1m(BacktestStrategy):
     display_name = "AlwaysShort1m"
     kline_type = 0
@@ -143,6 +158,32 @@ class _Swing15mLong(BacktestStrategy):
 
 
 class TestPureOverlayAndNettingMath:
+    def test_max_net_lots_one_clamps_both_directions(self):
+        cfg = PortfolioRiskConfig(
+            max_net_lots=1, max_gross_lots=6, max_same_strategy_lots=2,
+            enable_regime_overlay=False,
+        )
+        specs = [
+            SleeveSpec("a", "LongA", family="pullback_long", execution_mode="real"),
+            SleeveSpec("b", "LongB", family="mtf_trend", execution_mode="real"),
+        ]
+        long = compute_net_target({"a": 1, "b": 1}, specs, cfg, PortfolioOverlayState())
+        assert long.target_net_qty == 1
+        assert long.clamped_by_max_net is True
+        assert "max_net_cap=1" in long.reason
+        short_specs = [
+            SleeveSpec("a", "ShortA", family="breakout_short", execution_mode="real"),
+            SleeveSpec("b", "ShortB", family="mtf_trend", execution_mode="real"),
+        ]
+        short = compute_net_target(
+            {"a": -1, "b": -1}, short_specs, cfg, PortfolioOverlayState(),
+        )
+        assert short.target_net_qty == -1
+        assert short.clamped_by_max_net is True
+        one = compute_net_target({"a": 1, "b": 0}, specs, cfg, PortfolioOverlayState())
+        assert one.target_net_qty == 1
+        assert one.clamped_by_max_net is False
+
     def test_internal_netting_cancels_opposing_sleeves_at_zero_cost(self):
         cfg = PortfolioRiskConfig(max_net_lots=3, enable_regime_overlay=False)
         specs = [
@@ -1279,6 +1320,47 @@ class TestMustFixes:
             Bar("TMF00", signaled, 41005, 41015, 41000, 41010, 40, 60), now=signaled,
         )
         assert buy is not None and buy.buy_sell == "BUY"
+
+    def test_entry_after_flatten_latch_does_not_sell_at_night_open(self, tmp_path):
+        from scripts.run_portfolio import portfolio_order_new_close
+
+        sent: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent.append(intent)
+            return "SEQ"
+
+        spec = SleeveSpec(
+            "s", "ShortAt1344", family="breakout_short", execution_mode="real",
+        )
+        coord = TestCoordinatorEndToEndLiveSimulation()._make_coord(
+            tmp_path, [spec], {"s": _ShortAt1344()}, executor=_exec,
+        )
+        late = datetime(2026, 12, 3, 13, 43)
+        coord.on_1m_bar(Bar("TMF00", late, 41000, 41010, 40990, 41000, 40, 60), now=late)
+        assert coord._session_end_flattened_key
+        assert coord.sleeves["s"].broker.position_size == 0
+        sent.clear()
+
+        bar_1344 = datetime(2026, 12, 3, 13, 44)
+        coord.on_1m_bar(
+            Bar("TMF00", bar_1344, 41000, 41010, 40990, 40995, 40, 60), now=bar_1344,
+        )
+        runner = coord.sleeves["s"]
+        assert bar_1344 in runner._seen_1m_dts
+        assert runner.broker.position_size == 0
+        assert sent == []
+
+        night = datetime(2026, 12, 3, 15, 0)
+        assert coord.on_1m_bar(
+            Bar("TMF00", night, 40995, 41005, 40990, 41000, 40, 60), now=night,
+        ) is None
+        assert sent == []
+        assert not any(
+            i.buy_sell == "SELL" and i.qty == 1
+            and portfolio_order_new_close(i.current_net_qty, i.target_net_qty) == 0
+            for i in sent
+        )
 
     def test_flatten_window_tick_and_stream_send_only_the_flatten(self, tmp_path):
         sent: list[NetOrderIntent] = []

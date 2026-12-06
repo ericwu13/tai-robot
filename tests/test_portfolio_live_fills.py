@@ -985,6 +985,87 @@ def _halted_cfg(tmp_path) -> Path:
     return cfg
 
 
+def _sleeve_position(path: Path) -> tuple:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    broker = raw.get("broker") or {}
+    return broker.get("position_size"), broker.get("position_side")
+
+
+def test_halted_restart_does_not_rewrite_sleeve_session(tmp_path):
+    """A halted resume must not feed or save sleeves that were not restored."""
+    from scripts.run_portfolio import build_coordinator_from_config, clear_portfolio_halt
+
+    cfg = _write_cfg(tmp_path)
+
+    def _coord(mode, sent=None):
+        def _exec(intent):
+            if sent is not None:
+                sent.append((intent.buy_sell, intent.qty))
+            return "SEQ"
+
+        return build_coordinator_from_config(
+            cfg, mode_override=mode,
+            strategy_catalog={"AlwaysLong1m": _AlwaysLong1m},
+            net_broker_executor=_exec,
+        )
+
+    coord = _coord("paper")
+    coord.start_all()
+    opened = datetime(2026, 12, 3, 9, 0)
+    assert coord.on_1m_bar(
+        Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+    ) is not None
+    assert coord.current_real_net_qty == 1
+    assert coord.sleeves["s1"].broker.position_size == 1
+    coord.stop_all(keep_position=True)
+    session = Path(coord.sleeves["s1"]._session_path)
+    saved = session.read_bytes()
+    assert _sleeve_position(session) == (1, "LONG")
+
+    state = tmp_path / "state" / "portfolio_state.json"
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["guard_halted"] = True
+    raw["guard_reason"] = "position_unknown: kept for clear-halt"
+    state.write_text(json.dumps(raw), encoding="utf-8")
+
+    halted = _coord("auto")
+    assert halted.guard.halted is True
+    assert halted.start_all(broker_net_qty=1, oi_known=True) == "halted"
+    later = datetime(2026, 12, 3, 9, 1)
+    assert halted.on_1m_bar(
+        Bar("TMF00", later, 41005, 41015, 41000, 41010, 40, 60), now=later,
+    ) is None
+    halted.stop_all(keep_position=True)
+    assert session.read_bytes() == saved
+
+    assert clear_portfolio_halt(str(cfg), 1)[0] == 0
+    assert session.read_bytes() == saved
+
+    sent: list[tuple] = []
+    resumed = _coord("auto", sent)
+    assert resumed.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+    assert _sleeve_position(session) == (1, "LONG")
+    assert resumed.sleeves["s1"].broker.position_size == 1
+    nxt = datetime(2026, 12, 3, 9, 2)
+    assert resumed.on_1m_bar(
+        Bar("TMF00", nxt, 41010, 41020, 41000, 41012, 40, 60), now=nxt,
+    ) is None
+    assert sent == []
+    resumed.stop_all(keep_position=True)
+    assert _sleeve_position(session) == (1, "LONG")
+
+    sent2: list[tuple] = []
+    again = _coord("auto", sent2)
+    assert again.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+    third = datetime(2026, 12, 3, 9, 3)
+    assert again.on_1m_bar(
+        Bar("TMF00", third, 41012, 41022, 41005, 41015, 40, 60), now=third,
+    ) is None
+    assert sent2 == []
+    again.stop_all(keep_position=True)
+    assert _sleeve_position(session) == (1, "LONG")
+
+
 def test_clear_halt_is_offline_logged_and_rechecked_at_start(tmp_path, capsys):
     import json as _json
 
@@ -1337,12 +1418,14 @@ def test_own_late_fill_then_matching_open_interest_lifts_the_timeout_halt(
     assert json.loads(state.read_text(encoding="utf-8"))["guard_halted"] is False
 
 
-def test_open_interest_at_the_target_after_a_timeout_lifts_the_halt(tmp_path):
+def test_open_interest_at_the_target_after_a_timeout_stays_halted(tmp_path):
+    """OI reaching the target is not the order's own deal row. The halt stays."""
     coord, _poller, _tracker, calls = _timed_out(tmp_path, current=0, target=1)
     assert coord.reconcile_account_net(1, reply_gen=5) is True
     assert coord.current_real_net_qty == 1
-    assert coord.guard.halted is False
-    assert any("RECOVERED" in msg for msg, _p in calls)
+    assert coord._pending_order is None
+    assert coord.guard.halted is True
+    assert not any("RECOVERED" in msg for msg, _p in calls)
 
 
 def test_partial_fill_then_cancel_after_a_timeout_lifts_the_halt(tmp_path):
