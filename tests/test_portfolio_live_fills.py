@@ -819,6 +819,84 @@ def test_no_discord_settings_leaves_alerts_off(monkeypatch):
     assert flush_portfolio_discord() is True
 
 
+def _cfg_coord(cfg):
+    from scripts.run_portfolio import build_coordinator_from_config
+
+    return build_coordinator_from_config(
+        cfg, mode_override="auto", strategy_catalog={"AlwaysLong1m": _AlwaysLong1m},
+        net_broker_executor=lambda intent: "SEQ",
+    )
+
+
+def _halted_cfg(tmp_path) -> Path:
+    """Saved net 0, broker OI +1 at start: a persisted position_unknown halt."""
+    cfg = _write_cfg(tmp_path)
+    coord = _cfg_coord(cfg)
+    assert coord.start_all(broker_net_qty=1, oi_known=True) == "halted"
+    coord.stop_all(keep_position=True)
+    assert _cfg_coord(cfg).guard.halted is True
+    return cfg
+
+
+def test_clear_halt_is_offline_logged_and_rechecked_at_start(tmp_path, capsys):
+    import json as _json
+
+    from scripts.run_portfolio import HALT_CLEAR_LOG, main
+    from src.portfolio.coordinator import STATE_FILENAME
+
+    cfg = _halted_cfg(tmp_path)
+    state = tmp_path / "state" / STATE_FILENAME
+    log = tmp_path / "state" / HALT_CLEAR_LOG
+    lock = tmp_path / "live" / "TMF00_s1" / ".lock"
+
+    # A live process holds the sleeve: refused, nothing written.
+    lock.write_text(str(os.getpid()), encoding="utf-8")
+    before = state.read_text(encoding="utf-8")
+    assert main(["--config", str(cfg), "--clear-halt", "--confirm-net", "1"]) == 1
+    assert "locked by live pid" in capsys.readouterr().err
+    assert state.read_text(encoding="utf-8") == before and not log.exists()
+    lock.unlink()
+
+    with pytest.raises(SystemExit) as no_net:
+        main(["--config", str(cfg), "--clear-halt"])
+    assert no_net.value.code == 2
+    assert main(["--config", str(cfg), "--clear-halt", "--confirm-net", "9"]) == 1
+    assert "max_net_lots" in capsys.readouterr().err
+    assert not log.exists()
+
+    assert main(["--config", str(cfg), "--clear-halt", "--confirm-net", "1"]) == 0
+    assert "halt cleared" in capsys.readouterr().out
+    rows = [_json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["halt_reason"].startswith("position_unknown")
+    assert rows[0]["saved_net"] == 0 and rows[0]["confirmed_net"] == 1
+    assert rows[0]["user"] and rows[0]["cleared_at"]
+    raw = _json.loads(state.read_text(encoding="utf-8"))
+    assert raw["guard_halted"] is False and raw["current_real_net_qty"] == 1
+
+    # Nothing left to clear: refused, no second log row.
+    assert main(["--config", str(cfg), "--clear-halt", "--confirm-net", "1"]) == 1
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+    coord = _cfg_coord(cfg)
+    assert coord.guard.halted is False
+    assert coord.start_all(broker_net_qty=1, oi_known=True) == "resumed"
+    assert coord.current_real_net_qty == 1
+    coord.stop_all(keep_position=True)
+
+
+def test_clear_halt_with_a_wrong_net_halts_again_at_start(tmp_path):
+    from scripts.run_portfolio import clear_portfolio_halt
+
+    cfg = _halted_cfg(tmp_path)
+    code, _msg = clear_portfolio_halt(cfg, 0)
+    assert code == 0
+    coord = _cfg_coord(cfg)
+    assert coord.start_all(broker_net_qty=1, oi_known=True) == "halted"
+    assert coord.guard.halted is True
+    coord.stop_all(keep_position=True)
+
+
 def _two_sleeve_coord(tmp_path, executor=None) -> PortfolioCoordinator:
     sleeves = {
         name: LiveRunner(

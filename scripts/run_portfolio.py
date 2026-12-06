@@ -11,11 +11,19 @@ Runs N strategy sleeves inside ONE process on ONE market-data stream:
       N separate bot processes.
   - ``--status``:
       Print the latest atomic ``portfolio_state.json`` snapshot.
+  - ``--clear-halt --confirm-net N``:
+      Offline only. A halt is saved and survives restarts. After checking
+      the broker account, stop the portfolio and run this with the net
+      position you saw. It refuses while any sleeve .lock names a live
+      pid, appends who/when/reason to ``halt_clears.jsonl`` beside the
+      state file, and saves N as the net. The next ``--mode auto`` start
+      halts again unless OpenInterest equals N.
 
 Usage::
     python -m scripts.run_portfolio --config portfolio.yaml --mode replay --replay-csv data/bars_1m.csv
     python -m scripts.run_portfolio --config portfolio.yaml --mode paper
     python -m scripts.run_portfolio --config portfolio.yaml --status
+    python -m scripts.run_portfolio --config portfolio.yaml --clear-halt --confirm-net 0
 """
 
 from __future__ import annotations
@@ -1186,6 +1194,91 @@ def _run_live_single_skcom(
     return int(driver.exit_code or 0)
 
 
+HALT_CLEAR_LOG = "halt_clears.jsonl"
+
+
+def _operator_name() -> str:
+    try:
+        import getpass
+        return getpass.getuser()
+    except Exception:
+        return os.environ.get("USERNAME") or os.environ.get("USER") or "?"
+
+
+def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tuple[int, str]:
+    """Offline halt clear. Returns (exit code, message).
+
+    Refused while any sleeve .lock names a live pid. ``confirm_net`` is
+    the broker net the operator checked; it becomes the saved net, so the
+    next auto start still halts unless OpenInterest matches it. Each clear
+    is appended to ``halt_clears.jsonl`` beside the state file, with who
+    and when, before the state file changes.
+    """
+    import socket
+    from datetime import datetime
+
+    from src.portfolio.coordinator import _atomic_write_json
+
+    risk_cfg, specs, _regime_cfg, opts = load_portfolio_config(config_path)
+    for spec in specs:
+        bot_dir = os.path.join(
+            opts["log_dir"], f"{spec.symbol or risk_cfg.symbol}_{spec.sleeve_id}")
+        locked, pid = LiveRunner.check_lock(bot_dir)
+        if locked:
+            return 1, (f"refused: {bot_dir} is locked by live pid {pid}. "
+                       f"Stop the portfolio first.")
+    net = int(confirm_net)
+    if abs(net) > int(risk_cfg.max_net_lots):
+        return 1, (f"refused: --confirm-net {net:+d} is over max_net_lots "
+                   f"{int(risk_cfg.max_net_lots)}")
+    st_path = Path(opts["state_dir"]) / STATE_FILENAME
+    try:
+        raw = json.loads(st_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return 1, f"refused: cannot read {st_path}: {exc}"
+    if not isinstance(raw, dict):
+        return 1, f"refused: {st_path} is not a JSON object"
+    reason = str(raw.get("guard_reason") or "")
+    # Same test as PortfolioCoordinator._restore_persisted_halt.
+    if raw.get("guard_halted") is not True or reason in ("", "daily_loss_limit"):
+        return 1, f"not halted ({reason or 'no halt reason'}); nothing changed"
+    entry = {
+        "cleared_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "user": _operator_name(),
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "halt_reason": reason,
+        "saved_net": raw.get("current_real_net_qty"),
+        "pending_target_net": raw.get("pending_target_net"),
+        "confirmed_net": net,
+    }
+    log_path = st_path.parent / HALT_CLEAR_LOG
+    try:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        return 1, f"refused: cannot write {log_path}: {exc}"
+    raw["guard_halted"] = False
+    raw["guard_reason"] = "daily_loss_limit" if raw.get("guard_paused") else ""
+    raw["current_real_net_qty"] = net
+    raw.pop("pending_target_net", None)
+    guard = raw.get("trading_guard")
+    if isinstance(guard, dict):
+        guard["fill_pending"] = False
+        guard["fill_pending_type"] = ""
+    try:
+        _atomic_write_json(st_path, raw)
+    except OSError as exc:
+        return 1, f"FAILED to write {st_path}: {exc} (logged in {log_path}, still halted)"
+    msg = (f"halt cleared by {entry['user']}@{entry['host']}: {reason}. "
+           f"Saved net {net:+d}. The next auto start halts again unless "
+           f"OpenInterest is {net:+d}.")
+    if net != 0:
+        msg += " The first rebalance then moves the book to the sleeves' target."
+    logger.warning("[PORTFOLIO] %s", msg)
+    return 0, msg
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="tai-robot single-SKCOM PortfolioCoordinator CLI")
     parser.add_argument("--config", default="portfolio.yaml", help="Path to portfolio.yaml")
@@ -1194,6 +1287,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--status", action="store_true", help="Print latest portfolio_state.json and exit")
     parser.add_argument("--login-timeout", type=int, default=60, help="SKCOM login/quote ready timeout (sec)")
     parser.add_argument("--real-ack", default="", help="Required with --mode auto: 實單")
+    parser.add_argument(
+        "--clear-halt", action="store_true",
+        help="Offline: clear a saved halt and exit. Needs --confirm-net. "
+             "Refused while the portfolio is running.")
+    parser.add_argument(
+        "--confirm-net", type=int, default=None,
+        help="With --clear-halt: the broker net position you checked (e.g. 0)")
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
@@ -1201,6 +1301,13 @@ def main(argv: list[str] | None = None) -> int:
         level=getattr(logging, args.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    if args.clear_halt:
+        if args.confirm_net is None:
+            parser.error("--clear-halt requires --confirm-net N (the broker net you checked)")
+        code, msg = clear_portfolio_halt(args.config, args.confirm_net)
+        print(msg, file=sys.stderr if code else sys.stdout)
+        return code
 
     ack_err = real_mode_ack_error(args.mode, args.real_ack)
     if ack_err:
