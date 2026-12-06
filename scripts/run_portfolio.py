@@ -748,6 +748,9 @@ def request_portfolio_ticks(app, symbol: str, *, first: bool, retry: int = 0):
             f"[PORTFOLIO] {'Subscribed' if first else 'Resubscribed'} single SKCOM "
             f"tick feed: {symbol} (via {com_symbol})"
         )
+        note = getattr(app, "_on_portfolio_ticks_live", None)
+        if callable(note):
+            note()
         return code
     except Exception as exc:
         rb._log(f"[PORTFOLIO] RequestTicks exception: [{type(exc).__name__}] {exc}")
@@ -1236,11 +1239,150 @@ def place_portfolio_net_order(
     return seq
 
 
+def _argv_flag(argv, name: str) -> str:
+    for i, arg in enumerate(argv):
+        if arg == name and i + 1 < len(argv):
+            return str(argv[i + 1])
+        if str(arg).startswith(name + "="):
+            return str(arg).split("=", 1)[1]
+    return ""
+
+
+def portfolio_restart_hold(coord, stop_active: bool = False) -> str:
+    """Why a fired restart must not spawn. Halt alerts; the others only defer."""
+    if stop_active or coord._operator_stop_flatten_sent:
+        return "stop"
+    pending = coord._pending_order
+    if pending is not None:
+        intent = pending.get("intent") if isinstance(pending, dict) else None
+        reason = str(getattr(intent, "reason", "") or "")
+        return "session_end" if reason.startswith("session_end") else "fill_pending"
+    if coord.guard.fill_pending:
+        return "fill_pending"
+    return "halted" if coord.guard.halted else ""
+
+
+def portfolio_replacement_command(raw, *, mode, old_pid, frozen, executable, script):
+    """Same ``--config`` / ``--mode`` / ``--real-ack``, plus ``--wait-for-pid``.
+
+    Frozen is ``[executable, flags]`` (no ``.py``). Source inserts ``script``.
+    """
+    flags = ["--config", _argv_flag(raw, "--config") or "portfolio.yaml",
+             "--mode", str(mode)]
+    ack = _argv_flag(raw, "--real-ack")
+    if ack:
+        flags += ["--real-ack", ack]
+    flags += ["--wait-for-pid", str(int(old_pid))]
+    return [executable, *flags] if frozen else [executable, script, *flags]
+
+
+def _discord_restart(name: str, **kwargs) -> None:
+    import run_backtest as rb
+    discord = getattr(rb, "_discord", None)
+    fn = getattr(discord, name, None)
+    if not callable(fn) or not getattr(discord, "enabled", False):
+        return
+    try:
+        fn(**kwargs)
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] {name} failed: [{type(exc).__name__}] {exc}")
+
+
+def portfolio_restart_poll(app, coord, *, mode, raw_argv, stop_active, frozen,
+                           executable, script):
+    """``observe_app`` plus portfolio holds. ``"restart"`` or None. No flatten."""
+    from src.live.degraded_restart import (
+        AlertOnly, DegradedRestartPolicy, RestartDecision, save_auto_restart,
+    )
+    if not getattr(app, "_portfolio_book_taken", False):
+        return None
+    if getattr(app, "_portfolio_stopping", False):
+        return None
+    policy = getattr(app, "_restart_policy", None) or DegradedRestartPolicy()
+    app._restart_policy = policy
+    outcome = policy.observe_app(app, bot_dir=str(coord.state_dir))
+    hold = portfolio_restart_hold(coord, stop_active)
+    if isinstance(outcome, RestartDecision) and hold:
+        if hold == "halted":
+            alert = policy._alert_once(outcome.session_key, "halted")
+            if isinstance(alert, AlertOnly):
+                _discord_restart(
+                    "degraded_restart_skipped", bot="portfolio",
+                    session_key=outcome.session_key, mode=mode, reason="halted")
+        return None
+    if isinstance(outcome, RestartDecision):
+        save_auto_restart(str(coord.state_dir), outcome.session_key, old_pid=os.getpid())
+        net = int(coord.current_real_net_qty)
+        kept = "flat" if not net else (
+            f"real {'LONG' if net > 0 else 'SHORT'} x{abs(net)} kept")
+        app._pending_restart_cmd = portfolio_replacement_command(
+            raw_argv, mode=mode, old_pid=os.getpid(), frozen=frozen,
+            executable=executable, script=script)
+        _discord_restart(
+            "degraded_restart_starting", bot="portfolio",
+            session_key=outcome.session_key, mode=mode, position_kept=kept,
+            old_pid=os.getpid(), strategy="portfolio")
+        return "restart"
+    if isinstance(outcome, AlertOnly):
+        _discord_restart(
+            "degraded_restart_skipped", bot="portfolio",
+            session_key=outcome.session_key, mode=mode, reason=outcome.reason)
+    return None
+
+
+def portfolio_wait_parent(pid, slot_dir: str, state_dir: str):
+    """``wait_for_old_pid`` (60s) then the shared relogin slot. ``(code, release)``."""
+    from src.live.degraded_restart import (
+        PID_WAIT_S, acquire_relogin_slot, clear_pending_notify, release_relogin_slot,
+        wait_for_old_pid,
+    )
+    from src.live.headless import EXIT_OK, EXIT_TIMEOUT
+    if not wait_for_old_pid(int(pid), timeout_s=PID_WAIT_S):
+        _discord_restart(
+            "degraded_restart_failed", reason="old process still alive",
+            detail=f"pid {pid}", bot="portfolio")
+        clear_pending_notify(state_dir)
+        return EXIT_TIMEOUT, None
+    if not acquire_relogin_slot(slot_dir):
+        _discord_restart(
+            "degraded_restart_failed", reason="relogin slot timed out",
+            detail=str(slot_dir), bot="portfolio")
+        clear_pending_notify(state_dir)
+        return EXIT_TIMEOUT, None
+    return EXIT_OK, (lambda: release_relogin_slot(slot_dir))
+
+
+def note_portfolio_restart_live(app) -> None:
+    """Release the relogin slot and post one recovery line."""
+    from src.live.degraded_restart import clear_pending_notify, load_auto_restart
+    release = getattr(app, "_release_relogin_slot", None)
+    if callable(release):
+        try:
+            release()
+        except Exception:
+            pass
+        app._release_relogin_slot = None
+    state_dir = str(getattr(app, "_portfolio_state_dir", "") or "")
+    data = load_auto_restart(state_dir) if state_dir else None
+    if not isinstance(data, dict) or data.get("pending_notify") is not True:
+        return
+    coord = getattr(app, "_portfolio_coord", None)
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0) if coord is not None else 0
+    kept = "flat" if not net else f"{'LONG' if net > 0 else 'SHORT'} x{abs(net)}"
+    _discord_restart(
+        "degraded_restart_recovered", strategy="portfolio", position=kept,
+        mode=str(getattr(app, "_trading_mode", "") or ""),
+        session_key=str(data.get("session_key") or ""))
+    clear_pending_notify(state_dir)
+
+
 def _run_live_single_skcom(
     config_path: str | os.PathLike,
     mode_override: str,
     *,
     login_timeout_s: int = 60,
+    wait_for_pid: int = 0,
+    raw_argv: list[str] | None = None,
 ) -> int:
     """Attach ONE single SKCOM HeadlessBotApp connection to PortfolioCoordinator."""
     import time
@@ -1260,6 +1402,17 @@ def _run_live_single_skcom(
     risk_cfg, _specs, _regime_cfg, opts = load_portfolio_config(config_path)
     sym_cfg = rb.SYMBOL_CONFIG.get(risk_cfg.symbol, {})
     tick_com_symbol = sym_cfg.get("tick_symbol", risk_cfg.symbol)
+    raw_argv = list(sys.argv[1:] if raw_argv is None else raw_argv)
+    relogin_release = None
+    if wait_for_pid:
+        slot_dir = str(opts["state_dir"])
+        if _specs:
+            slot_dir = LiveRunner.bot_dir_for(
+                opts["log_dir"], risk_cfg.symbol, _specs[0].sleeve_id)
+        waited, relogin_release = portfolio_wait_parent(
+            wait_for_pid, slot_dir, str(opts["state_dir"]))
+        if waited:
+            return waited
 
     class _PortfolioSkcomApp(HeadlessBotApp):
         def __init__(self, root: tk.Tk, policy: HeadlessPolicy | None = None):
@@ -1481,8 +1634,15 @@ def _run_live_single_skcom(
         app_cls=_PortfolioSkcomApp,
     )
     if app is None:
+        if callable(relogin_release):
+            relogin_release()
         return boot_code
     root = app.root
+    app._portfolio_state_dir = str(opts["state_dir"])
+    app._pending_restart_cmd = None
+    if callable(relogin_release):
+        app._release_relogin_slot = relogin_release
+    app._on_portfolio_ticks_live = lambda: note_portfolio_restart_live(app)
     discord = open_portfolio_discord(risk_cfg.symbol)
     rb._log(
         "[PORTFOLIO] Discord alerts "
@@ -1494,6 +1654,8 @@ def _run_live_single_skcom(
         rb._log(f"[PORTFOLIO] {discord_err}")
         print(discord_err, file=sys.stderr)
         _teardown(app)
+        if callable(relogin_release):
+            relogin_release()
         return EXIT_USAGE
     from src.live.loss_baseline import DailyLossBaseline
     app._portfolio_loss_baseline = DailyLossBaseline(
@@ -1611,6 +1773,27 @@ def _run_live_single_skcom(
             return
         coord.on_regime_poll()
 
+    from src.paths import project_root
+    _restart_script = os.path.join(project_root(), "scripts", "run_portfolio.py")
+
+    def _restart_tick():
+        if driver.exit_code is not None:
+            return
+        try:
+            fired = portfolio_restart_poll(
+                app, coord, mode=mode_override, raw_argv=raw_argv,
+                stop_active=bool(stop_wait["active"]),
+                frozen=bool(getattr(sys, "frozen", False)),
+                executable=sys.executable, script=_restart_script)
+            if fired == "restart":
+                # Keep-position exit is the finally end_portfolio, not a flatten.
+                driver.finish(EXIT_OK, "degraded auto-restart")
+        except Exception as exc:
+            rb._log(f"[PORTFOLIO] degraded-restart check failed: "
+                    f"[{type(exc).__name__}] {exc}")
+        if driver.exit_code is None:
+            root.after(2000, _restart_tick)
+
     # After driver.finish nothing is rescheduled.
     fast_loop = portfolio_loop(
         "fast tick", _fast_tick, every_ms=250, after=root.after,
@@ -1643,6 +1826,7 @@ def _run_live_single_skcom(
         app._portfolio_book_taken = True
         clear_stale_portfolio_stop(opts["state_dir"], rb._log)
         arm_portfolio_debug_log(opts["state_dir"])
+        root.after(2000, _restart_tick)
         try:
             app._apply_link_gate()
         except Exception as exc:
@@ -1711,10 +1895,28 @@ def _run_live_single_skcom(
         finally:
             heartbeat.stop()
             # LeaveMonitor, COM release and root.destroy, as headless deploy.
+            # Sleeve locks were released by end_portfolio above.
             _teardown(app)
+            release = getattr(app, "_release_relogin_slot", None)
+            if callable(release):
+                release()
             rb._close_debug_log()
             flush_portfolio_discord()
-    return int(driver.exit_code or 0)
+    code = int(driver.exit_code or 0)
+    cmd = getattr(app, "_pending_restart_cmd", None)
+    if cmd:
+        from src.live.headless import EXIT_BOT_STOPPED, cli_stdout_path, spawn_detached
+        from src.paths import project_root as _root
+        try:
+            proc = spawn_detached(
+                cmd, cli_stdout_path(str(opts["state_dir"])), cwd=_root())
+            rb._log(f"[PORTFOLIO] spawned replacement pid={proc.pid}")
+        except OSError as exc:
+            _discord_restart(
+                "degraded_restart_failed", reason="spawn failed",
+                detail=f"{type(exc).__name__}: {exc}", bot="portfolio")
+            code = EXIT_BOT_STOPPED
+    return code
 
 
 HALT_CLEAR_LOG = "halt_clears.jsonl"
@@ -1830,6 +2032,7 @@ def main(argv: list[str] | None = None) -> int:
         "--confirm-net", type=int, default=None,
         help="With --clear-halt: the broker net position you checked (e.g. 0)")
     parser.add_argument("--log-level", default="INFO")
+    parser.add_argument("--wait-for-pid", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -1865,7 +2068,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
-    return _run_live_single_skcom(args.config, args.mode, login_timeout_s=args.login_timeout)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    return _run_live_single_skcom(
+        args.config, args.mode, login_timeout_s=args.login_timeout,
+        wait_for_pid=int(args.wait_for_pid or 0), raw_argv=raw)
 
 
 if __name__ == "__main__":
