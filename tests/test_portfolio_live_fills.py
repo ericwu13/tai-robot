@@ -805,6 +805,187 @@ def _write_cfg(tmp_path) -> Path:
     return cfg
 
 
+class _FakeTcl:
+    """Tcl interpreter stand-in. Widget code calls it; nothing needs a display."""
+
+    def __init__(self) -> None:
+        self.vars: dict = {}
+
+    def call(self, *args, **kwargs):
+        return "1"
+
+    def getboolean(self, value):
+        return str(value) in ("1", "true", "True")
+
+    def getint(self, value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 1
+
+    def getdouble(self, value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 1.0
+
+    def globalgetvar(self, name):
+        return self.vars.get(name, "")
+
+    def globalsetvar(self, name, value):
+        self.vars[name] = "" if value is None else value
+        return self.vars[name]
+
+    def splitlist(self, raw):
+        return ()
+
+    def createcommand(self, *args, **kwargs):
+        return "cmd"
+
+    def deletecommand(self, *args, **kwargs):
+        return None
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def _call(*_args, **_kwargs):
+            return "1"
+
+        return _call
+
+
+class _TkSched:
+    """Virtual ``root.after`` / ``mainloop``. Stops after a few seconds of timer time."""
+
+    LIMIT_MS = 6000
+
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+        self.t = 0
+        self.seq = 0
+        self.stop = False
+        self.restart_ms: list[int] = []
+
+    def after(self, ms, fn=None, *args):
+        self.seq += 1
+        token = self.seq
+        if getattr(fn, "__name__", "") == "_restart_tick":
+            self.restart_ms.append(int(ms))
+        if callable(fn):
+            self.events.append((self.t + int(ms or 0), self.seq, fn, args))
+        return token
+
+    def cancel(self, token) -> None:
+        self.events = [event for event in self.events if event[1] != token]
+
+    def run(self) -> None:
+        steps = 0
+        while not self.stop and self.events and steps < 20000:
+            steps += 1
+            self.events.sort()
+            when, _seq, fn, args = self.events.pop(0)
+            if when > self.LIMIT_MS:
+                break
+            self.t = when
+            fn(*args)
+
+
+def install_headless_tk(monkeypatch):
+    """Replace ``tk.Tk`` with a root that never opens a display.
+
+    Same idea as the ``_Root`` fakes in the headless tests: the app still
+    runs ``BacktestApp.__init__`` (and its UI drain) on real widget classes.
+    Those classes talk to ``_FakeTcl`` instead of a window server.
+    """
+    import tkinter as tk
+
+    holder: dict = {}
+
+    class _HeadlessTk(tk.Tk):
+        def __init__(self, *args, **kwargs):
+            self.tk = _FakeTcl()
+            self.children = {}
+            self._w = "."
+            self.master = None
+            self._last_child_ids = None
+            self._tclCommands = []
+            self._sched = _TkSched()
+            holder["sched"] = self._sched
+            # StringVar() with no master uses this, the same way Tk.__init__ does.
+            tk._default_root = self
+
+        def _root(self):
+            return self
+
+        def after(self, ms, fn=None, *args):
+            return self._sched.after(ms, fn, *args)
+
+        def after_cancel(self, token):
+            self._sched.cancel(token)
+
+        def after_idle(self, fn, *args):
+            return self.after(0, fn, *args)
+
+        def mainloop(self, n=0):
+            self._sched.run()
+
+        def quit(self):
+            self._sched.stop = True
+
+        def destroy(self):
+            self._sched.stop = True
+
+        def withdraw(self):
+            return None
+
+        def title(self, *args):
+            return None
+
+        def geometry(self, *args):
+            return None if args else "800x600+0+0"
+
+        def minsize(self, *args):
+            return None
+
+        def maxsize(self, *args):
+            return None
+
+        def protocol(self, *args, **kwargs):
+            return None
+
+        def update(self):
+            return None
+
+        def update_idletasks(self):
+            return None
+
+        def winfo_fpixels(self, *_args):
+            return 96.0
+
+        def winfo_exists(self):
+            return 1
+
+        def winfo_screenwidth(self):
+            return 1920
+
+        def winfo_screenheight(self):
+            return 1080
+
+        def bind(self, *args, **kwargs):
+            return ""
+
+        def bind_class(self, *args, **kwargs):
+            return ""
+
+        def option_add(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(tk, "_default_root", tk._default_root, raising=False)
+    monkeypatch.setattr(tk, "Tk", _HeadlessTk)
+    return holder
+
+
 class _ComLib:
     """Stand-in for one SKCOM library. Methods return 0 unless named."""
 
@@ -890,15 +1071,7 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
         return real_apply(app, symbol, clock)
 
     monkeypatch.setattr(rp, "apply_portfolio_account_replies", _spy)
-
-    import tkinter as tk
-    real_mainloop = tk.Tk.mainloop
-
-    def _bounded(self, *args, **kwargs):
-        self.after(4000, self.quit)
-        return real_mainloop(self, *args, **kwargs)
-
-    monkeypatch.setattr(tk.Tk, "mainloop", _bounded)
+    install_headless_tk(monkeypatch)
 
     built: list[str] = []
     real_boot = ha._boot
@@ -1042,23 +1215,7 @@ def test_paper_child_start_keeps_long_and_schedules_restart(tmp_path, monkeypatc
 
     monkeypatch.setattr(DiscordNotifier, "degraded_restart_recovered", _recovered)
     monkeypatch.setattr(DiscordNotifier, "_deliver", lambda self, content, target: True)
-    scheduled: list[int] = []
-    import tkinter as tk
-    real_after = tk.Misc.after
-
-    def _after(self, ms, func=None, *args):
-        if getattr(func, "__name__", "") == "_restart_tick":
-            scheduled.append(int(ms))
-        return real_after(self, ms, func, *args)
-
-    monkeypatch.setattr(tk.Misc, "after", _after)
-    real_mainloop = tk.Tk.mainloop
-
-    def _bounded(self, *args, **kwargs):
-        self.after(3000, self.quit)
-        return real_mainloop(self, *args, **kwargs)
-
-    monkeypatch.setattr(tk.Tk, "mainloop", _bounded)
+    tk_holder = install_headless_tk(monkeypatch)
     monkeypatch.setattr(rb, "_discord", None)
     monkeypatch.setattr(rb, "_log", lambda msg: None)
     monkeypatch.setattr(rb, "_safe_log", lambda msg: None)
@@ -1117,6 +1274,7 @@ def test_paper_child_start_keeps_long_and_schedules_restart(tmp_path, monkeypatc
     assert recovered == ["real LONG x1 kept"]
     # Start schedules the poll, and the poll schedules the next one.
     # Either line removed leaves this list short.
+    scheduled = tk_holder["sched"].restart_ms
     assert scheduled[:2] == [RESTART_POLL_MS, RESTART_POLL_MS]
 
 
