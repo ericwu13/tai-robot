@@ -1044,6 +1044,31 @@ def test_clear_halt_with_a_wrong_net_halts_again_at_start(tmp_path):
     coord.stop_all(keep_position=True)
 
 
+@pytest.mark.parametrize("confirm,avg_after", [(-1, 0.0), (1, 41000.0)])
+def test_clear_halt_drops_the_saved_avg_entry_when_the_net_changes(
+        tmp_path, confirm, avg_after):
+    from scripts.run_portfolio import clear_portfolio_halt
+    from src.portfolio.coordinator import STATE_FILENAME
+
+    cfg = _halted_cfg(tmp_path)
+    state = tmp_path / "state" / STATE_FILENAME
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["current_real_net_qty"] = 1
+    raw["avg_real_entry_price"] = 41000.0
+    raw.setdefault("stats", {})["avg_real_entry_price"] = 41000
+    state.write_text(json.dumps(raw), encoding="utf-8")
+
+    code, msg = clear_portfolio_halt(cfg, confirm)
+    assert code == 0
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["avg_real_entry_price"] == avg_after
+    assert ("average entry was dropped" in msg) is (avg_after == 0.0)
+    coord = _cfg_coord(cfg)
+    assert coord.start_all(broker_net_qty=confirm, oi_known=True) == "resumed"
+    assert coord._avg_real_entry_price == avg_after
+    coord.stop_all(keep_position=True)
+
+
 def _two_sleeve_coord(tmp_path, executor=None) -> PortfolioCoordinator:
     sleeves = {
         name: LiveRunner(
