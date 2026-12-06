@@ -767,3 +767,63 @@ def test_exit_before_start_does_not_overwrite_sleeve_sessions(tmp_path):
     assert os.path.isfile(runner._lock_path)
     end_portfolio(coord, lifecycle)
     assert not os.path.isfile(runner._lock_path)
+
+
+def test_portfolio_builds_the_notifier_from_settings_and_flushes(monkeypatch):
+    import run_backtest as rb
+    from scripts.run_portfolio import (
+        flush_portfolio_discord, open_portfolio_discord, portfolio_discord_alert,
+    )
+    from src.live.discord_notify import FLUSH_EXIT_TIMEOUT_S, DiscordNotifier
+
+    monkeypatch.setattr(rb, "_discord", None)
+    monkeypatch.setattr(rb, "_load_settings", lambda: {
+        "discord_bot_token": "tok", "discord_channel_id": "123",
+    })
+    notifier = open_portfolio_discord("TMF00")
+    assert isinstance(notifier, DiscordNotifier)
+    assert notifier.enabled is True
+    assert rb._discord is notifier
+    # A second call (the per-bot path's "already installed") keeps it.
+    assert open_portfolio_discord("TMF00") is notifier
+
+    class _Fake:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, bool]] = []
+            self.flushed: list[float] = []
+
+        def notify(self, message: str, *, priority: bool = False) -> None:
+            self.sent.append((message, priority))
+
+        def flush(self, timeout_s: float = 5.0) -> bool:
+            self.flushed.append(timeout_s)
+            return True
+
+    fake = _Fake()
+    monkeypatch.setattr(rb, "_discord", fake)
+    portfolio_discord_alert(rb._discord, "[PORTFOLIO] HALT", priority=True)
+    assert fake.sent == [("[PORTFOLIO] HALT", True)]
+    assert flush_portfolio_discord() is True
+    assert fake.flushed == [FLUSH_EXIT_TIMEOUT_S]
+
+
+def test_no_discord_settings_leaves_alerts_off(monkeypatch):
+    import run_backtest as rb
+    from scripts.run_portfolio import flush_portfolio_discord, open_portfolio_discord
+
+    monkeypatch.setattr(rb, "_discord", None)
+    monkeypatch.setattr(rb, "_load_settings", lambda: {})
+    assert open_portfolio_discord("TMF00") is None
+    assert flush_portfolio_discord() is True
+
+
+def test_live_run_opens_discord_after_boot_and_flushes_on_exit():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
+    boot = body.find("app_cls=_PortfolioSkcomApp")
+    opened = body.find("open_portfolio_discord(risk_cfg.symbol)")
+    assert 0 < boot < opened
+    exit_at = body.find("root.mainloop()")
+    assert body.find("flush_portfolio_discord()", exit_at) > body.find("_teardown(app)", exit_at)
