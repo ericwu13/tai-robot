@@ -290,6 +290,34 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     return "done"
 
 
+def begin_operator_stop(app, coord) -> None:
+    """Freeze trading for STOP. The sleeves keep running, and their locks.
+
+    No tick drain, no tick resubscribe on reconnect, no sleeve entries.
+    ``service_operator_stop`` sends the one flatten.
+    """
+    app._live_tick_active = False
+    app._portfolio_stopping = True
+    coord.set_suppress_strategy(True)
+
+
+def finish_operator_stop(coord) -> None:
+    """Stop the sleeves once the STOP flatten is confirmed or timed out.
+
+    ``LiveRunner.stop`` deletes each .lock, so the sleeve dirs stay ours
+    for the whole flatten wait. The flatten is not sent again here.
+    """
+    for runner in coord.sleeves.values():
+        try:
+            runner.stop(keep_position=False)
+        except Exception as exc:
+            logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    if net != 0:
+        logger.warning("[PORTFOLIO] STOP left open book %+d for the operator", net)
+    coord.persist_state()
+
+
 def begin_portfolio(coord, lifecycle: dict, *, broker_net_qty: int | None = None) -> str:
     """``start_all``. Returns "" or the refusal text.
 
@@ -738,6 +766,7 @@ def _run_live_single_skcom(
             self._portfolio_fill_tracker = None
             self._portfolio_reconcile = False
             self._portfolio_fill_poll_id = None
+            self._portfolio_stopping = False
 
         def subscribe_portfolio_ticks(self) -> bool:
             """Subscribe ONE SKCOM tick stream for all sleeves."""
@@ -789,7 +818,8 @@ def _run_live_single_skcom(
 
         def _on_reconnected(self):
             super()._on_reconnected()
-            if self._portfolio_coord is not None:
+            # A STOP in progress stays frozen: no ticks, so no new orders.
+            if self._portfolio_coord is not None and not self._portfolio_stopping:
                 rb._log("[PORTFOLIO] SKCOM reconnected — resubscribing single tick feed")
                 self.subscribe_portfolio_ticks()
 
@@ -1033,8 +1063,9 @@ def _run_live_single_skcom(
                     stop_file.unlink()
                 except OSError:
                     pass
-            app._live_tick_active = False
-            coord.stop_all(keep_position=False)  # explicit operator stop flattens
+            # Flatten first. The sleeves stop, and drop their locks, only
+            # after the flatten is confirmed or the deadline passes.
+            begin_operator_stop(app, coord)
             stop_wait["active"] = True
             stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
             pending = getattr(coord, "_pending_order", None) or {}
@@ -1051,13 +1082,17 @@ def _run_live_single_skcom(
             if state == "wait":
                 root.after(250, _fast_tick)
                 return
-            driver.finish(EXIT_OK, "stopped by STOP file or signal")
+            try:
+                finish_operator_stop(coord)
+            finally:
+                driver.finish(EXIT_OK, "stopped by STOP file or signal")
             return
         coord.on_streaming_poll()
         root.after(250, _fast_tick)
 
     def _slow_tick():
-        if driver.exit_code is not None:
+        # No regime rebalance while a STOP flatten is in flight.
+        if driver.exit_code is not None or stop_wait["active"]:
             return
         coord.on_regime_poll()
         root.after(30_000, _slow_tick)
