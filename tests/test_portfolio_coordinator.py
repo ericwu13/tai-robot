@@ -856,7 +856,6 @@ class TestMustFixes:
         assert plan.contributions[0].effective_weight == pytest.approx(1.0)
 
     def test_restart_after_15000_then_6000_more_pauses(self, tmp_path):
-        day = "2026-12-03"
         now = datetime(2026, 12, 3, 10, 0, tzinfo=TZ_TPE)
 
         def _make():
@@ -901,6 +900,89 @@ class TestMustFixes:
         c3 = _make()
         assert c3.guard.paused is True
         assert c3.guard._last_net_pnl == -21_000
+
+    def test_same_day_loss_survives_init_and_a_repersist(self, tmp_path):
+        day = "2026-12-03"
+
+        def _make():
+            runner = LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(tmp_path / "live"), bot_name="loss",
+            )
+            return PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, daily_loss_limit_ntd=20_000,
+                    enable_regime_overlay=False,
+                ),
+                specs=[SleeveSpec("loss", "AlwaysLong1m", execution_mode="real")],
+                sleeves={"loss": runner},
+                state_dir=tmp_path / "portfolio",
+                execution_mode="paper",
+            )
+
+        first = _make()
+        assert first.note_broker_loss(-20_001, day_key=day) is True
+        assert first.guard.paused is True
+        second = _make()
+        assert second.guard.paused is True
+        assert second.guard._pause_day_key == day
+        assert second.guard._last_net_pnl == -20_001
+        assert second._broker_loss_today == -20_001
+        assert second._broker_loss_day_key == day
+        second.persist_state()
+        raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["broker_loss_today"] == -20_001
+        assert raw["broker_loss_day_key"] == day
+        assert raw["guard_paused"] is True
+
+    def test_pending_target_net_survives_init(self, tmp_path):
+        box: dict = {}
+
+        def _exec(intent: NetOrderIntent) -> str:
+            if intent.reason == "coordinator_stop_flatten":
+                return "SEQ-FLAT"
+            box["coord"].acknowledge_simulated_fill()
+            return "SEQ-IN"
+
+        runner = LiveRunner(
+            strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "live"), bot_name="pend",
+        )
+        coord = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec("pend", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"pend": runner},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="auto",
+            net_broker_executor=_exec,
+        )
+        box["coord"] = coord
+        coord.start_all()
+        opened = datetime(2026, 12, 3, 9, 0)
+        opened_intent = coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        assert opened_intent is not None and coord.current_real_net_qty == 1
+        assert service_operator_stop(coord, now=0.0, deadline=100.0) == "wait"
+        assert service_operator_stop(coord, now=100.0, deadline=100.0) == "expired"
+        saved = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert saved["pending_target_net"] == 0
+        fresh = PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[SleeveSpec("pend", "AlwaysLong1m", execution_mode="real")],
+            sleeves={"pend": LiveRunner(
+                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                log_dir=str(tmp_path / "live"), bot_name="pend2",
+            )},
+            state_dir=tmp_path / "portfolio",
+            execution_mode="auto",
+        )
+        assert fresh._pending_target_net == 0
+        coord.stop_all(keep_position=True)
 
     def test_restart_with_one_lot_resumes_stops_mismatch_halts(self, tmp_path):
         log_dir = str(tmp_path / "live")
