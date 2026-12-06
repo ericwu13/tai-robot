@@ -1163,7 +1163,7 @@ def test_live_stop_flattens_before_it_stops_the_sleeves():
     fast = text[text.find("def _fast_tick"):text.find("def _slow_tick")]
     assert "coord.stop_all(" not in fast
     assert fast.find("begin_operator_stop(app, coord)") < fast.find(
-        "service_operator_stop(") < fast.find("finish_operator_stop(coord)") < fast.find(
+        "step_operator_stop(") < fast.find("finish_operator_stop(coord)") < fast.find(
         'driver.finish(EXIT_OK, "stopped by STOP file or signal")')
     slow = text[text.find("def _slow_tick"):]
     assert 'stop_wait["active"]' in slow[:300]
@@ -2003,6 +2003,50 @@ def test_stop_exit_with_an_unconfirmed_book_alerts(tmp_path, monkeypatch, caplog
         assert "seq=SEQ-FLAT to +0 not confirmed" in msg
     if case == "halted":
         assert "HALTED: position_unknown: test" in msg
+
+
+@pytest.mark.parametrize("fills", [True, False])
+def test_flatten_sent_at_the_stop_deadline_gets_its_own_wait(tmp_path, fills):
+    import json as _json
+
+    from scripts.run_portfolio import (
+        begin_operator_stop, begin_portfolio, service_operator_stop, step_operator_stop,
+    )
+    from src.portfolio.coordinator import STATE_FILENAME
+
+    sent: list[NetOrderIntent] = []
+    coord = _two_sleeve_coord(tmp_path, lambda intent: sent.append(intent) or "SEQ-FLAT")
+    assert begin_portfolio(coord, {"started": False}) == ""
+    begin_operator_stop(_StopApp(), coord)
+    # The entry in flight at STOP time settled in the last tick before
+    # the deadline: +1 booked, no order pending.
+    coord.current_real_net_qty = 1
+    coord._last_price = 41000
+    stop_wait = {"deadline": 100.0, "seen_seq": "SEQ-ENTRY"}
+    assert step_operator_stop(coord, stop_wait, now=100.1, timeout=30.0) == "wait"
+    assert [(i.buy_sell, i.target_net_qty) for i in sent] == [("SELL", 0)]
+    assert stop_wait == {"deadline": 130.1, "seen_seq": "SEQ-FLAT"}
+    assert step_operator_stop(coord, stop_wait, now=120.0, timeout=30.0) == "wait"
+    assert stop_wait["deadline"] == 130.1
+    if fills:
+        assert coord.note_seq_fill("SEQ-FLAT", 40990) is True
+        assert step_operator_stop(coord, stop_wait, now=121.0, timeout=30.0) == "done"
+        assert coord.current_real_net_qty == 0
+    else:
+        assert step_operator_stop(coord, stop_wait, now=130.1, timeout=30.0) == "expired"
+        raw = _json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+        assert raw["pending_target_net"] == 0
+    assert len(sent) == 1
+    # service_operator_stop itself: a send returns "wait" before any deadline check.
+    coord2 = _two_sleeve_coord(tmp_path / "b", lambda intent: "SEQ-2")
+    assert begin_portfolio(coord2, {"started": False}) == ""
+    begin_operator_stop(_StopApp(), coord2)
+    coord2.current_real_net_qty = -1
+    coord2._last_price = 41000
+    assert service_operator_stop(coord2, now=500.0, deadline=100.0) == "wait"
+    assert coord2._pending_order["seq"] == "SEQ-2"
+    coord.stop_all(keep_position=True)
+    coord2.stop_all(keep_position=True)
 
 
 def test_live_run_uses_the_alerting_driver():
