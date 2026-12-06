@@ -1661,6 +1661,15 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError as exc:
         return 1, f"refused: cannot write {log_path}: {exc}"
+    try:
+        saved_net = int(raw.get("current_real_net_qty"))
+    except (TypeError, ValueError):
+        saved_net = None
+    avg_dropped = saved_net != net
+    if avg_dropped:
+        # The saved average belongs to the saved net, not to N. 0.0 is
+        # "unknown", and a top-level key hides the stats fallback.
+        raw["avg_real_entry_price"] = 0.0
     raw["guard_halted"] = False
     raw["guard_reason"] = "daily_loss_limit" if raw.get("guard_paused") else ""
     raw["current_real_net_qty"] = net
@@ -1678,6 +1687,9 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
            f"OpenInterest is {net:+d}.")
     if net != 0:
         msg += " The first rebalance then moves the book to the sleeves' target."
+    if avg_dropped and net != 0:
+        msg += (" The saved average entry was dropped (unknown), so the "
+                "close of this book books no simulated P&L.")
     logger.warning("[PORTFOLIO] %s", msg)
     return 0, msg
 
