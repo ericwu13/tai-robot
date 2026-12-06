@@ -946,6 +946,33 @@ class TestMustFixes:
         fresh._collect_sleeve_positions()
         assert fresh._stats["gross_sleeve_transitions"] == 0
 
+    def test_reconnect_replay_bars_are_dropped(self, tmp_path):
+        coord, _runner = _fresh_coord(tmp_path, bot_name="replay")
+        coord.start_all()
+        rolls: list[str] = []
+        real_roll = coord.guard.roll_day
+        coord.guard.roll_day = lambda key: rolls.append(key) or real_roll(key)
+
+        def _b(dt: datetime) -> Bar:
+            return Bar("TMF00", dt, 41000, 41010, 40990, 41005, 50, 60)
+
+        night = [datetime(2026, 12, 3, 15, 0), datetime(2026, 12, 3, 15, 1)]
+        coord.on_1m_bar(_b(datetime(2026, 12, 3, 13, 40)))
+        for dt in night:
+            coord.on_1m_bar(_b(dt))
+        assert len(rolls) == 1
+        day_key = coord._last_trading_day
+        # The replay after a reconnect: an older day bar and the same night bars.
+        assert coord.on_1m_bar(_b(datetime(2026, 12, 3, 13, 40))) is None
+        for dt in night:
+            assert coord.on_1m_bar(_b(dt)) is None
+        assert [b.dt for b in coord._bars_1m] == [datetime(2026, 12, 3, 13, 40), *night]
+        assert coord._stats["bars_processed"] == 3
+        assert coord._last_trading_day == day_key
+        assert len(rolls) == 1
+        coord.on_1m_bar(_b(datetime(2026, 12, 3, 15, 2)))
+        assert len(coord._bars_1m) == 4
+
     def _open_one_lot_and_stop(self, tmp_path, name: str, price: int = 41000):
         coord, _runner = _fresh_coord(tmp_path, bot_name=name)
         coord.start_all()
