@@ -2146,6 +2146,39 @@ class TestSessionEndLatchAndReversal:
         assert coord.on_regime_poll(now=close) is None
         assert len(sent) == 1
 
+    def test_session_close_late_fill_and_flat_oi_lift_the_halt_once(self, tmp_path):
+        from src.live.fill_poller import FillPoller
+        from scripts.run_portfolio import advance_portfolio_fill_poll
+
+        sent: list[NetOrderIntent] = []
+        coord = _live_long(tmp_path, sent)
+        opened = datetime(2026, 12, 3, 9, 0)
+        coord.on_1m_bar(
+            Bar("TMF00", opened, 41000, 41010, 40990, 41005, 50, 60), now=opened,
+        )
+        _fill_entry(coord, opened)
+        sent.clear()
+        close = datetime(2026, 12, 3, 13, 43)
+        assert coord.on_regime_poll(now=close) is not None
+        seq = coord._pending_order["seq"]
+        poller = FillPoller(coord.guard, timeout=10)
+        poller.start("exit", 1, order_seq=seq)
+        poller._start_time = 0
+        assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+        assert coord.guard.halted is True
+        assert coord.note_seq_fill(seq, 40990, oi_gen=6, now=close) is True
+        assert coord.guard.halted is True
+        assert coord.reconcile_account_net(0, reply_gen=7, now=close) is True
+        assert coord.guard.halted is False
+        assert any("RECOVERED" in msg for msg in coord.alerts)
+        late = datetime(2026, 12, 3, 13, 44)
+        assert coord.on_regime_poll(now=late) is None
+        assert coord.on_1m_bar(
+            Bar("TMF00", late, 41000, 41010, 40990, 41005, 40, 60), now=late,
+        ) is None
+        assert len(sent) == 1
+        assert coord._session_end_flattened_key != ""
+
     def _one_halt_alert(self, coord) -> None:
         calls: list[tuple[str, bool]] = []
 

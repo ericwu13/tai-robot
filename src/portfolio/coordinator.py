@@ -195,6 +195,10 @@ class PortfolioCoordinator:
         self._halt_episode_open = False
         self._halt_episode_sent = False
         self._halt_episode_kind = ""
+        # A fill-timeout halt its own order may lift (#421): seq, the halt
+        # reason the timeout wrote, and whether the order has since settled
+        # by its own rows. Memory only, like the pending order.
+        self._late_fill_recovery: dict[str, Any] | None = None
         self._install_guard_watch()
         self.overlay = PortfolioOverlayState()
         self._restore_drawdown_state()
@@ -429,6 +433,7 @@ class PortfolioCoordinator:
         self._halt_episode_open = False
         self._halt_episode_sent = False
         self._halt_episode_kind = ""
+        self._late_fill_recovery = None
 
     def _flush_halt_alert(self, moment: datetime | None = None) -> None:
         """Send the episode alert. The dedupe sticks only after a successful send."""
@@ -1257,6 +1262,7 @@ class PortfolioCoordinator:
             self.persist_state(now=moment)
         else:
             self._finish_fill_guard(pending["action"])
+            self._note_late_fill_settled(seq)
         if oi_gen is not None:
             self.note_book_change(oi_gen)
         return True
@@ -1284,6 +1290,52 @@ class PortfolioCoordinator:
             self.guard.fill_pending_type = ""
         return True
 
+    def arm_late_fill_recovery(self, seq_no: str) -> bool:
+        """A fill timeout just halted on the pending order (#421).
+
+        The caller arms this only when that timeout set the halt. The halt
+        is lifted once the same order settles by its own rows and a fresh
+        OpenInterest read matches the book. Any other halt reason, a
+        restart, or a zero-fill reject keeps it halted.
+        """
+        pending = self._pending_order
+        seq = str(seq_no or "").strip()
+        if pending is None or seq != pending["seq"] or not self.guard.halted:
+            return False
+        self._late_fill_recovery = {
+            "seq": seq, "reason": self.guard.halt_reason, "settled": False,
+        }
+        return True
+
+    def _note_late_fill_settled(self, seq: str) -> None:
+        marker = self._late_fill_recovery
+        if marker is not None and marker["seq"] == seq:
+            marker["settled"] = True
+
+    def _maybe_lift_timeout_halt(self, moment: datetime) -> bool:
+        """Lift the timeout's halt after its order settled and OI matched."""
+        marker = self._late_fill_recovery
+        if (
+            marker is None
+            or not marker["settled"]
+            or self._pending_order is not None
+            or not self.guard.halted
+            or self.guard.halt_reason != marker["reason"]
+        ):
+            return False
+        net = int(self.current_real_net_qty)
+        self.guard.clear_halt()
+        msg = (
+            f"[PORTFOLIO] RECOVERED: seq={marker['seq']} filled after its fill "
+            f"timeout and OpenInterest matches book {net:+d}. Halt lifted; "
+            "automatic orders resume."
+        )
+        self._notify_priority(msg)
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+        self.persist_state(now=moment)
+        return True
+
     def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
         """C/Y reject: net stays, pending clears. Does not assume a fill.
 
@@ -1299,6 +1351,7 @@ class PortfolioCoordinator:
         if int(pending.get("filled") or 0) > 0:
             self._pending_target_net = None
             self._finish_fill_guard(pending["action"])
+            self._note_late_fill_settled(seq)
             self._emit(
                 "on_status",
                 f"[PORTFOLIO] seq={seq} partial fill {int(pending['filled'])}/"
@@ -1322,6 +1375,7 @@ class PortfolioCoordinator:
             "intent": intent,
             "filled": 0,
         }
+        self._late_fill_recovery = None
         self.guard.on_fill_pending(action)
         self._emit(
             "on_status",
@@ -1336,7 +1390,8 @@ class PortfolioCoordinator:
             self.guard.on_entry_sent()
         else:
             self.guard.on_exit_sent()
-        # A halt stays until a person calls clear_halt. A late fill is not that.
+        # A halt stays until a person calls clear_halt. A late fill alone
+        # does not lift it; see arm_late_fill_recovery for the one case.
 
     def _commit_book(
         self,
@@ -1401,6 +1456,8 @@ class PortfolioCoordinator:
             self._finish_fill_guard(pending["action"])
             if reply_gen is not None:
                 self.note_book_change(reply_gen)
+            self._note_late_fill_settled(pending["seq"])
+            self._maybe_lift_timeout_halt(moment)
             return True
         if not self.oi_reply_confirms(reply_gen):
             return None
@@ -1411,11 +1468,13 @@ class PortfolioCoordinator:
         if broker_net == self.current_real_net_qty:
             if reply_gen is not None:
                 self.note_book_change(reply_gen)
+            self._maybe_lift_timeout_halt(moment)
             return True
         msg = (
             f"Account net OI mismatch: broker={broker_net} vs "
             f"coordinator={self.current_real_net_qty} — halting automatic orders"
         )
+        self._late_fill_recovery = None
         self.guard.on_position_unknown(msg)
         if reply_gen is not None:
             self.note_book_change(reply_gen)
