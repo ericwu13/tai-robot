@@ -258,10 +258,10 @@ def test_restart_keeps_the_position_and_sends_no_order(tmp_path, monkeypatch):
 
 
 def test_paused_self_restart_keeps_the_loss_until_the_next_day(tmp_path, monkeypatch):
-    """Same trading day stays paused. The next trading day resets it.
+    """Same trading day stays paused. A later bar does not clear it.
 
-    Master releases the latch in ``TradingGuard.roll_day`` when
-    ``trading_day_key`` changes (``BacktestApp._update_real_account_display``).
+    Master rolls the latch only from a rights reading
+    (``TradingGuard.update_pnl``, ``run_backtest.py`` 13937).
     """
     same = datetime(2026, 12, 3, 10, 0)
     day = trading_day_key(same)
@@ -302,13 +302,17 @@ def test_paused_self_restart_keeps_the_loss_until_the_next_day(tmp_path, monkeyp
     child.on_1m_bar(
         Bar("TMF00", later, 41000, 41010, 40990, 41005, 40, 60), now=later,
     )
+    assert child.guard.paused is True
+    assert child._broker_loss_today == -20_001
+    assert child._broker_loss_day_key == day
+    held = json.loads(state_path.read_text(encoding="utf-8"))
+    assert held["broker_loss_today"] == -20_001
+    assert child.note_broker_loss(-1_000, day_key=trading_day_key(later)) is False
     assert child.guard.paused is False
-    assert child._broker_loss_today == 0 and child._broker_loss_day_key == ""
     rolled = json.loads(state_path.read_text(encoding="utf-8"))
-    assert rolled["broker_loss_today"] == 0
-    assert rolled["broker_loss_day_key"] == ""
+    assert rolled["broker_loss_today"] == -1_000
     nxt, _nxt_runner = _coord(tmp_path, lambda intent: None)
-    assert nxt.guard.paused is False and nxt._broker_loss_today == 0
+    assert nxt.guard.paused is False and nxt._broker_loss_today == -1_000
     child.stop_all(keep_position=True)
 
 

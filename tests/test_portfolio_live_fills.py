@@ -1074,12 +1074,14 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
     install_headless_tk(monkeypatch)
 
     built: list[str] = []
+    seen_modes: list[str] = []
     real_boot = ha._boot
 
     def _boot(policy, need_com, app_cls=None):
         app, code = real_boot(policy, need_com, app_cls=app_cls)
         if app is not None:
             built.append(type(app).__name__)
+            seen_modes.append(app._trading_mode)
         return app, code
 
     monkeypatch.setattr(ha, "_boot", _boot)
@@ -1114,12 +1116,14 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
             _prime_queue()
             drains.clear()
             built.clear()
+            seen_modes.clear()
             logs.clear()
             rb._discord = None
             code = rp._run_live_single_skcom(cfg, mode, login_timeout_s=8)
             text = "\n".join(logs)
             assert code == 0, text
             assert built == ["_PortfolioSkcomApp"]
+            assert seen_modes == [mode]
             assert drains and drains[0] is True
             assert "登入成功" in text
             assert "Subscribed single SKCOM" in text
