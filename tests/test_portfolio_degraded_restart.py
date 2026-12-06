@@ -107,6 +107,8 @@ def _poll(app, coord, **kw):
         raw_argv=kw.get("raw", ["--config", "p.yaml", "--mode", app._trading_mode,
                                 "--real-ack", "實單"]),
         stop_active=kw.get("stop_active", False),
+        stop_flag=kw.get("stop_flag", False),
+        stop_file=kw.get("stop_file"),
         frozen=kw.get("frozen", False),
         executable=kw.get("executable", "/usr/bin/python"),
         script=kw.get("script", "/opt/scripts/run_portfolio.py"),
@@ -194,12 +196,22 @@ def test_child_waits_for_parent_pid_before_it_can_proceed(tmp_path, monkeypatch)
         seen["timeout"] = timeout_s
         return False
 
+    note = _Discord()
+
+    def _resolve(bot="", symbol=""):
+        rb._discord = note
+        return note
+
     monkeypatch.setattr("src.live.degraded_restart.wait_for_old_pid", _wait)
-    monkeypatch.setattr(rb, "_discord", _Discord())
+    monkeypatch.setattr("src.live.headless_app._resolve_discord", _resolve)
+    monkeypatch.setattr(rb, "_discord", None)
     code, release = portfolio_wait_parent(
-        4242, str(tmp_path / "live" / "TMF00_s"), str(tmp_path / "state"))
+        4242, str(tmp_path / "live" / "TMF00_s"), str(tmp_path / "state"),
+        symbol="TMF00")
     assert code == EXIT_TIMEOUT and release is None
     assert seen == {"pid": 4242, "timeout": dr.PID_WAIT_S}
+    assert note.failed and note.failed[0][0] == "old process still alive"
+    assert note.failed[0][1]["bot"] == "portfolio"
     text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
     live = text[text.find("def _run_live_single_skcom"):text.find("\nHALT_CLEAR_LOG")]
     tail = live[live.find("root.mainloop()"):]
@@ -214,6 +226,14 @@ def test_defer_on_stop_and_session_end_and_semi_auto_never_spawns(tmp_path, monk
     discord = _Discord()
     monkeypatch.setattr(rb, "_discord", discord)
     assert _poll(app, coord, stop_active=True) is None
+    assert app._pending_restart_cmd is None
+    # Fast tick has not run yet: the file or the signal is already there.
+    stop = tmp_path / "state" / "STOP"
+    stop.write_text("stop\n", encoding="utf-8")
+    assert _poll(app, coord, stop_active=False, stop_file=stop) is None
+    assert app._pending_restart_cmd is None
+    stop.unlink()
+    assert _poll(app, coord, stop_active=False, stop_flag=True) is None
     assert app._pending_restart_cmd is None
     coord._operator_stop_flatten_sent = True
     assert _poll(app, coord) is None

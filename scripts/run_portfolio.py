@@ -1248,9 +1248,15 @@ def _argv_flag(argv, name: str) -> str:
     return ""
 
 
-def portfolio_restart_hold(coord, stop_active: bool = False) -> str:
-    """Why a fired restart must not spawn. Halt alerts; the others only defer."""
-    if stop_active or coord._operator_stop_flatten_sent:
+def portfolio_restart_hold(coord, stop_active: bool = False, *,
+                           stop_flag: bool = False, stop_file=None) -> str:
+    """Why a fired restart must not spawn. Halt alerts; the others only defer.
+
+    STOP is the same test the fast tick uses: the file is already there,
+    a signal set ``_stop_flag``, or that tick has started the flatten.
+    """
+    file_there = stop_file is not None and Path(stop_file).exists()
+    if stop_active or stop_flag or file_there or coord._operator_stop_flatten_sent:
         return "stop"
     pending = coord._pending_order
     if pending is not None:
@@ -1289,7 +1295,8 @@ def _discord_restart(name: str, **kwargs) -> None:
 
 
 def portfolio_restart_poll(app, coord, *, mode, raw_argv, stop_active, frozen,
-                           executable, script):
+                           executable, script, stop_flag: bool = False,
+                           stop_file=None):
     """``observe_app`` plus portfolio holds. ``"restart"`` or None. No flatten."""
     from src.live.degraded_restart import (
         AlertOnly, DegradedRestartPolicy, RestartDecision, save_auto_restart,
@@ -1301,7 +1308,8 @@ def portfolio_restart_poll(app, coord, *, mode, raw_argv, stop_active, frozen,
     policy = getattr(app, "_restart_policy", None) or DegradedRestartPolicy()
     app._restart_policy = policy
     outcome = policy.observe_app(app, bot_dir=str(coord.state_dir))
-    hold = portfolio_restart_hold(coord, stop_active)
+    hold = portfolio_restart_hold(
+        coord, stop_active, stop_flag=stop_flag, stop_file=stop_file)
     if isinstance(outcome, RestartDecision) and hold:
         if hold == "halted":
             alert = policy._alert_once(outcome.session_key, "halted")
@@ -1330,13 +1338,16 @@ def portfolio_restart_poll(app, coord, *, mode, raw_argv, stop_active, frozen,
     return None
 
 
-def portfolio_wait_parent(pid, slot_dir: str, state_dir: str):
+def portfolio_wait_parent(pid, slot_dir: str, state_dir: str, symbol: str = ""):
     """``wait_for_old_pid`` (60s) then the shared relogin slot. ``(code, release)``."""
     from src.live.degraded_restart import (
         PID_WAIT_S, acquire_relogin_slot, clear_pending_notify, release_relogin_slot,
         wait_for_old_pid,
     )
     from src.live.headless import EXIT_OK, EXIT_TIMEOUT
+    from src.live.headless_app import _resolve_discord
+    # Before boot, open_portfolio_discord has not run. Same as the per-bot child.
+    _resolve_discord(bot="portfolio", symbol=symbol)
     if not wait_for_old_pid(int(pid), timeout_s=PID_WAIT_S):
         _discord_restart(
             "degraded_restart_failed", reason="old process still alive",
@@ -1410,7 +1421,7 @@ def _run_live_single_skcom(
             slot_dir = LiveRunner.bot_dir_for(
                 opts["log_dir"], risk_cfg.symbol, _specs[0].sleeve_id)
         waited, relogin_release = portfolio_wait_parent(
-            wait_for_pid, slot_dir, str(opts["state_dir"]))
+            wait_for_pid, slot_dir, str(opts["state_dir"]), symbol=risk_cfg.symbol)
         if waited:
             return waited
 
@@ -1783,6 +1794,8 @@ def _run_live_single_skcom(
             fired = portfolio_restart_poll(
                 app, coord, mode=mode_override, raw_argv=raw_argv,
                 stop_active=bool(stop_wait["active"]),
+                stop_flag=bool(driver._stop_flag),
+                stop_file=stop_file,
                 frozen=bool(getattr(sys, "frozen", False)),
                 executable=sys.executable, script=_restart_script)
             if fired == "restart":
