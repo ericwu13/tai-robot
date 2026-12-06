@@ -1987,7 +1987,7 @@ class TestMustFixes:
         assert "end_portfolio(coord, lifecycle)" in text[exit_at:exit_at + 400]
         ui = text.find("def _process_ui_queue")
         observe = text.find("def apply_portfolio_account_replies")
-        assert observe != -1 and "apply_portfolio_account_replies(self" in text[ui:ui + 300]
+        assert observe != -1 and "apply_portfolio_account_replies," in text[ui:ui + 400]
         assert "observe_portfolio_broker_loss(" in text[observe:observe + 1500]
 
 

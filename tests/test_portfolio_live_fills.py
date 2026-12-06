@@ -1682,7 +1682,7 @@ def test_live_start_takes_the_book_before_account_replies_apply():
     taken = start.find("app._portfolio_book_taken = True")
     assert start.find("if refusal:") < taken < start.find("subscribe_portfolio_ticks()")
     ui = text.find("def _process_ui_queue")
-    assert "apply_portfolio_account_replies(self" in text[ui:ui + 300]
+    assert "apply_portfolio_account_replies," in text[ui:ui + 400]
 
 
 def test_live_auto_start_goes_through_the_one_read_helper():
@@ -1746,6 +1746,7 @@ class _FeedApp:
 
         self._portfolio_coord = coord if coord is not None else _FeedCoord()
         self._portfolio_stopping = False
+        self._portfolio_book_taken = True  # after _start_portfolio took the book
         self._portfolio_history_done = True
         self._portfolio_bar_builder = BarBuilder("TMF00", interval=60)
         self._portfolio_tick_com_symbol = "TX00"
@@ -1880,7 +1881,9 @@ def test_a_rejected_resubscribe_retries_on_the_monitor_ladder(monkeypatch):
 
 
 def test_reconnect_mid_bar_keeps_the_full_replayed_bar(tmp_path, monkeypatch):
-    from scripts.run_portfolio import request_portfolio_ticks, resubscribe_portfolio_ticks
+    from scripts.run_portfolio import (
+        emit_portfolio_bar, request_portfolio_ticks, resubscribe_portfolio_ticks,
+    )
     from src.market_data.models import Tick
 
     coord = _coord(tmp_path, lambda intent: None)
@@ -1896,7 +1899,7 @@ def test_reconnect_mid_bar_keeps_the_full_replayed_bar(tmp_path, monkeypatch):
         # The tail of _on_com_tick: the builder is read on every tick.
         bar = app._portfolio_bar_builder.on_tick(t)
         if bar is not None:
-            coord.on_1m_bar(bar, now=bar.dt)
+            emit_portfolio_bar(app, coord, bar)
 
     # The feed drops with one tick of the 10:05 bar built.
     for t in (tick(10, 4, 10, 100), tick(10, 4, 50, 101), tick(10, 5, 5, 102)):
@@ -1913,7 +1916,57 @@ def test_reconnect_mid_bar_keeps_the_full_replayed_bar(tmp_path, monkeypatch):
     assert bars["10:04"] == (100, 101, 100, 101, 2)
     assert bars["10:05"] == (102, 150, 90, 90, 3)
     assert bars["10:06"] == (110, 110, 110, 110, 1)
+    # The held partial 10:05 copy is not fed as a second bar.
+    assert [b.dt.strftime("%H:%M") for b in coord._bars_1m] == ["10:04", "10:05", "10:06"]
+    assert app._portfolio_held_bar is None
     coord.stop_all(keep_position=True)
+
+
+def test_closed_gap_reconnect_keeps_the_sessions_last_bar(tmp_path, monkeypatch):
+    """Review: a resubscribe in the 13:45-15:00 gap must not lose the 13:44 bar."""
+    from scripts.run_portfolio import (
+        emit_portfolio_bar, request_portfolio_ticks, resubscribe_portfolio_ticks,
+    )
+    from src.market_data.models import Tick
+
+    coord = _coord(tmp_path, lambda intent: None)
+    app, _clock, _broker = _feed_app(
+        monkeypatch, datetime(2026, 12, 7, 13, 43), coord=coord)
+    assert request_portfolio_ticks(app, "TMF00", first=True) == 0
+
+    def tick(h, m, s, px):
+        return Tick(symbol="TMF00", dt=datetime(2026, 12, 7, h, m, s), price=px,
+                    qty=1, bid=px - 1, ask=px + 1, simulate=False)
+
+    def feed(t):
+        bar = app._portfolio_bar_builder.on_tick(t)
+        if bar is not None:
+            emit_portfolio_bar(app, coord, bar)
+
+    for t in (tick(13, 43, 10, 100), tick(13, 44, 5, 101), tick(13, 44, 40, 103)):
+        feed(t)
+    # Closed gap: the 13:44 bar is still held when the feed is resubscribed.
+    assert resubscribe_portfolio_ticks(app, "TMF00") == 0
+    # The night replay starts at 15:00 and does not cover 13:44.
+    for t in (tick(15, 0, 5, 120), tick(15, 1, 0, 121)):
+        feed(t)
+    bars = {b.dt.strftime("%H:%M"): (b.open, b.high, b.low, b.close, b.volume)
+            for b in coord._bars_1m}
+    assert list(bars) == ["13:43", "13:44", "15:00"]
+    assert bars["13:44"] == (101, 103, 101, 103, 2)
+    coord.stop_all(keep_position=True)
+
+
+def test_resubscribe_before_the_book_is_taken_sends_nothing(monkeypatch):
+    """Review: login's first quote-ready reconnect must not subscribe before start_all."""
+    from scripts.run_portfolio import resubscribe_portfolio_ticks
+
+    app, _clock, broker = _feed_app(monkeypatch, datetime(2026, 12, 7, 8, 40))
+    app._portfolio_book_taken = False
+    assert resubscribe_portfolio_ticks(app, "TMF00") is None
+    assert broker.requests == [] and app.drains == 0 and app._live_tick_active is False
+    app._portfolio_book_taken = True
+    assert resubscribe_portfolio_ticks(app, "TMF00") == 0
 
 
 def test_live_app_overrides_resubscribe_and_runs_the_watchdog_loop():
@@ -2308,3 +2361,15 @@ def test_live_run_uses_the_alerting_driver():
     assert "_Driver(app)" not in body
     assert body.find("auto_discord_error(mode_override, discord)") < body.find(
         "build_coordinator_from_config(")
+
+
+def test_ui_queue_hook_and_stop_file_ordering():
+    """Review: a raise in the account-reply hook must not end the base UI drain,
+    and the STOP file is deleted only after the stop has begun."""
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
+    hook = body[body.find("def _process_ui_queue(self)"):]
+    hook = hook[:hook.find("def _cancel_portfolio_fill_poll")]
+    assert "run_portfolio_guarded(" in hook and '"account replies"' in hook
+    fast = body[body.find("def _fast_tick"):]
+    assert fast.find("begin_operator_stop(app, coord)") < fast.find("stop_file.unlink()")
