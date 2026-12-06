@@ -229,6 +229,7 @@ class PortfolioCoordinator:
         self._last_plan: NetAllocationPlan | None = None
         self._last_trading_day: str = ""
         self._suppress_orders: bool = False
+        self._sleeves_unrestored: bool = False
 
         # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
@@ -607,8 +608,10 @@ class PortfolioCoordinator:
         if self.guard.halted:
             self._flush_halt_alert(now)
         result = "started"
+        self._sleeves_unrestored = False
         if oi_known:
             result = self.resume_real_book(int(broker_net_qty or 0), now=now)
+            self._sleeves_unrestored = result == "halted"
         # After the resume, so the restored sleeve trades are in the window.
         self.refresh_inv_vol_weights(now=now)
         return result
@@ -722,14 +725,23 @@ class PortfolioCoordinator:
         self._last_trading_day = day_k
         self._expire_risk_off(bar_tpe)
 
+        # Data-only after the latch until the next session (_check_session_end_close).
+        hold = self._flatten_hold(bar_tpe)
         for sid, runner in self.sleeves.items():
             spec = self._spec_by_id.get(sid)
             if spec is not None and not spec.enabled:
                 continue
+            if self._sleeves_unrestored:
+                continue
+            prev_suppress = runner.suppress_strategy
+            if hold:
+                runner.suppress_strategy = True
             try:
                 runner.feed_1m_bar(bar)
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Sleeve %s feed_1m_bar failed: %s", sid, exc)
+            if hold:
+                runner.suppress_strategy = prev_suppress
 
         if self._suppress_orders:
             return None
@@ -759,6 +771,8 @@ class PortfolioCoordinator:
             return None
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
+        if self._flatten_hold(moment):
+            return None
         if self.guard.halted:
             if self._halt_tick_noted != self.guard.halt_reason:
                 self._halt_tick_noted = self.guard.halt_reason
@@ -771,6 +785,8 @@ class PortfolioCoordinator:
         for sid, runner in self.sleeves.items():
             spec = self._spec_by_id.get(sid)
             if spec is not None and not spec.enabled:
+                continue
+            if self._sleeves_unrestored:
                 continue
             try:
                 res = runner.check_tick_exit(int(price), tick_dt=tick_dt)
@@ -1006,6 +1022,20 @@ class PortfolioCoordinator:
         self._emit("on_status", message)
         self.persist_state(now=moment)
 
+    def _flatten_hold(self, moment: datetime) -> bool:
+        """Latched session stays data-only until the next open (``_check_session_end_close``)."""
+        key = self._session_end_flattened_key
+        if not key:
+            return False
+        return not session_from_dt(moment) or key == self._session_end_marker(moment)
+
+    def _stop_sleeve(self, runner, *, keep_position: bool) -> None:
+        if self._sleeves_unrestored:
+            runner.release_lock()
+            runner.state = LiveState.STOPPED
+            return
+        runner.stop(keep_position=keep_position)
+
     def _session_end_marker(self, moment: datetime) -> str:
         """One shot per session, so night 04:58 and day 13:43 both fire."""
         slot = session_from_dt(moment) or "CLOSE"
@@ -1020,6 +1050,8 @@ class PortfolioCoordinator:
     ) -> NetOrderIntent | None:
         """Recompute net target across all sleeves and emit 1 net order if needed."""
         moment = _now_tpe(now)
+        if self._flatten_hold(moment):
+            return None
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
         if self.guard.halted:
@@ -1456,7 +1488,6 @@ class PortfolioCoordinator:
             self._finish_fill_guard(pending["action"])
             if reply_gen is not None:
                 self.note_book_change(reply_gen)
-            self._note_late_fill_settled(pending["seq"])
             self._maybe_lift_timeout_halt(moment)
             return True
         if not self.oi_reply_confirms(reply_gen):
@@ -1487,7 +1518,7 @@ class PortfolioCoordinator:
 
         for runner in self.sleeves.values():
             try:
-                runner.stop(keep_position=keep_position)
+                self._stop_sleeve(runner, keep_position=keep_position)
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Error stopping sleeve %s: %s", runner.bot_name, exc)
 

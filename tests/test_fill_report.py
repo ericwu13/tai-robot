@@ -231,11 +231,13 @@ def test_replay_of_a_partial_deal_is_not_the_second_lot():
     assert second is not None and second.qty == 1
 
 
-def test_deal_qty_is_capped_at_the_registered_qty():
+def test_deal_qty_above_registered_is_refused_not_capped():
     t = RealFillTracker()
     t.register_order("111", "exit", bar_index=1, sim_price=41700)
-    fill = t.on_new_data(_deal("111", "0000000001", qty="2"))
-    assert fill.qty == 1
+    assert t.on_new_data(_deal("111", "0000000001", qty="2")) is None
+    assert t.fill_for("111") is None
+    fill = t.on_new_data(_deal("111", "0000000002", qty="1"))
+    assert fill is not None and fill.qty == 1
 
 
 def test_cancel_after_partial_fill_reports_once_with_filled_qty():
@@ -314,6 +316,32 @@ def test_late_fill_for_previous_trade_is_rejected():
     assert not broker.try_set_real_exit_price(
         fill.price, exit_bar_index=fill.bar_index, fill_dt="")
     assert broker.trades[-1].real_exit_price == 0
+
+
+def test_deal_qty_above_remaining_books_nothing(monkeypatch, caplog):
+    import logging
+
+    import run_backtest as rb
+
+    alerts: list[tuple[str, bool]] = []
+
+    class _Discord:
+        enabled = True
+
+        def notify(self, message, *, priority=False):
+            alerts.append((message, priority))
+
+    monkeypatch.setattr(rb, "_discord", _Discord())
+    t = RealFillTracker()
+    t.register_order("2315605184242", "entry", bar_index=1, sim_price=43630, qty=1)
+    with caplog.at_level(logging.WARNING, logger="src.live.fill_report"):
+        assert t.on_new_data(make_deal_row(qty="2")) is None
+    assert any("qty 2 > remaining 1" in m for m in caplog.messages)
+    assert alerts and alerts[0][1] is True
+    assert "booked nothing" in alerts[0][0]
+    # The refused row was not booked: a real 1-lot row still fills.
+    fill = t.on_new_data(make_deal_row(qty="1", time="10:46:02"))
+    assert fill is not None and fill.qty == 1
 
 
 def test_deal_row_with_zero_or_unreadable_qty_books_nothing(caplog):
