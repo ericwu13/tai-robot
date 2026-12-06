@@ -530,6 +530,17 @@ def loss_limit_for_gui_resume(session: dict | None, default: str) -> str:
     return str(saved)
 
 
+def _evolution_setting_bool(value) -> bool:
+    """Boolean evolution flag, including a quoted YAML ``false``/``true``.
+
+    ``bool("false")`` is True. ``_strict_bool`` accepts real bools and
+    those two strings; anything else (``0``, ``1``) keeps ``bool(value)``.
+    """
+    from src.evolution.history import _strict_bool
+    parsed = _strict_bool(value)
+    return bool(value) if parsed is None else parsed
+
+
 def _load_settings():
     cfg = {"user_id": "", "password": "", "authority_flag": 0}
     # Check user-writable project_root first, then parent dir (for dist/), then bundle
@@ -692,6 +703,16 @@ def _load_settings():
                          f"[{type(exc).__name__}] {exc}")
                 except Exception:
                     pass
+            # Phase 2-3 & TradingAgents research hooks (default safe / recommend-only)
+            cfg["evolution_backtest_design_fallback"] = _evolution_setting_bool(
+                evo.get("backtest_design_fallback", True)
+            )
+            cfg["evolution_forward_memory_enabled"] = _evolution_setting_bool(
+                evo.get("forward_memory_enabled", True)
+            )
+            cfg["evolution_research_team_enabled"] = _evolution_setting_bool(
+                evo.get("research_team_enabled", False)
+            )
             # News/event framework (src.news). Paths are written by an
             # external n8n workflow; empty paths keep the feature inert.
             # Defaults mirror src.config.settings.NewsConfig exactly.
@@ -809,6 +830,201 @@ def _evolution_omitted_count(total_trades: int, watermark: dict | None) -> int:
     if not watermark:
         return 0
     return min(int(watermark.get("trade_count", 0) or 0), total_trades)
+
+
+def _deployed_constructor_params(runner) -> dict | None:
+    """Kwargs the live strategy was deployed with, or None if unknown.
+
+    A saved dict under ``constructor_params``, ``strategy_params``, or
+    ``deploy_params`` wins. Otherwise the attributes on the live instance
+    that match its constructor parameters. No instance and no saved dict
+    is unknown — the class defaults are not substituted.
+    """
+    if runner is None:
+        return None
+    from src.live.session_store import load_session
+    path = getattr(runner, "_session_path", None)
+    if not path:
+        bot_dir = getattr(runner, "bot_dir", None)
+        if bot_dir:
+            path = os.path.join(os.fspath(bot_dir), "session.json")
+    session = load_session(os.fspath(path)) if path else None
+    if isinstance(session, dict):
+        for key in ("constructor_params", "strategy_params", "deploy_params"):
+            raw = session.get(key)
+            if isinstance(raw, dict):
+                return dict(raw)
+    strat = getattr(runner, "strategy", None)
+    if strat is None:
+        return None
+    import inspect
+    from src.evolution.evaluator import (
+        _kwargs_get_numeric_defaults, _signature_numeric_defaults)
+    cls = type(strat)
+    names = set(_kwargs_get_numeric_defaults(cls))
+    names.update(_signature_numeric_defaults(cls))
+    if not names:
+        try:
+            sig = inspect.signature(cls.__init__)
+        except (TypeError, ValueError):
+            return {}
+        missing = [
+            name for name, param in sig.parameters.items()
+            if name != "self"
+            and param.default is inspect.Parameter.empty
+            and param.kind in (
+                param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY)
+        ]
+        return None if missing else {}
+    out = {}
+    for name in names:
+        if not hasattr(strat, name):
+            return None
+        out[name] = getattr(strat, name)
+    return out
+
+
+def saturday_sample_decision(*, auto_run, live_trades, min_design, fallback_on,
+                             has_strategy, structural_only, lane_on, memory_on):
+    """D12 fill, forward memory, and lane launch. Otherwise master."""
+    thin = min_design > 0 and live_trades < min_design
+    defer_d12 = thin and fallback_on and has_strategy and not structural_only
+    master_skip = thin and auto_run and not defer_d12
+    launch = (auto_run and not defer_d12 and not master_skip
+              and (structural_only or lane_on))
+    return {
+        "defer_d12": bool(defer_d12),
+        "run_memory": bool(memory_on and not master_skip),
+        "master_skip": bool(master_skip),
+        "launch": bool(launch),
+    }
+
+
+def _design_floor_text(n, minimum, *, manual=False) -> str:
+    if manual:
+        return (
+            "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
+            f"below min_design_trades ({n}/{minimum}), manual override")
+    return (
+        f"🧬 EVO: 設計窗只有 {n} 筆交易，未達 "
+        f"min_design_trades={minimum}，本次不呼叫 AI，水位線不變。\n"
+        f"waiting for sample: {n}/{minimum}\n"
+        f"Design window has {n} trades, below "
+        f"min_design_trades={minimum}. No AI plan call; watermark unchanged.")
+
+
+def _refresh_offthread_sample(*, context: str, source_section: str,
+                              preamble: str, snapshot: dict | None) -> dict:
+    """D12 backtest and forward-memory refresh. Evolution worker only.
+
+    The Tk thread passes a copy of the bars, the holdout cut, and the
+    settings. This function is what actually calls
+    ``design_trades_with_backtest_fallback`` and
+    ``update_bot_evolution_memory``.
+    """
+    out = {"context": context, "notes": [], "skip": None, "status": None}
+    if not snapshot:
+        return out
+    preamble_now = preamble
+    lines = list(snapshot.get("sent_lines") or [])
+    changed = False
+
+    d12 = snapshot.get("d12")
+    if d12:
+        from src.evolution.paper_gate import design_trades_with_backtest_fallback
+        from src.evolution.pipeline import plan_sample_rule
+        try:
+            trades, origin = design_trades_with_backtest_fallback(
+                d12["live_trades"],
+                d12["strategy_cls"],
+                d12["bars"],
+                min_design_trades=d12["min_design_trades"],
+                holdout_days=d12["holdout_days"],
+                point_value=d12["point_value"],
+                param_overrides=d12["param_overrides"],
+                require_deployed_params=True,
+            )
+        except Exception as exc:
+            _log(f"EVO D12 backtest design fallback skipped: {exc}")
+            trades, origin = list(d12["live_trades"]), "live"
+        min_design = int(d12["min_design_trades"])
+        used = origin == "backtest_fallback" and len(trades) >= min_design
+        sample_n = len(trades) if used else int(d12["live_count"])
+        if min_design > 0 and sample_n < min_design:
+            manual = not d12.get("auto_run")
+            text = _design_floor_text(sample_n, min_design, manual=manual)
+            if manual:
+                out["notes"].append(text)
+            else:
+                out["skip"] = text
+                out["status"] = (
+                    f"🧬 EVO: waiting for sample: {sample_n}/{min_design}")
+                return out
+        if used:
+            lines = review_payload.trade_lines(trades)
+            new_rule = plan_sample_rule(len(trades), len(lines))
+            old_rule = snapshot.get("sample_rule") or ""
+            if old_rule and old_rule in preamble_now:
+                preamble_now = preamble_now.replace(old_rule, new_rule, 1)
+            d_eq, d_cum = [], 0
+            for trade in trades:
+                d_cum += trade.pnl
+                d_eq.append(d_cum)
+            new_report = format_report(
+                snapshot.get("report_title")
+                or "設計窗 design window (holdout excluded)",
+                calculate_metrics(
+                    trades, d_eq,
+                    initial_balance=int(snapshot.get("capital_base") or 0)))
+            old_report = snapshot.get("report") or ""
+            if old_report and old_report in preamble_now:
+                preamble_now = preamble_now.replace(old_report, new_report, 1)
+            out["notes"].append(
+                "🧬 EVO (D12): 實盤設計窗樣本不足，改用回測設計窗交易 "
+                f"({len(trades)} trades).")
+            changed = True
+
+    memory = snapshot.get("memory")
+    if memory and memory.get("bars") and memory.get("bot_dir"):
+        hist = os.path.join(os.fspath(memory["bot_dir"]), "evolution_history.jsonl")
+        if os.path.isfile(hist):
+            try:
+                from src.evolution.memory import (
+                    format_ledger_discord_summary, update_bot_evolution_memory)
+                bars = list(memory["bars"])
+                cut = memory.get("holdout_cut")
+                if cut is not None:
+                    bars = [b for b in bars if b.dt < cut]
+                _md, summary, _scores = update_bot_evolution_memory(
+                    memory["bot_dir"], bars,
+                    point_value=int(memory.get("point_value") or 10),
+                )
+                line = format_ledger_discord_summary(summary)
+                if line:
+                    out["notes"].append(line)
+                if _md:
+                    marker = "## Required output structure"
+                    block = (
+                        "## Evolution Forward Memory "
+                        "(Do NOT repeat failed ideas)\n"
+                        f"{_md}\n\n")
+                    if marker in preamble_now:
+                        preamble_now = preamble_now.replace(
+                            marker, block + marker, 1)
+                    else:
+                        preamble_now = preamble_now + "\n" + block
+                    changed = True
+            except Exception as exc:
+                _log(f"EVO forward memory refresh skipped: {exc}")
+
+    if changed:
+        out["context"] = (
+            preamble_now
+            + f"交易明細 Trade Details ({len(lines)} trades):\n"
+            + "\n".join(lines)
+            + source_section
+        )
+    return out
 
 
 def _persist_evolution_history(bot_dir, **fields) -> None:
@@ -7092,32 +7308,41 @@ class BacktestApp:
                 _remember("skip", reason_kind="no_design_window", reason=msg)
                 return
 
-            # D4: Saturday / automatic runs do not spend a plan call on a
-            # design window below min_design_trades. Default 30
-            # (fitness.MIN_TRADES) applies to that path only. 0 disables
-            # the check. The manual Evolve button is exempt: it logs an
-            # override line and continues into the plan call. Fitness math
-            # is unchanged, and the automatic return does not advance the
-            # watermark.
             from src.evolution.fitness import MIN_TRADES
+            from src.evolution.structural_lane import lane_config_from_settings
+
             min_design = _nonneg_int(
                 self._settings.get("evolution_min_design_trades", MIN_TRADES),
                 MIN_TRADES)
-            if min_design > 0 and cut_idx < min_design:
+            _live_r = getattr(self, "_live_runner", None)
+            _snap_bars = (
+                list(_live_r.get_bars())
+                if (_live_r is not None and hasattr(_live_r, "get_bars"))
+                else []
+            )
+            _snap_pv = (
+                int(getattr(_live_r, "point_value", 10) or 10)
+                if _live_r is not None else 10)
+            _holdout_cut = (
+                _snap_bars[-1].dt - timedelta(days=holdout_days)
+                if _snap_bars else None)
+            _evo = self._settings
+            _sample = saturday_sample_decision(
+                auto_run=auto_run, live_trades=cut_idx, min_design=min_design,
+                fallback_on=_evo.get("evolution_backtest_design_fallback", True),
+                has_strategy=_evo_cls is not None,
+                structural_only=structural_only,
+                lane_on=bool(lane_config_from_settings(_evo).get("enabled")),
+                memory_on=bool(
+                    _evo.get("evolution_forward_memory_enabled", True) and bot_dir),
+            )
+            if min_design > 0 and cut_idx < min_design and not _sample["defer_d12"]:
                 if not auto_run:
                     self._append_chat(
                         "system",
-                        "🧬 EVO: 手動演化不受設計窗樣本門檻限制，仍呼叫 AI 計畫。"
-                        f"below min_design_trades ({cut_idx}/{min_design}), "
-                        f"manual override")
+                        _design_floor_text(cut_idx, min_design, manual=True))
                 else:
-                    msg = (
-                        f"🧬 EVO: 設計窗只有 {cut_idx} 筆交易，未達 "
-                        f"min_design_trades={min_design}，本次不呼叫 AI，水位線不變。\n"
-                        f"waiting for sample: {cut_idx}/{min_design}\n"
-                        f"Design window has {cut_idx} trades, below "
-                        f"min_design_trades={min_design}. No AI plan call; "
-                        f"watermark unchanged.")
+                    msg = _design_floor_text(cut_idx, min_design)
                     self.set_status(
                         f"🧬 EVO: waiting for sample: {cut_idx}/{min_design}")
                     self._append_chat("system", msg)
@@ -7129,8 +7354,6 @@ class BacktestApp:
                     _remember("skip", reason_kind="min_design_trades", reason=msg)
                     return
 
-            # Rebuild the metrics report from design-known trades only — the
-            # full-history report would leak holdout aggregates into design.
             design_known = result.trades[:cut_idx]
             d_eq, d_cum = [], 0
             for t in design_known:
@@ -7149,6 +7372,39 @@ class BacktestApp:
                 design_upto=cut_idx, holdout_count=holdout_count,
                 holdout_days=holdout_days)
 
+            _report_title = (
+                f"{result.strategy_name} — 設計窗 design window (holdout excluded)")
+            _sample_rule = plan_sample_rule(cut_idx, len(sent_lines))
+            _sample_snapshot = {
+                "sent_lines": list(sent_lines),
+                "sample_rule": _sample_rule,
+                "report": report,
+                "report_title": _report_title,
+                "capital_base": self._evolution_capital_base(),
+                "d12": None,
+                "memory": None,
+            }
+            if _sample["defer_d12"]:
+                _sample_snapshot["d12"] = {
+                    "live_trades": list(result.trades[:cut_idx]),
+                    "strategy_cls": _evo_cls,
+                    "bars": list(_snap_bars),
+                    "min_design_trades": min_design,
+                    "holdout_days": holdout_days,
+                    "point_value": _snap_pv,
+                    "param_overrides": _deployed_constructor_params(_live_r),
+                    "auto_run": auto_run,
+                    "live_count": cut_idx,
+                }
+            if _sample["run_memory"]:
+                _sample_snapshot["memory"] = {
+                    "bot_dir": bot_dir,
+                    "bars": list(_snap_bars),
+                    "holdout_cut": _holdout_cut,
+                    "point_value": _snap_pv,
+                }
+            self._evo_sample_snapshot = _sample_snapshot
+
             preamble = (
                 f"🧬 Bot Evolution — 策略演化計畫\n"
                 f"以下是累積的交易數據與演化適應度評分，請產出一份具體的策略演化計畫。\n"
@@ -7164,7 +7420,7 @@ class BacktestApp:
                 f"4. **演化計畫 Evolution plan** — EXACTLY ONE concrete change: one "
                 f"parameter (state old → new value) OR one structural change. MANDATORY: "
                 f"scan the trade list and estimate \"removes ~N losers, ~M winners\". "
-                f"{plan_sample_rule(cut_idx, len(sent_lines))}\n"
+                f"{_sample_rule}\n"
                 f"5. **驗證與回退 Validation & revert** — how to verify the change "
                 f"(backtest period, which metric must improve by how much) and the "
                 f"condition under which to revert.\n\n"
@@ -7204,12 +7460,9 @@ class BacktestApp:
             _use_grid = auto and grid_search_applies(
                 _evo_cls, _evo_source,
                 self._settings.get("evolution_gate_raw") or {})
-            from src.evolution.structural_lane import lane_config_from_settings
-            _lane_on = bool(
-                lane_config_from_settings(self._settings).get("enabled"))
             launched = False
             if (auto and est <= self._REVIEW_SINGLE_SHOT_CHAR_LIMIT
-                    and auto_run and (structural_only or _lane_on)):
+                    and _sample["launch"]):
                 # The monthly structural turn is a different lane from
                 # the knob grid. It uses the same in-process guard
                 # (guard_held) and the same history append. A class
@@ -7647,7 +7900,11 @@ class BacktestApp:
             def ui(fn, *args):
                 self.root.after(0, fn, *args)
 
+            sample_snapshot = getattr(self, "_evo_sample_snapshot", None)
+            self._evo_sample_snapshot = None
+
             def _worker():
+                nonlocal context
                 from src.evolution.pipeline import (
                     check_candidate_name, plan_unusable_reason,
                     parse_plan_directives, next_candidate_name, run_ab_backtest,
@@ -7826,6 +8083,24 @@ class BacktestApp:
                     )
 
                 try:
+                    refreshed = _refresh_offthread_sample(
+                        context=context,
+                        source_section=source_section,
+                        preamble=preamble,
+                        snapshot=sample_snapshot,
+                    )
+                    for _note in refreshed["notes"]:
+                        ui(self._append_chat, "system", _note)
+                    if refreshed["skip"]:
+                        ui(self._append_chat, "system", refreshed["skip"])
+                        if refreshed["status"]:
+                            ui(self.set_status, refreshed["status"])
+                        if auto_run:
+                            _notify_discord(refreshed["skip"])
+                        _remember(
+                            "skip", "min_design_trades", refreshed["skip"])
+                        return
+                    context = refreshed["context"]
                     # ── Phase 1: grid search, or the evolution plan ──
                     # Eligible knob classes are scored on a pre-registered
                     # grid. The model does not pick the setting. llm_one and
@@ -7850,6 +8125,58 @@ class BacktestApp:
                     _structural_form = ""
                     _structural_codegen_attempts = 0
                     _structural_trial = None
+
+                    # Opt-in TradingAgents 4-stage research orchestrator
+                    # (Phase 2-3: brief -> deep_think patch -> probes/N1/N6/N7 ->
+                    # Bull/Bear critic -> N2 paper-shadow registration; recommend-only).
+                    if (
+                        self._settings.get("evolution_research_team_enabled", False)
+                        and baseline_cls is not None
+                        and strategy_source
+                        and bars
+                    ):
+                        from src.evolution.research_team import (
+                            SHADOW_LEDGER_FILENAME,
+                            ResearchConfig,
+                            ResearchTeamOrchestrator,
+                        )
+                        _rt_orch = ResearchTeamOrchestrator(
+                            self._chat_client,
+                            config=ResearchConfig(
+                                holdout_days=max(14, int(holdout_days or 56)),
+                                point_value=point_value,
+                                capital_base=capital_base,
+                            ),
+                            ultra_mode=bool(self._settings.get("ultra_mode", False)),
+                            shadow_ledger_path=(
+                                os.path.join(bot_dir, SHADOW_LEDGER_FILENAME)
+                                if bot_dir else None
+                            ),
+                            sources_store_dir=(
+                                os.path.join(bot_dir, "evolution_sources")
+                                if bot_dir else None
+                            ),
+                        )
+                        _rt_prop = _rt_orch.run_cycle(
+                            bot_id=display_name or baseline_cls.__name__,
+                            parent_cls=baseline_cls,
+                            parent_source=strategy_source,
+                            bars=bars,
+                            bot_dir=bot_dir,
+                            proposal_mode="patch",
+                        )
+                        _rt_summary = _rt_prop.format_summary()
+                        ui(self._append_chat, "system", _rt_summary)
+                        _notify_discord(_rt_summary)
+                        _remember(
+                            "pass" if _rt_prop.approved else "fail",
+                            reason_kind="research_team",
+                            reason=_rt_summary,
+                            candidate_source=_rt_prop.candidate_source,
+                            candidate_name=_rt_prop.candidate_class_name,
+                        )
+                        return
+
                     # The monthly structural Saturday replaces the grid.
                     # Other runs search the pre-registered knob grid.
                     if (not structural_lane) and grid_search_applies(
