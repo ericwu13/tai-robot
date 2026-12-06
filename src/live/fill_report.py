@@ -28,12 +28,15 @@ qty 1, and a fill time in ``[send-2s, send+90s]``.
 
 from __future__ import annotations
 
+import logging
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from src.market_data.kline_config import SYMBOL_CONFIG, get_near_month_symbol
 from src.utils.log_redact import scrub_ids
+
+logger = logging.getLogger(__name__)
 
 # OnNewData comma-field indices (Capital API 2.13.57, futures TF).
 # Source: the SDK's own example, PythonExample/Reply_Service/Reply.py:
@@ -293,7 +296,16 @@ class RealFillTracker:
         if deal_key in order["deals"]:
             return None
         remaining = int(order["qty"]) - filled
-        take = min(row.qty, remaining) if row.qty > 0 else remaining
+        if row.qty <= 0:
+            # Field [20] read as 0 (or did not parse). Booking the whole
+            # remainder would invent lots; book none and say so.
+            logger.warning(
+                "deal row for seq %s has qty 0 or no readable qty: booked 0 "
+                "of %d remaining (price %s, deal %s)",
+                seq, remaining, price, row.deal_no or "?",
+            )
+            return None
+        take = min(row.qty, remaining)
         order["deals"].add(deal_key)
         order["filled"] = filled + take
         fill = TrackedFill(
