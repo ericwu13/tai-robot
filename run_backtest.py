@@ -1468,6 +1468,7 @@ _APP_LOG_NAMES = (
     "src.live.position_log",
     "src.live.degraded_restart",
     "src.live.leftover_sweep",
+    "src.live.fill_report",
 )
 
 

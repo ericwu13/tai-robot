@@ -316,6 +316,24 @@ def test_late_fill_for_previous_trade_is_rejected():
     assert broker.trades[-1].real_exit_price == 0
 
 
+def test_deal_row_with_zero_or_unreadable_qty_books_nothing(caplog):
+    import logging
+
+    t = RealFillTracker()
+    t.register_order("2315605184242", "entry", bar_index=1, sim_price=43630, qty=2)
+    with caplog.at_level(logging.WARNING, logger="src.live.fill_report"):
+        assert t.on_new_data(make_deal_row(qty="0")) is None
+        assert t.on_new_data(make_deal_row(qty="x", time="10:46:01")) is None
+    warned = [r.getMessage() for r in caplog.records if r.name == "src.live.fill_report"]
+    assert len(warned) == 2 and all("booked 0 of 2 remaining" in m for m in warned)
+    # Nothing was booked: a real 1-lot row still books 1, then 1 more.
+    fill = t.on_new_data(make_deal_row(qty="1", time="10:46:02"))
+    assert fill is not None and fill.qty == 1
+    fill = t.on_new_data(make_deal_row(qty="1", time="10:46:03"))
+    assert fill is not None and fill.qty == 1
+    assert t.on_new_data(make_deal_row(qty="1", time="10:46:04")) is None
+
+
 # ── Discord correction message ──
 
 def test_fill_price_correction_message_shape():
