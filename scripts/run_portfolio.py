@@ -658,6 +658,25 @@ def portfolio_bar_builder_for_replay(builder, symbol: str):
     return BarBuilder(symbol, interval=60)
 
 
+def emit_portfolio_bar(app, coord, bar) -> None:
+    """Feed one built 1m bar, first restoring a partial bar a resubscribe dropped.
+
+    The replay usually rebuilds the dropped bar whole (same dt): then the
+    held copy is discarded. When the first bar after it is later (the
+    replay did not cover it, e.g. the session's last bar before a
+    closed-gap reconnect), the held bar is fed first if the coordinator
+    has not seen its minute.
+    """
+    held = getattr(app, "_portfolio_held_bar", None)
+    if held is not None and bar.dt >= held.dt:
+        app._portfolio_held_bar = None
+        if bar.dt > held.dt:
+            bars = getattr(coord, "_bars_1m", None) or []
+            if not bars or bars[-1].dt < held.dt:
+                coord.on_1m_bar(held)
+    coord.on_1m_bar(bar)
+
+
 def portfolio_tick_request_ok(code) -> bool:
     """The base subscribe test: a code of 3000 or more is a failure."""
     return code is not None and not (code != 0 and code >= 3000)
@@ -687,6 +706,9 @@ def request_portfolio_ticks(app, symbol: str, *, first: bool, retry: int = 0):
         return None
     app._portfolio_history_done = False
     coord.set_suppress_strategy(True)
+    held = getattr(app._portfolio_bar_builder, "current_bar", None)
+    if held is not None:
+        app._portfolio_held_bar = held
     app._portfolio_bar_builder = portfolio_bar_builder_for_replay(
         app._portfolio_bar_builder, symbol)
     try:
@@ -738,10 +760,13 @@ def resubscribe_portfolio_ticks(app, symbol: str, retry: int = 0):
     The base needs ``_live_runner`` and returns None without one, so the
     watchdog's resubscribe, the session-open resubscribe and the
     reconnect all reach this instead. A STOP in progress sends nothing:
-    no ticks, so no new orders.
+    no ticks, so no new orders. Before start_all has taken the book
+    (login's first quote-ready reconnect) nothing is sent either: a bar
+    then would persist net 0 over the saved net. The start subscribes.
     """
     if (getattr(app, "_portfolio_coord", None) is None
-            or getattr(app, "_portfolio_stopping", False)):
+            or getattr(app, "_portfolio_stopping", False)
+            or not getattr(app, "_portfolio_book_taken", False)):
         return None
     return request_portfolio_ticks(app, symbol, first=False, retry=retry)
 
@@ -1190,6 +1215,7 @@ def _run_live_single_skcom(
             self._portfolio_fill_tracker = None
             self._portfolio_reconcile = False
             self._portfolio_book_taken = False
+            self._portfolio_held_bar = None
             self._portfolio_fill_poll_id = None
             self._portfolio_stopping = False
             # Replaced by the process's PortfolioLoopErrors once it exists.
@@ -1270,7 +1296,11 @@ def _run_live_single_skcom(
 
         def _process_ui_queue(self) -> None:
             super()._process_ui_queue()
-            apply_portfolio_account_replies(self, risk_cfg.symbol, rb._taipei_now)
+            # The base UI drain reschedules only after this returns.
+            run_portfolio_guarded(
+                "account replies", apply_portfolio_account_replies,
+                self._portfolio_loop_errors, self, risk_cfg.symbol, rb._taipei_now,
+            )
 
         def _cancel_portfolio_fill_poll(self) -> None:
             if self._portfolio_fill_poll_id:
@@ -1370,7 +1400,7 @@ def _run_live_single_skcom(
                 coord.on_tick(px, qty=qty, bid=b_px, ask=a_px, tick_dt=dt.strftime("%Y-%m-%d %H:%M:%S"))
             bar_1m = self._portfolio_bar_builder.on_tick(tick)
             if bar_1m is not None:
-                coord.on_1m_bar(bar_1m)
+                emit_portfolio_bar(self, coord, bar_1m)
 
     # Same boot as the per-bot headless deploy: process flag, SKCOM COM
     # objects, event sinks, then the app. No COM is EXIT_NO_COM.
@@ -1476,15 +1506,16 @@ def _run_live_single_skcom(
     def _fast_tick():
         # One body run. fast_loop reschedules it, also after a raise.
         if not stop_wait["active"] and (driver._stop_flag or stop_file.exists()):
+            # Flatten first. The sleeves stop, and drop their locks, only
+            # after the flatten is confirmed or the deadline passes.
+            begin_operator_stop(app, coord)
+            stop_wait["active"] = True
+            # Deleted only now: a raise in begin_operator_stop keeps it.
             if stop_file.exists():
                 try:
                     stop_file.unlink()
                 except OSError:
                     pass
-            # Flatten first. The sleeves stop, and drop their locks, only
-            # after the flatten is confirmed or the deadline passes.
-            begin_operator_stop(app, coord)
-            stop_wait["active"] = True
             stop_wait["deadline"] = time.monotonic() + FillPoller.FILL_POLL_TIMEOUT
             pending = getattr(coord, "_pending_order", None) or {}
             stop_wait["seen_seq"] = pending.get("seq")
