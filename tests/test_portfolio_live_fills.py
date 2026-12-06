@@ -706,3 +706,64 @@ def test_boot_registers_com_events_before_the_portfolio_app(monkeypatch):
     assert "app_cls=_PortfolioSkcomApp" in body
     assert "tk.Tk()" not in body
     assert "_teardown(app)" in body
+
+
+def _sleeve_coord(tmp_path, name: str = "s1") -> PortfolioCoordinator:
+    runner = LiveRunner(
+        strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+        log_dir=str(tmp_path / "live"), bot_name=name,
+    )
+    return PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(symbol="TMF00", enable_regime_overlay=False),
+        specs=[SleeveSpec(name, "AlwaysLong1m", execution_mode="real")],
+        sleeves={name: runner},
+        state_dir=tmp_path / "portfolio",
+        execution_mode="paper",
+    )
+
+
+def test_refused_start_leaves_the_other_process_sleeve_files(tmp_path, monkeypatch):
+    from scripts.run_portfolio import begin_portfolio, end_portfolio
+
+    coord = _sleeve_coord(tmp_path)
+    runner = coord.sleeves["s1"]
+    os.makedirs(runner.bot_dir, exist_ok=True)
+    lock = Path(runner._lock_path)
+    session = Path(runner._session_path)
+    lock.write_text("616161", encoding="utf-8")
+    session.write_text('{"held": "by the running process"}', encoding="utf-8")
+    monkeypatch.setattr(
+        LiveRunner, "_pid_alive", staticmethod(lambda pid: int(pid) == 616161),
+    )
+    lifecycle = {"started": False}
+    refusal = begin_portfolio(coord, lifecycle)
+    assert "616161" in refusal
+    assert lifecycle["started"] is False
+    end_portfolio(coord, lifecycle)
+    assert lock.read_text(encoding="utf-8") == "616161"
+    assert session.read_text(encoding="utf-8") == '{"held": "by the running process"}'
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    start = text[text.find("def _start_portfolio"):]
+    assert "begin_portfolio(" in start[:900]
+    assert "EXIT_DEPLOY_REFUSED" in start[:900]
+
+
+def test_exit_before_start_does_not_overwrite_sleeve_sessions(tmp_path):
+    from scripts.run_portfolio import begin_portfolio, end_portfolio
+
+    coord = _sleeve_coord(tmp_path)
+    runner = coord.sleeves["s1"]
+    os.makedirs(runner.bot_dir, exist_ok=True)
+    session = Path(runner._session_path)
+    session.write_text('{"saved": "last run"}', encoding="utf-8")
+    # Login failed: start_all never ran.
+    end_portfolio(coord, {"started": False})
+    assert session.read_text(encoding="utf-8") == '{"saved": "last run"}'
+    assert not os.path.isfile(runner._lock_path)
+
+    lifecycle = {"started": False}
+    assert begin_portfolio(coord, lifecycle) == ""
+    assert lifecycle["started"] is True
+    assert os.path.isfile(runner._lock_path)
+    end_portfolio(coord, lifecycle)
+    assert not os.path.isfile(runner._lock_path)

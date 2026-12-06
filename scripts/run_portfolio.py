@@ -290,6 +290,37 @@ def service_operator_stop(coord, *, now: float, deadline: float) -> str:
     return "done"
 
 
+def begin_portfolio(coord, lifecycle: dict, *, broker_net_qty: int | None = None) -> str:
+    """``start_all``. Returns "" or the refusal text.
+
+    ``lifecycle["started"]`` says whether exit may stop the sleeves. A
+    refusal is checked before any lock is taken, so the sleeve files
+    belong to the other live process and stay untouched.
+    """
+    from src.portfolio.coordinator import PortfolioStartRefused
+
+    lifecycle["started"] = True
+    try:
+        if broker_net_qty is None:
+            coord.start_all()
+        else:
+            coord.start_all(broker_net_qty=int(broker_net_qty), oi_known=True)
+    except PortfolioStartRefused as exc:
+        lifecycle["started"] = False
+        return str(exc)
+    return ""
+
+
+def end_portfolio(coord, lifecycle: dict) -> None:
+    """Exit keeps the position. Nothing is saved or released before a start.
+
+    ``LiveRunner.stop`` writes session.json from memory and deletes .lock.
+    Before ``start_all`` no session was restored and no lock is ours.
+    """
+    if lifecycle.get("started"):
+        coord.stop_all(keep_position=True)
+
+
 def portfolio_broker_net(monitor, symbol: str) -> int:
     from src.live.account_monitor import FUTURES_OI_MARKET
 
@@ -848,17 +879,27 @@ def _run_live_single_skcom(
         coord.on_regime_poll()
         root.after(30_000, _slow_tick)
 
+    lifecycle = {"started": False}
+
     def _start_portfolio():
         n_reloaded = coord.reload_saved_bars()
         if n_reloaded > 0:
             rb._log(f"[PORTFOLIO] Reloaded {n_reloaded} saved 1m bars across sleeves")
-        if mode_override == "auto":
-            coord.start_all(
-                broker_net_qty=portfolio_broker_net(app._account_monitor, risk_cfg.symbol),
-                oi_known=True,
+        broker_net = (
+            portfolio_broker_net(app._account_monitor, risk_cfg.symbol)
+            if mode_override == "auto" else None
+        )
+        try:
+            refusal = begin_portfolio(coord, lifecycle, broker_net_qty=broker_net)
+        except Exception as exc:
+            driver.finish(
+                EXIT_DEPLOY_REFUSED,
+                f"portfolio start failed: [{type(exc).__name__}] {exc}",
             )
-        else:
-            coord.start_all()
+            return
+        if refusal:
+            driver.finish(EXIT_DEPLOY_REFUSED, f"portfolio start refused: {refusal}")
+            return
         if not app.subscribe_portfolio_ticks():
             driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
             return
@@ -904,7 +945,7 @@ def _run_live_single_skcom(
         app._live_tick_active = False
         try:
             # Crash / mainloop exit keeps the position. Only the STOP file flattens.
-            coord.stop_all(keep_position=True)
+            end_portfolio(coord, lifecycle)
         finally:
             # LeaveMonitor, COM release and root.destroy, as headless deploy.
             _teardown(app)
