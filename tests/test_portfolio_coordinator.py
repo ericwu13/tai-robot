@@ -1937,19 +1937,29 @@ class TestMustFixes:
         short_only = tmp_path / "live" / "TMF00_ShortOnly"
         short_only.mkdir()
         (short_only / ".lock").write_text("515151", encoding="utf-8")
-        coord = PortfolioCoordinator(
-            risk_config=PortfolioRiskConfig(symbol="TMF00", enable_regime_overlay=False),
-            specs=[SleeveSpec("sleeve", "AlwaysLong1m", execution_mode="real")],
-            sleeves={"sleeve": runner},
-            state_dir=tmp_path / "portfolio",
-            execution_mode="paper",
-        )
+
+        def _coord(mode: str) -> PortfolioCoordinator:
+            return PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(symbol="TMF00", enable_regime_overlay=False),
+                specs=[SleeveSpec("sleeve", "AlwaysLong1m", execution_mode="real")],
+                sleeves={"sleeve": runner},
+                state_dir=tmp_path / "portfolio",
+                execution_mode=mode,
+            )
+
         monkeypatch.setattr(
             LiveRunner, "_pid_alive", staticmethod(lambda pid: int(pid) == 515151),
         )
         with pytest.raises(PortfolioStartRefused, match="DEPV2|ShortOnly"):
-            coord.start_all()
+            _coord("auto").start_all()
         assert (foreign / ".lock").read_text(encoding="utf-8").strip() == "515151"
+        # Paper sends no order: it runs beside the per-bot fleet, and only
+        # its own sleeve dirs are checked.
+        paper = _coord("paper")
+        assert paper.start_all() == "started"
+        assert (foreign / ".lock").read_text(encoding="utf-8").strip() == "515151"
+        assert (short_only / ".lock").read_text(encoding="utf-8").strip() == "515151"
+        paper.stop_all(keep_position=True)
 
     def test_crash_exit_keeps_position_and_loss_wire_is_in_the_ui_poll(self, tmp_path):
         sent: list[NetOrderIntent] = []

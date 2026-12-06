@@ -554,10 +554,13 @@ class PortfolioCoordinator:
         return roots
 
     def _live_lock_conflict(self) -> str:
-        """Refuse start when any bot dir under the bots root holds a live lock.
+        """Refuse start when a bot dir this start would clash with is locked.
 
-        That includes this portfolio's sleeves and a foreign process such as
-        DEPV2 or ShortOnly in a sibling directory. Checked before acquire.
+        Always this portfolio's own sleeve dirs: two writers in one dir. In
+        auto, also every other dir under the bots root, such as DEPV2 or
+        ShortOnly, because a second live process on the account breaks the
+        net reconcile. Paper sends no order, so it can run beside them.
+        Checked before acquire.
         """
         seen: set[str] = set()
         candidates: list[str] = []
@@ -565,7 +568,8 @@ class PortfolioCoordinator:
             if directory not in seen:
                 seen.add(directory)
                 candidates.append(directory)
-        for root in self._bots_roots():
+        roots = self._bots_roots() if self.execution_mode == "auto" else []
+        for root in roots:
             if not os.path.isdir(root):
                 continue
             for name in sorted(os.listdir(root)):
