@@ -251,11 +251,19 @@ def test_debug_log_failure_does_not_abort(monkeypatch, tmp_path):
 def test_debug_log_opens_under_the_state_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(rb, "_log", lambda *_a, **_k: None)
     monkeypatch.setattr(rb, "_log_debug", lambda *_a, **_k: None)
+    calls: list[str] = []
+    real = rb.enable_reconnect_faulthandler
+
+    def _arm(path):
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(rb, "enable_reconnect_faulthandler", _arm)
     try:
         arm_portfolio_debug_log(tmp_path)
         logs = list(tmp_path.glob("debug_*.log"))
         assert len(logs) == 1
         assert "Session started" in logs[0].read_text(encoding="utf-8")
-        assert (tmp_path / "faulthandler.log").is_file()
+        assert calls == [str(tmp_path)]
     finally:
         rb._close_debug_log()
