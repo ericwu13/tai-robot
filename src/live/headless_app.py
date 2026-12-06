@@ -665,7 +665,10 @@ class BacktestDriver(_Driver):
 
 # ── entry points used by run_bot_cli.py ──
 
-def _boot(policy: HeadlessPolicy, need_com: bool) -> tuple[HeadlessBotApp | None, int]:
+def _boot(policy: HeadlessPolicy, need_com: bool,
+          app_cls=None) -> tuple[HeadlessBotApp | None, int]:
+    """COM, event sinks, then the app. ``app_cls`` is a HeadlessBotApp subclass
+    (the portfolio runner); None is HeadlessBotApp."""
     rb._mark_process_booted()
     rb._init_com()
     if need_com and not rb._com_available:
@@ -674,7 +677,7 @@ def _boot(policy: HeadlessPolicy, need_com: bool) -> tuple[HeadlessBotApp | None
         return None, EXIT_NO_COM
     rb.register_com_events()
     root = tk.Tk()
-    app = HeadlessBotApp(root, policy)
+    app = (app_cls or HeadlessBotApp)(root, policy)
     return app, EXIT_OK
 
 
