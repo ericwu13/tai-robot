@@ -6,6 +6,7 @@ fresh OpenInterest read does. A C reject leaves the net unchanged.
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime
 
@@ -753,3 +754,110 @@ def test_symbol_resolution_error_is_not_swallowed(monkeypatch):
             order_factory=_Order,
             com_available=True,
         )
+
+
+# ── #421: a fill-timeout halt lifts on the order's own late fill ──
+
+
+def _timed_out(tmp_path, *, current: int, target: int, filled_first: bool = False):
+    """Armed order whose fill poll timed out and halted."""
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    calls: list[tuple[str, bool]] = []
+    coord._discord_notify = lambda msg, priority=False: calls.append((msg, priority))
+    coord.current_real_net_qty = current
+    delta = target - current
+    action = "exit" if abs(target) < abs(current) else "entry"
+    coord._arm_pending(SEQ, NetOrderIntent(
+        symbol="TMF00", current_net_qty=current, target_net_qty=target,
+        delta_qty=delta, buy_sell="BUY" if delta > 0 else "SELL", qty=abs(delta),
+        is_risk_reducing=action == "exit", price_hint=41005,
+        reason="rebalance: test",
+    ), _bar().dt)
+    poller = FillPoller(coord.guard, timeout=10)
+    tracker = RealFillTracker()
+    bind_portfolio_rejection(coord, tracker, poller)
+    tracker.register_order(SEQ, action, 0, 41005, qty=abs(delta))
+    poller.start(action, current, com_available=True, order_seq=SEQ)
+    if filled_first:
+        handle_portfolio_new_data(
+            coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=3)
+    poller._start_time = 0
+    assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+    assert coord.guard.halted is True
+    return coord, poller, tracker, calls
+
+
+@pytest.mark.parametrize("current,target", [(0, 1), (1, 0), (0, -1)])
+def test_own_late_fill_then_matching_open_interest_lifts_the_timeout_halt(
+        tmp_path, current, target):
+    coord, poller, tracker, calls = _timed_out(tmp_path, current=current, target=target)
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=7)
+    assert coord.current_real_net_qty == target
+    assert coord._pending_order is None
+    # The fill alone does not lift it: OpenInterest must agree first.
+    assert coord.guard.halted is True
+    assert coord.reconcile_account_net(target, reply_gen=7) is None
+    assert coord.guard.halted is True
+    assert coord.reconcile_account_net(target, reply_gen=8) is True
+    assert coord.guard.halted is False
+    assert any("RECOVERED" in msg and priority for msg, priority in calls)
+    state = tmp_path / "portfolio" / "portfolio_state.json"
+    assert json.loads(state.read_text(encoding="utf-8"))["guard_halted"] is False
+
+
+def test_open_interest_at_the_target_after_a_timeout_lifts_the_halt(tmp_path):
+    coord, _poller, _tracker, calls = _timed_out(tmp_path, current=0, target=1)
+    assert coord.reconcile_account_net(1, reply_gen=5) is True
+    assert coord.current_real_net_qty == 1
+    assert coord.guard.halted is False
+    assert any("RECOVERED" in msg for msg, _p in calls)
+
+
+def test_partial_fill_then_cancel_after_a_timeout_lifts_the_halt(tmp_path):
+    coord, poller, tracker, _calls = _timed_out(
+        tmp_path, current=0, target=2, filled_first=True)
+    assert coord.current_real_net_qty == 1
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord._pending_order is None
+    assert coord.guard.halted is True
+    assert coord.reconcile_account_net(1, reply_gen=4) is True
+    assert coord.guard.halted is False
+
+
+def test_late_fill_after_a_hand_close_stays_halted(tmp_path):
+    coord, poller, tracker, _calls = _timed_out(tmp_path, current=0, target=1)
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=7)
+    # The operator closed the lot by hand after the halt alert.
+    assert coord.reconcile_account_net(0, reply_gen=8) is False
+    assert coord.guard.halted is True
+    reason = coord.guard.halt_reason
+    assert "mismatch" in reason
+    assert coord.reconcile_account_net(1, reply_gen=9) is True
+    assert coord.guard.halted is True
+    assert coord.guard.halt_reason == reason
+
+
+def test_zero_fill_reject_after_a_timeout_stays_halted(tmp_path):
+    coord, poller, tracker, _calls = _timed_out(tmp_path, current=0, target=1)
+    handle_portfolio_new_data(coord, tracker, poller, _cancel_row(SEQ))
+    assert coord.reconcile_account_net(0, reply_gen=8) in (True, None)
+    assert coord.guard.halted is True
+
+
+def test_a_halt_that_was_already_set_is_not_lifted_by_the_late_fill(tmp_path):
+    coord = _coord(tmp_path, lambda intent: SEQ)
+    assert coord.on_1m_bar(_bar()) is not None
+    poller = FillPoller(coord.guard, timeout=10)
+    tracker = RealFillTracker()
+    tracker.register_order(SEQ, "entry", 0, 41005)
+    poller.start("entry", 0, com_available=True, order_seq=SEQ)
+    coord.guard.on_position_unknown("position_unknown: operator check")
+    poller._start_time = 0
+    assert advance_portfolio_fill_poll(coord, poller, now=10)[0] == "timeout"
+    handle_portfolio_new_data(
+        coord, tracker, poller, _deal_row(SEQ, deal="0000000001"), oi_gen=7)
+    assert coord.current_real_net_qty == 1
+    assert coord.reconcile_account_net(1, reply_gen=8) is True
+    assert coord.guard.halted is True

@@ -329,11 +329,15 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
     action = poller.check_poll(now=now)
     if action.type == "timeout":
         result = poller.timeout()
-        if coord.release_unconfirmed_session_flatten(result.order_seq):
-            return "timeout", 0
-        coord.guard.on_position_unknown(
-            f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
-        )
+        was_halted = bool(coord.guard.halted)
+        if not coord.release_unconfirmed_session_flatten(result.order_seq):
+            coord.guard.on_position_unknown(
+                f"{result.action_type} fill not confirmed seq={result.order_seq or '?'}"
+            )
+        if not was_halted:
+            # #421: the order's own late fill, then a matching OpenInterest
+            # read, lifts this halt. A halt that was already there stays.
+            coord.arm_late_fill_recovery(result.order_seq)
         return "timeout", 0
     return "again", int(getattr(action, "delay_ms", 0) or 0)
 
