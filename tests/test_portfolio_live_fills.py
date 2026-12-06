@@ -1171,7 +1171,7 @@ def test_live_stop_flattens_before_it_stops_the_sleeves():
     recon = text[text.find("def _on_reconnected"):]
     assert "not self._portfolio_stopping" in recon[:400]
     assert recon.find("not self._portfolio_stopping") < recon.find(
-        "self.subscribe_portfolio_ticks()")
+        "self._resubscribe_ticks()")
 
 
 def test_every_sleeve_dir_gets_a_live_heartbeat_the_dashboard_reads(tmp_path):
@@ -1541,3 +1541,205 @@ def test_live_auto_start_goes_through_the_one_read_helper():
     assert "_start_account_polling()" not in body
     start = text[text.find("def _start_portfolio"):text.find("def _start_auto_after_book")]
     assert "portfolio_broker_net(" not in start
+
+
+class _Clock:
+    """``time.time`` and live_runner's Taipei clock, moved by hand."""
+
+    def __init__(self, monkeypatch, start: datetime) -> None:
+        import time as _time
+
+        from src.live import live_runner as lr
+
+        self.t = start.replace(tzinfo=lr._TZ_TAIPEI).timestamp()
+        monkeypatch.setattr(_time, "time", lambda: self.t)
+        monkeypatch.setattr(
+            lr, "_taipei_now", lambda: datetime.fromtimestamp(self.t, tz=lr._TZ_TAIPEI))
+
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
+
+
+class _TickBroker:
+    def __init__(self, codes=None) -> None:
+        self.codes = list(codes or [])
+        self.requests: list[str] = []
+
+    def request_stock_list(self, market) -> None:
+        pass
+
+    def request_ticks(self, page, symbol):
+        self.requests.append(symbol)
+        return (self.codes.pop(0) if self.codes else 0, 1)
+
+    def is_quote_connected(self) -> int:
+        return 1
+
+
+class _FeedCoord:
+    def __init__(self) -> None:
+        self.suppressed: list[bool] = []
+
+    def set_suppress_strategy(self, value: bool) -> None:
+        self.suppressed.append(value)
+
+
+class _FeedApp:
+    """The base ``_check_tick_watchdog`` with the portfolio resubscribe."""
+
+    def __init__(self) -> None:
+        import run_backtest as rb
+        from src.live.connection_monitor import ConnectionMonitor
+        from src.live.tick_watchdog import TickWatchdog
+        from src.market_data.bar_builder import BarBuilder
+
+        self._portfolio_coord = _FeedCoord()
+        self._portfolio_stopping = False
+        self._portfolio_history_done = True
+        self._portfolio_bar_builder = BarBuilder("TMF00", interval=60)
+        self._portfolio_tick_com_symbol = "TX00"
+        self._quote_connected = True
+        self._live_tick_active = False
+        self._tick_watchdog = TickWatchdog()
+        self._ticks_requested_at = 0.0
+        self._first_tick_after_request_logged = False
+        self._warn_disconnect_count = 0
+        self._conn_monitor = ConnectionMonitor()
+        self._link_host = None
+        self.root = _AfterRoot()
+        self.drains = 0
+        self.disconnects = 0
+        cls = rb.BacktestApp
+        self._check_tick_watchdog = cls._check_tick_watchdog.__get__(self)
+        self._quote_down_if_resubscribe_disconnected = (
+            cls._quote_down_if_resubscribe_disconnected.__get__(self))
+
+    def _resubscribe_ticks(self, _retry: int = 0):
+        from scripts.run_portfolio import resubscribe_portfolio_ticks
+
+        return resubscribe_portfolio_ticks(self, "TMF00", _retry)
+
+    def _drain_tick_queue(self) -> None:
+        self.drains += 1
+
+    def _on_disconnected(self, *, from_event: bool = False) -> None:
+        self.disconnects += 1
+
+    def _live_log_msg(self, msg, tag="status") -> None:
+        pass
+
+
+def _feed_app(monkeypatch, start: datetime, codes=None):
+    import run_backtest as rb
+
+    clock = _Clock(monkeypatch, start)
+    broker = _TickBroker(codes)
+    monkeypatch.setattr(rb, "_com_available", True)
+    monkeypatch.setattr(rb, "_broker", broker)
+    monkeypatch.setattr(rb, "_log", lambda msg: None)
+    monkeypatch.setattr(rb, "_log_debug", lambda msg: None)
+    return _FeedApp(), clock, broker
+
+
+def _watchdog_step(app, errors=None):
+    from scripts.run_portfolio import (
+        TICK_WATCHDOG_MS, check_portfolio_tick_watchdog, portfolio_loop,
+    )
+
+    return portfolio_loop(
+        "tick watchdog", lambda: check_portfolio_tick_watchdog(app),
+        every_ms=TICK_WATCHDOG_MS, after=app.root.after, alive=lambda: True,
+        on_error=lambda name, exc: (errors if errors is not None else []).append(exc),
+    )
+
+
+def test_silent_feed_resubscribes_then_reconnects_without_resetting_the_clock(monkeypatch):
+    from scripts.run_portfolio import TICK_WATCHDOG_MS, request_portfolio_ticks
+
+    app, clock, broker = _feed_app(monkeypatch, datetime(2026, 12, 7, 10, 0))
+    wd = app._tick_watchdog
+    assert request_portfolio_ticks(app, "TMF00", first=True) == 0
+    started = wd.last_tick_time
+    assert started == clock.t and wd.active is True
+    assert wd.order_symbol == "TM0000"
+    assert app.drains == 1
+    step = _watchdog_step(app)
+    # RequestTicks keeps answering 0, but no tick ever arrives.
+    for _ in range(21):
+        clock.advance(30)
+        step()
+    # The start, then a resubscribe at 5.5 and 8.5 min (3 min cooldown).
+    assert len(broker.requests) == 3
+    assert wd.last_tick_time == started
+    assert app.disconnects == 1       # 10 min: the reconnect
+    assert app.drains == 1            # no second drain loop
+    assert app.root.calls == [(TICK_WATCHDOG_MS, step)] * 21
+
+
+def test_new_session_resubscribes_and_advances_the_clock(monkeypatch):
+    from scripts.run_portfolio import request_portfolio_ticks
+
+    app, clock, broker = _feed_app(monkeypatch, datetime(2026, 12, 7, 13, 40))
+    assert request_portfolio_ticks(app, "TMF00", first=True) == 0
+    clock.advance(80 * 60 + 30)  # 15:00:30, the night open
+    _watchdog_step(app)()
+    assert broker.requests == ["TX00", "TX00"]
+    assert app._tick_watchdog.last_tick_time == clock.t
+    assert app.disconnects == 0
+
+
+def test_stop_sends_no_resubscribe_and_the_watchdog_loop_survives_a_raise(monkeypatch):
+    from scripts.run_portfolio import request_portfolio_ticks, resubscribe_portfolio_ticks
+
+    app, clock, broker = _feed_app(monkeypatch, datetime(2026, 12, 7, 10, 0))
+    assert request_portfolio_ticks(app, "TMF00", first=True) == 0
+    app._portfolio_stopping = True
+    assert resubscribe_portfolio_ticks(app, "TMF00") is None
+    assert broker.requests == ["TX00"]
+    calls: list[int] = []
+    app._check_tick_watchdog = lambda: calls.append(1)
+    step = _watchdog_step(app)
+    step()
+    assert calls == [] and len(app.root.calls) == 1
+
+    app._portfolio_stopping = False
+    errors: list[Exception] = []
+
+    def _boom() -> None:
+        raise RuntimeError("watchdog bug")
+
+    app._check_tick_watchdog = _boom
+    step = _watchdog_step(app, errors)
+    step()
+    step()
+    assert [str(e) for e in errors] == ["watchdog bug", "watchdog bug"]
+    assert len(app.root.calls) == 3
+
+
+def test_a_rejected_resubscribe_retries_on_the_monitor_ladder(monkeypatch):
+    from scripts.run_portfolio import request_portfolio_ticks, resubscribe_portfolio_ticks
+
+    app, clock, broker = _feed_app(monkeypatch, datetime(2026, 12, 7, 10, 0), codes=[0, 3021])
+    assert request_portfolio_ticks(app, "TMF00", first=True) == 0
+    assert resubscribe_portfolio_ticks(app, "TMF00") == 3021
+    delay, retry = app.root.calls[-1]
+    assert delay == app._conn_monitor.RESUBSCRIBE_RETRY_DELAY_S * 1000
+    assert retry() == 0
+    assert len(broker.requests) == 3
+
+
+def test_live_app_overrides_resubscribe_and_runs_the_watchdog_loop():
+    import inspect
+
+    import run_backtest as rb
+
+    base = inspect.signature(rb.BacktestApp._resubscribe_ticks)
+    assert list(base.parameters) == ["self", "_retry"]
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _run_live_single_skcom"):text.find("\ndef main(")]
+    over = body[body.find("def _resubscribe_ticks(self, _retry: int = 0):"):]
+    assert over and "return resubscribe_portfolio_ticks(self, risk_cfg.symbol, _retry)" in over[:300]
+    start = body[body.find("def _start_portfolio"):body.find("def _start_auto_after_book")]
+    assert start.find("app.subscribe_portfolio_ticks()") < start.find(
+        "check_portfolio_tick_watchdog(app)")
+    assert "every_ms=TICK_WATCHDOG_MS" in start

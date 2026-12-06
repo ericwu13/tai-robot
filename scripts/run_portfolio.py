@@ -481,6 +481,127 @@ def portfolio_live_tick(
     return verdict, (int(close) // divisor, int(bid) // divisor, int(ask) // divisor)
 
 
+def portfolio_tick_request_ok(code) -> bool:
+    """The base subscribe test: a code of 3000 or more is a failure."""
+    return code is not None and not (code != 0 and code >= 3000)
+
+
+def request_portfolio_ticks(app, symbol: str, *, first: bool, retry: int = 0):
+    """RequestTicks for the one portfolio feed. The code, or None when not called.
+
+    ``first`` is the start subscription. It starts the watchdog clock and
+    names the order symbol, as the base deploy does (settlement-day
+    close). A resubscribe only records the attempt (``on_resubscribe``
+    and a 30s grace), as the base ``_resubscribe_ticks`` does: a zombie
+    feed that accepts RequestTicks but sends no tick must still climb to
+    the reconnect. A rejected resubscribe retries on the connection
+    monitor's ladder. The drain starts only when it was stopped, so a
+    resubscribe does not add a second drain loop.
+    """
+    import time
+
+    import run_backtest as rb
+
+    coord = getattr(app, "_portfolio_coord", None)
+    if coord is None:
+        return None
+    if first and (not rb._com_available or not app._quote_connected):
+        rb._log("[PORTFOLIO] Cannot subscribe: COM not available or quote not connected")
+        return None
+    app._portfolio_history_done = False
+    coord.set_suppress_strategy(True)
+    app._portfolio_bar_builder.reset_stale_tracking()
+    try:
+        for mkt in (2, 7, 9):
+            rb._broker.request_stock_list(mkt)
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] Commodity reload warning: {exc}")
+    com_symbol = app._portfolio_tick_com_symbol
+    app._ticks_requested_at = time.time()
+    app._first_tick_after_request_logged = False
+    try:
+        res = rb._broker.request_ticks(0, com_symbol)
+        code = res[0] if isinstance(res, (list, tuple)) else res
+        if not portfolio_tick_request_ok(code):
+            rb._log(f"[PORTFOLIO] RequestTicks({com_symbol}) failed: code={code}")
+            retry_action = (
+                None if first else app._conn_monitor.should_retry_resubscribe(retry))
+            if retry_action:
+                rb._log(f"[PORTFOLIO] {retry_action.message}")
+                nxt = retry + 1
+                app.root.after(retry_action.delay_seconds * 1000,
+                               lambda r=nxt: app._resubscribe_ticks(r))
+            return code
+        was_active = bool(app._live_tick_active)
+        app._live_tick_active = True
+        wd = app._tick_watchdog
+        if first:
+            wd.on_tick()
+            wd.order_symbol = rb.resolve_order_symbol(symbol)
+        else:
+            wd.on_resubscribe()
+            wd.set_grace(30)
+        wd.active = True
+        if not was_active:
+            app._drain_tick_queue()
+        rb._log(
+            f"[PORTFOLIO] {'Subscribed' if first else 'Resubscribed'} single SKCOM "
+            f"tick feed: {symbol} (via {com_symbol})"
+        )
+        return code
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] RequestTicks exception: [{type(exc).__name__}] {exc}")
+        return None
+
+
+def resubscribe_portfolio_ticks(app, symbol: str, retry: int = 0):
+    """The portfolio ``_resubscribe_ticks``. Same return as the base.
+
+    The base needs ``_live_runner`` and returns None without one, so the
+    watchdog's resubscribe, the session-open resubscribe and the
+    reconnect all reach this instead. A STOP in progress sends nothing:
+    no ticks, so no new orders.
+    """
+    if (getattr(app, "_portfolio_coord", None) is None
+            or getattr(app, "_portfolio_stopping", False)):
+        return None
+    return request_portfolio_ticks(app, symbol, first=False, retry=retry)
+
+
+# The base checks the tick watchdog on its 30s status poll
+# (``_STATUS_POLL_INTERVAL_S``), which needs ``_live_runner``.
+TICK_WATCHDOG_MS = 30_000
+
+
+def check_portfolio_tick_watchdog(app) -> None:
+    """One base ``_check_tick_watchdog`` pass. None while a STOP is in progress."""
+    if getattr(app, "_portfolio_stopping", False):
+        return
+    app._check_tick_watchdog()
+
+
+def portfolio_loop(name: str, body, *, every_ms: int, after, alive, on_error):
+    """A ``root.after`` loop that a raise does not end.
+
+    ``body`` runs once per call. A raise goes to ``on_error(name, exc)``.
+    The next run is scheduled while ``alive()`` is true, also after a
+    raise. Returns the step; the caller schedules the first run.
+    """
+
+    def _step() -> None:
+        if not alive():
+            return
+        try:
+            body()
+        except Exception as exc:
+            on_error(name, exc)
+        finally:
+            if alive():
+                after(every_ms, _step)
+
+    return _step
+
+
 def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     """One portfolio line through the process notifier. ``priority`` is threaded."""
     if discord is None or not getattr(discord, "enabled", False):
@@ -834,37 +955,13 @@ def _run_live_single_skcom(
             self._portfolio_stopping = False
 
         def subscribe_portfolio_ticks(self) -> bool:
-            """Subscribe ONE SKCOM tick stream for all sleeves."""
-            coord = self._portfolio_coord
-            if coord is None or not rb._com_available or not self._quote_connected:
-                rb._log("[PORTFOLIO] Cannot subscribe: COM not available or quote not connected")
-                return False
-            self._portfolio_history_done = False
-            coord.set_suppress_strategy(True)
-            self._portfolio_bar_builder.reset_stale_tracking()
-            try:
-                for mkt in (2, 7, 9):
-                    rb._broker.request_stock_list(mkt)
-            except Exception as exc:
-                rb._log(f"[PORTFOLIO] Commodity reload warning: {exc}")
-            try:
-                res = rb._broker.request_ticks(0, self._portfolio_tick_com_symbol)
-                code = res[0] if isinstance(res, (list, tuple)) else res
-                if code != 0 and code >= 3000:
-                    rb._log(f"[PORTFOLIO] RequestTicks({self._portfolio_tick_com_symbol}) failed: code={code}")
-                    return False
-                self._live_tick_active = True
-                self._tick_watchdog.on_tick()
-                self._tick_watchdog.active = True
-                self._drain_tick_queue()
-                rb._log(
-                    f"[PORTFOLIO] Subscribed single SKCOM tick feed: "
-                    f"{risk_cfg.symbol} (via {self._portfolio_tick_com_symbol})"
-                )
-                return True
-            except Exception as exc:
-                rb._log(f"[PORTFOLIO] RequestTicks exception: [{type(exc).__name__}] {exc}")
-                return False
+            """Subscribe ONE SKCOM tick stream for all sleeves (the start)."""
+            return portfolio_tick_request_ok(
+                request_portfolio_ticks(self, risk_cfg.symbol, first=True))
+
+        def _resubscribe_ticks(self, _retry: int = 0):
+            # Watchdog, session open and reconnect. The clock is not reset.
+            return resubscribe_portfolio_ticks(self, risk_cfg.symbol, _retry)
 
         def _publish_link_heartbeat(self) -> None:
             # The base reads _live_runner and _trading_mode, which this
@@ -886,7 +983,7 @@ def _run_live_single_skcom(
             # A STOP in progress stays frozen: no ticks, so no new orders.
             if self._portfolio_coord is not None and not self._portfolio_stopping:
                 rb._log("[PORTFOLIO] SKCOM reconnected — resubscribing single tick feed")
-                self.subscribe_portfolio_ticks()
+                self._resubscribe_ticks()
 
         def send_portfolio_net_order(self, intent: NetOrderIntent) -> str | None:
             def _order():
@@ -1015,6 +1112,11 @@ def _run_live_single_skcom(
                 ask=ask,
                 symbol=risk_cfg.symbol,
             )
+            if verdict != "drop":
+                # Base watchdog bookkeeping: the zombie-feed log line and
+                # the IsConnected warn count (a real tick resets both).
+                self._first_tick_after_request_logged = True
+                self._warn_disconnect_count = 0
             if verdict == "transition":
                 self._note_fresh_quote_tick()
                 self._tick_watchdog.on_tick(live=True)
@@ -1087,6 +1189,9 @@ def _run_live_single_skcom(
             raise
 
     coord._discord_notify = _discord_alert
+
+    def _loop_error(name: str, exc: Exception) -> None:
+        rb._log(f"[PORTFOLIO] {name} raised: [{type(exc).__name__}] {exc}")
 
     def _hang_alert(message: str) -> None:
         # Watchdog thread. Same P1 path as the per-bot _start_main_heartbeat.
@@ -1188,6 +1293,11 @@ def _run_live_single_skcom(
         if not app.subscribe_portfolio_ticks():
             driver.finish(EXIT_DEPLOY_REFUSED, "SKCOM RequestTicks subscription failed")
             return
+        root.after(TICK_WATCHDOG_MS, portfolio_loop(
+            "tick watchdog", lambda: check_portfolio_tick_watchdog(app),
+            every_ms=TICK_WATCHDOG_MS, after=root.after,
+            alive=lambda: driver.exit_code is None, on_error=_loop_error,
+        ))
         try:
             portfolio_discord_alert(
                 getattr(rb, "_discord", None),
