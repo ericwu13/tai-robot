@@ -354,8 +354,12 @@ class PortfolioCoordinator:
                 self._broker_loss_today = int(loss)
                 self._broker_loss_day_key = str(raw.get("broker_loss_day_key") or "")
                 self.guard._last_net_pnl = self._broker_loss_today
+                # Master pauses on a loss reading only for semi_auto/auto
+                # (run_backtest.py 13919-13937). Paper is roll_day only
+                # (13964-13969), so a restart must not come back paused.
                 if (
-                    self.guard.daily_loss_limit > 0
+                    self.execution_mode in ("semi_auto", "auto")
+                    and self.guard.daily_loss_limit > 0
                     and self._broker_loss_today < -self.guard.daily_loss_limit
                 ):
                     self.guard.paused = True

@@ -1012,26 +1012,55 @@ class TestMustFixes:
         assert child.guard.paused is False
         child.stop_all(keep_position=True)
 
-        carried, _ = _make("auto", "carried")
-        assert carried.note_broker_loss(-20_001, day_key=key) is True
-        paper_sent: list[NetOrderIntent] = []
-        paper = PortfolioCoordinator(
-            risk_config=carried.risk_cfg,
-            specs=[SleeveSpec("paper", "AlwaysLong1m", execution_mode="real")],
-            sleeves={"paper": LiveRunner(
-                strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
-                log_dir=str(tmp_path / "live" / "paper"), bot_name="paper",
-            )},
-            state_dir=carried.state_dir,
-            execution_mode="paper",
-        )
-        assert paper.guard.paused is True
-        paper.start_all()
-        _bars(paper, paper_sent)
-        # Still past the limit. Master paper does not re-pause.
-        assert paper.note_broker_loss(-20_001, day_key=nxt) is False
+    def test_paper_restore_keeps_the_loss_figure_but_not_the_pause(self, tmp_path):
+        """Paper does not rebuild a pause from a saved loss.
+
+        Master pauses on a reading only for semi_auto/auto
+        (``run_backtest.py`` 13919-13937). Paper is ``roll_day`` only
+        (13964-13969).
+        """
+        from src.live.trading_guard import trading_day_key
+
+        when = datetime(2026, 12, 3, 10, 0)
+        key = trading_day_key(when)
+        state = tmp_path / "portfolio"
+
+        def _make(mode: str, name: str) -> PortfolioCoordinator:
+            return PortfolioCoordinator(
+                risk_config=PortfolioRiskConfig(
+                    symbol="TMF00", point_value=10, daily_loss_limit_ntd=20_000,
+                    enable_regime_overlay=False,
+                ),
+                specs=[SleeveSpec(name, "AlwaysLong1m", execution_mode="real")],
+                sleeves={name: LiveRunner(
+                    strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+                    log_dir=str(tmp_path / "live" / name), bot_name=name,
+                )},
+                state_dir=state,
+                execution_mode=mode,
+            )
+
+        seed = _make("auto", "seed")
+        assert seed.note_broker_loss(-20_001, day_key=key) is True
+        paper = _make("paper", "paper")
         assert paper.guard.paused is False
+        assert paper._broker_loss_today == -20_001
+        assert paper._broker_loss_day_key == key
+        paper.start_all()
+        opened = paper.on_1m_bar(
+            Bar("TMF00", when, 41000, 41010, 40990, 41005, 50, 60), now=when,
+        )
+        assert opened is not None and opened.buy_sell == "BUY"
+        auto = _make("auto", "auto")
+        assert auto.guard.paused is True
+        assert auto._broker_loss_today == -20_001
+        auto.start_all()
+        later = datetime(2026, 12, 3, 10, 1)
+        assert auto.on_1m_bar(
+            Bar("TMF00", later, 41000, 41010, 40990, 41005, 40, 60), now=later,
+        ) is None
         paper.stop_all(keep_position=True)
+        auto.stop_all(keep_position=True)
 
     def test_pending_target_net_survives_init(self, tmp_path):
         box: dict = {}
