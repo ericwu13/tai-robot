@@ -590,6 +590,23 @@ def portfolio_live_tick(
     return verdict, (int(close) // divisor, int(bid) // divisor, int(ask) // divisor)
 
 
+def portfolio_bar_builder_for_replay(builder, symbol: str):
+    """The bar builder a (re)subscription feeds.
+
+    RequestTicks replays the session. A partial bar held from before the
+    gap would be closed by the first replay tick as a short bar, and
+    ``on_1m_bar`` then drops the full replayed bar with the same time
+    (#98). The partial bar is dropped instead; the replay rebuilds it
+    whole. With no partial bar only the out-of-order guard resets (#78).
+    """
+    from src.market_data.bar_builder import BarBuilder
+
+    if builder is not None and builder.current_bar is None:
+        builder.reset_stale_tracking()
+        return builder
+    return BarBuilder(symbol, interval=60)
+
+
 def portfolio_tick_request_ok(code) -> bool:
     """The base subscribe test: a code of 3000 or more is a failure."""
     return code is not None and not (code != 0 and code >= 3000)
@@ -619,7 +636,8 @@ def request_portfolio_ticks(app, symbol: str, *, first: bool, retry: int = 0):
         return None
     app._portfolio_history_done = False
     coord.set_suppress_strategy(True)
-    app._portfolio_bar_builder.reset_stale_tracking()
+    app._portfolio_bar_builder = portfolio_bar_builder_for_replay(
+        app._portfolio_bar_builder, symbol)
     try:
         for mkt in (2, 7, 9):
             rb._broker.request_stock_list(mkt)

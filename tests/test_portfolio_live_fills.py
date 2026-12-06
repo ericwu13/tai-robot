@@ -1621,13 +1621,13 @@ class _FeedCoord:
 class _FeedApp:
     """The base ``_check_tick_watchdog`` with the portfolio resubscribe."""
 
-    def __init__(self) -> None:
+    def __init__(self, coord=None) -> None:
         import run_backtest as rb
         from src.live.connection_monitor import ConnectionMonitor
         from src.live.tick_watchdog import TickWatchdog
         from src.market_data.bar_builder import BarBuilder
 
-        self._portfolio_coord = _FeedCoord()
+        self._portfolio_coord = coord if coord is not None else _FeedCoord()
         self._portfolio_stopping = False
         self._portfolio_history_done = True
         self._portfolio_bar_builder = BarBuilder("TMF00", interval=60)
@@ -1663,7 +1663,7 @@ class _FeedApp:
         pass
 
 
-def _feed_app(monkeypatch, start: datetime, codes=None):
+def _feed_app(monkeypatch, start: datetime, codes=None, coord=None):
     import run_backtest as rb
 
     clock = _Clock(monkeypatch, start)
@@ -1672,7 +1672,7 @@ def _feed_app(monkeypatch, start: datetime, codes=None):
     monkeypatch.setattr(rb, "_broker", broker)
     monkeypatch.setattr(rb, "_log", lambda msg: None)
     monkeypatch.setattr(rb, "_log_debug", lambda msg: None)
-    return _FeedApp(), clock, broker
+    return _FeedApp(coord), clock, broker
 
 
 def _watchdog_step(app, errors=None):
@@ -1760,6 +1760,43 @@ def test_a_rejected_resubscribe_retries_on_the_monitor_ladder(monkeypatch):
     assert delay == app._conn_monitor.RESUBSCRIBE_RETRY_DELAY_S * 1000
     assert retry() == 0
     assert len(broker.requests) == 3
+
+
+def test_reconnect_mid_bar_keeps_the_full_replayed_bar(tmp_path, monkeypatch):
+    from scripts.run_portfolio import request_portfolio_ticks, resubscribe_portfolio_ticks
+    from src.market_data.models import Tick
+
+    coord = _coord(tmp_path, lambda intent: None)
+    app, _clock, _broker = _feed_app(
+        monkeypatch, datetime(2026, 12, 7, 10, 4), coord=coord)
+    assert request_portfolio_ticks(app, "TMF00", first=True) == 0
+
+    def tick(h, m, s, px):
+        return Tick(symbol="TMF00", dt=datetime(2026, 12, 7, h, m, s), price=px,
+                    qty=1, bid=px - 1, ask=px + 1, simulate=False)
+
+    def feed(t):
+        # The tail of _on_com_tick: the builder is read on every tick.
+        bar = app._portfolio_bar_builder.on_tick(t)
+        if bar is not None:
+            coord.on_1m_bar(bar, now=bar.dt)
+
+    # The feed drops with one tick of the 10:05 bar built.
+    for t in (tick(10, 4, 10, 100), tick(10, 4, 50, 101), tick(10, 5, 5, 102)):
+        feed(t)
+    assert app._portfolio_bar_builder.current_bar is not None
+    assert resubscribe_portfolio_ticks(app, "TMF00") == 0
+    # RequestTicks replays the session from its start.
+    for t in (tick(10, 4, 10, 100), tick(10, 4, 50, 101), tick(10, 5, 5, 102),
+              tick(10, 5, 30, 150), tick(10, 5, 59, 90), tick(10, 6, 1, 110),
+              tick(10, 7, 0, 111)):
+        feed(t)
+    bars = {b.dt.strftime("%H:%M"): (b.open, b.high, b.low, b.close, b.volume)
+            for b in coord._bars_1m}
+    assert bars["10:04"] == (100, 101, 100, 101, 2)
+    assert bars["10:05"] == (102, 150, 90, 90, 3)
+    assert bars["10:06"] == (110, 110, 110, 110, 1)
+    coord.stop_all(keep_position=True)
 
 
 def test_live_app_overrides_resubscribe_and_runs_the_watchdog_loop():
