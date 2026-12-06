@@ -548,7 +548,7 @@ def _run_live_single_skcom(
     from src.live.fill_poller import FillPoller
     from src.live.fill_report import RealFillTracker
     from src.live.headless import EXIT_DEPLOY_REFUSED, EXIT_LOGIN, EXIT_OK, HeadlessPolicy
-    from src.live.headless_app import HeadlessBotApp, _Driver
+    from src.live.headless_app import HeadlessBotApp, _boot, _Driver, _teardown
     from src.market_data.bar_builder import BarBuilder
     from src.market_data.models import Tick
     from src.utils.time_utils import combine_sk_datetime
@@ -558,8 +558,9 @@ def _run_live_single_skcom(
     tick_com_symbol = sym_cfg.get("tick_symbol", risk_cfg.symbol)
 
     class _PortfolioSkcomApp(HeadlessBotApp):
-        def __init__(self, root: tk.Tk):
-            super().__init__(root, policy=HeadlessPolicy(allow_existing_position=False))
+        def __init__(self, root: tk.Tk, policy: HeadlessPolicy | None = None):
+            super().__init__(
+                root, policy=policy or HeadlessPolicy(allow_existing_position=False))
             self._portfolio_coord: PortfolioCoordinator | None = None
             self._portfolio_bar_builder = BarBuilder(risk_cfg.symbol, interval=60)
             self._portfolio_tick_com_symbol = tick_com_symbol
@@ -759,8 +760,15 @@ def _run_live_single_skcom(
             if bar_1m is not None:
                 coord.on_1m_bar(bar_1m)
 
-    root = tk.Tk()
-    app = _PortfolioSkcomApp(root)
+    # Same boot as the per-bot headless deploy: process flag, SKCOM COM
+    # objects, event sinks, then the app. No COM is EXIT_NO_COM.
+    app, boot_code = _boot(
+        HeadlessPolicy(allow_existing_position=False), need_com=True,
+        app_cls=_PortfolioSkcomApp,
+    )
+    if app is None:
+        return boot_code
+    root = app.root
     from src.live.loss_baseline import DailyLossBaseline
     app._portfolio_loss_baseline = DailyLossBaseline(
         str(Path(opts["state_dir"]) / "loss_baseline.json"),
@@ -772,11 +780,15 @@ def _run_live_single_skcom(
     except Exception:
         pass
     driver = _Driver(app)
-    coord = build_coordinator_from_config(
-        config_path,
-        mode_override=mode_override,
-        net_broker_executor=app.send_portfolio_net_order if mode_override == "auto" else None,
-    )
+    try:
+        coord = build_coordinator_from_config(
+            config_path,
+            mode_override=mode_override,
+            net_broker_executor=app.send_portfolio_net_order if mode_override == "auto" else None,
+        )
+    except Exception:
+        _teardown(app)
+        raise
     app._portfolio_coord = coord
     app._portfolio_fill_poller = FillPoller(coord.guard)
     app._portfolio_fill_tracker = RealFillTracker()
@@ -890,8 +902,12 @@ def _run_live_single_skcom(
         root.mainloop()
     finally:
         app._live_tick_active = False
-        # Crash / mainloop exit keeps the position. Only the STOP file flattens.
-        coord.stop_all(keep_position=True)
+        try:
+            # Crash / mainloop exit keeps the position. Only the STOP file flattens.
+            coord.stop_all(keep_position=True)
+        finally:
+            # LeaveMonitor, COM release and root.destroy, as headless deploy.
+            _teardown(app)
     return int(driver.exit_code or 0)
 
 

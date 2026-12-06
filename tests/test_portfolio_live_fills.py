@@ -638,3 +638,71 @@ def test_symbol_resolution_error_is_not_swallowed(monkeypatch):
             order_factory=_Order,
             com_available=True,
         )
+
+
+# ── live process wiring (#424) ───────────────────────────────────────
+
+def _write_cfg(tmp_path) -> Path:
+    cfg = tmp_path / "portfolio.yaml"
+    cfg.write_text(
+        "portfolio:\n"
+        "  symbol: TMF00\n"
+        f"  log_dir: \"{(tmp_path / 'live').as_posix()}\"\n"
+        f"  state_dir: \"{(tmp_path / 'state').as_posix()}\"\n"
+        "sleeves:\n"
+        "  - id: s1\n"
+        "    strategy: AlwaysLong1m\n"
+        "    mode: real\n",
+        encoding="utf-8",
+    )
+    return cfg
+
+
+def test_live_run_boots_com_and_exits_no_com_without_it(tmp_path, monkeypatch):
+    import run_backtest as rb
+    from scripts.run_portfolio import _run_live_single_skcom
+    from src.live.headless import EXIT_NO_COM
+
+    calls: list[str] = []
+    monkeypatch.setattr(rb, "_mark_process_booted", lambda: calls.append("booted"))
+    monkeypatch.setattr(rb, "_init_com", lambda: calls.append("init_com"))
+    monkeypatch.setattr(rb, "_com_available", False)
+    monkeypatch.setattr(rb, "register_com_events", lambda: calls.append("events"))
+    assert _run_live_single_skcom(_write_cfg(tmp_path), "paper") == EXIT_NO_COM
+    assert calls == ["booted", "init_com"]
+
+
+def test_boot_registers_com_events_before_the_portfolio_app(monkeypatch):
+    import run_backtest as rb
+    import src.live.headless_app as ha
+    from src.live.headless import EXIT_OK, HeadlessPolicy
+
+    calls: list[str] = []
+
+    def _init() -> None:
+        calls.append("init_com")
+        monkeypatch.setattr(rb, "_com_available", True)
+
+    class _Root:
+        pass
+
+    class _App:
+        def __init__(self, root, policy) -> None:
+            calls.append("app")
+            self.root = root
+            self.policy = policy
+
+    monkeypatch.setattr(rb, "_mark_process_booted", lambda: calls.append("booted"))
+    monkeypatch.setattr(rb, "_init_com", _init)
+    monkeypatch.setattr(rb, "register_com_events", lambda: calls.append("events"))
+    monkeypatch.setattr(ha.tk, "Tk", lambda: calls.append("tk") or _Root())
+    policy = HeadlessPolicy(allow_existing_position=False)
+    app, code = ha._boot(policy, need_com=True, app_cls=_App)
+    assert code == EXIT_OK
+    assert isinstance(app, _App) and app.policy is policy
+    assert calls == ["booted", "init_com", "events", "tk", "app"]
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _run_live_single_skcom"):]
+    assert "app_cls=_PortfolioSkcomApp" in body
+    assert "tk.Tk()" not in body
+    assert "_teardown(app)" in body
