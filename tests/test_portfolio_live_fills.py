@@ -1367,3 +1367,177 @@ def test_a_halt_that_was_already_set_is_not_lifted_by_the_late_fill(tmp_path):
     assert coord.current_real_net_qty == 1
     assert coord.reconcile_account_net(1, reply_gen=8) is True
     assert coord.guard.halted is True
+
+
+# ── #424 review: start, watchdog, alerts, STOP ──
+
+
+class _AfterRoot:
+    """``root.after`` that records each call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, object]] = []
+        self.cancelled: list[str] = []
+
+    def after(self, ms, fn=None, *args):
+        self.calls.append((int(ms), fn))
+        return f"after#{len(self.calls)}"
+
+    def after_cancel(self, after_id) -> None:
+        self.cancelled.append(after_id)
+
+    def quit(self) -> None:
+        pass
+
+
+def _oi_row(product: str = "TM0000", side: str = "B", qty: int = 1) -> str:
+    # OnOpenInterest: market, account, product, side, qty, daytrade, avg, fee, tax, ...
+    return f"TF,F000001,{product},{side},{qty},0,41000,0,0,0"
+
+
+class _OiBroker:
+    """GetOpenInterestGW: replies are queued for the query that asked."""
+
+    def __init__(self, app, rows, codes=None) -> None:
+        self.app = app
+        self.rows = list(rows)
+        self.codes = list(codes or [])
+        self.oi_calls = 0
+        self.rights_calls = 0
+
+    def get_open_interest(self, user_id, account, currency):
+        self.oi_calls += 1
+        code = self.codes.pop(0) if self.codes else 0
+        if code == 0:
+            gen = self.app._account_monitor.oi_query_generation
+            for row in self.rows + ["##"]:
+                self.app._ui_rows.append((gen, row))
+        return code
+
+    def get_future_rights(self, user_id, account, currency):
+        self.rights_calls += 1
+        return 0
+
+
+class _BookApp:
+    """The base account query and poll, on a real AccountMonitor."""
+
+    def __init__(self) -> None:
+        import run_backtest as rb
+
+        self._account_monitor = AccountMonitor()
+        self.root = _AfterRoot()
+        self._real_account_poll_id = None
+        self._logged_in = True
+        self._futures_account = "F000001"
+        self.login_user_var = type("V", (), {"get": staticmethod(lambda: "user")})()
+        self._portfolio_reconcile = False
+        self._ui_rows: list[tuple[int, str]] = []
+        cls = rb.BacktestApp
+        self._query_real_account = cls._query_real_account.__get__(self)
+        self._start_account_polling = cls._start_account_polling.__get__(self)
+        self._stop_account_polling = cls._stop_account_polling.__get__(self)
+        self._wait_oi_snapshot_blocking = cls._wait_oi_snapshot_blocking.__get__(self)
+
+    def _position_log(self, *args, **kwargs) -> None:
+        pass
+
+    def _account_query_blocked(self) -> bool:
+        return False
+
+    def _process_ui_queue(self) -> None:
+        # OnOpenInterest replies, each tagged with the query it answers.
+        while self._ui_rows:
+            gen, row = self._ui_rows.pop(0)
+            self._account_monitor.apply_open_interest(row, generation=gen)
+
+
+def _book_app(monkeypatch, rows, codes=None):
+    import run_backtest as rb
+
+    app = _BookApp()
+    broker = _OiBroker(app, rows, codes)
+    monkeypatch.setattr(rb, "_com_available", True)
+    monkeypatch.setattr(rb, "skO", object())
+    monkeypatch.setattr(rb, "_broker", broker)
+    monkeypatch.setattr(rb, "_log", lambda msg: None)
+    return app, broker
+
+
+def _saved_net_coord(tmp_path, saved_net: int) -> PortfolioCoordinator:
+    state = tmp_path / "portfolio"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "portfolio_state.json").write_text(json.dumps(
+        {"current_real_net_qty": saved_net, "guard_halted": False}), encoding="utf-8")
+    runner = LiveRunner(
+        strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+        log_dir=str(tmp_path / "live"), bot_name="sleeve",
+    )
+    return PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", point_value=10, max_net_lots=2, enable_regime_overlay=False),
+        specs=[SleeveSpec("sleeve", "AlwaysLong1m", family="pullback_long",
+                          execution_mode="real")],
+        sleeves={"sleeve": runner}, state_dir=state, execution_mode="auto",
+        net_broker_executor=lambda intent: "S1",
+    )
+
+
+@pytest.mark.parametrize("saved_net,broker_rows,broker_net,expect", [
+    # A restart holding +1 resumes. It used to halt (broker read as 0).
+    (1, [_oi_row()], 1, ("resumed", False, 1)),
+    # Broker +1 against a saved 0 halts. It used to resume as flat.
+    (0, [_oi_row()], 1, ("halted", True, 0)),
+    (0, ["001,no data"], 0, ("resumed", False, 0)),
+])
+def test_auto_start_reads_the_broker_net_before_the_first_account_poll(
+        tmp_path, monkeypatch, saved_net, broker_rows, broker_net, expect):
+    from scripts.run_portfolio import ACCOUNT_POLL_MS, start_auto_after_book
+
+    app, broker = _book_app(monkeypatch, broker_rows)
+    coord = _saved_net_coord(tmp_path, saved_net)
+    seen: list[int] = []
+    results: list[str] = []
+
+    def _start(net: int) -> None:
+        # The book in hand when start_all runs: no second query yet.
+        assert broker.oi_calls == 1
+        seen.append(net)
+        results.append(coord.start_all(broker_net_qty=net, oi_known=True))
+
+    start_auto_after_book(app, "TMF00", refuse=pytest.fail, start=_start)
+    assert seen == [broker_net]
+    assert (results[0], coord.guard.halted, coord.current_real_net_qty) == expect
+    assert app._portfolio_reconcile is True
+    # The first poll is one period out, under the id the base cancels.
+    assert app.root.calls == [(ACCOUNT_POLL_MS, app._start_account_polling)]
+    assert app._real_account_poll_id == "after#1"
+    assert broker.oi_calls == 1
+    app.root.calls[0][1]()
+    assert broker.oi_calls == 2
+    assert app.root.calls[-1] == (30_000, app._start_account_polling)
+    app._stop_account_polling()
+    assert app.root.cancelled[-1] == "after#2"
+    coord.stop_all(keep_position=True)
+
+
+def test_auto_start_without_an_open_interest_reply_is_refused(monkeypatch):
+    import run_backtest as rb
+    from scripts.run_portfolio import start_auto_after_book
+
+    app, broker = _book_app(monkeypatch, [])
+    broker.get_open_interest = lambda *a: 0  # accepted, but no reply comes
+    monkeypatch.setattr(rb, "OI_SNAPSHOT_TIMEOUT_S", 0.0)
+    refused: list[str] = []
+    start_auto_after_book(app, "TMF00", refuse=refused.append, start=pytest.fail)
+    assert refused and "not received" in refused[0]
+    assert app.root.calls == [] and app._portfolio_reconcile is False
+
+
+def test_live_auto_start_goes_through_the_one_read_helper():
+    text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+    body = text[text.find("def _start_auto_after_book"):text.find("def _wait_account")]
+    assert "start_auto_after_book(" in body
+    assert "_start_account_polling()" not in body
+    start = text[text.find("def _start_portfolio"):text.find("def _start_auto_after_book")]
+    assert "portfolio_broker_net(" not in start

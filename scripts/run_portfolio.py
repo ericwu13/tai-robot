@@ -364,6 +364,32 @@ def portfolio_broker_net(monitor, symbol: str) -> int:
         portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET) or 0)
 
 
+# The base account poll period (``_start_account_polling``).
+ACCOUNT_POLL_MS = 30_000
+
+
+def start_auto_after_book(app, symbol: str, *, refuse, start) -> None:
+    """Query the book, read the broker net, then start auto with it.
+
+    The net is read before anything can start another OpenInterest
+    query: ``begin_oi_query`` clears the positions, so a read after the
+    first account poll is always 0. The first poll runs one period later,
+    not right behind this query (Capital answers back-to-back queries
+    with 1019). ``refuse(reason)`` ends the run; ``start(broker_net)``
+    runs start_all.
+    """
+    app._query_real_account()
+    app._wait_oi_snapshot_blocking()
+    reason = auto_start_block_reason(app._account_monitor, symbol)
+    if reason:
+        refuse(reason)
+        return
+    broker_net = portfolio_broker_net(app._account_monitor, symbol)
+    app._portfolio_reconcile = True
+    app._real_account_poll_id = app.root.after(ACCOUNT_POLL_MS, app._start_account_polling)
+    start(broker_net)
+
+
 def reconcile_fresh_open_interest(coord, monitor, symbol: str):
     """Reconcile only a received snapshot. An empty unread book is not flat."""
     from src.live.account_monitor import FUTURES_OI_MARKET
@@ -1138,14 +1164,11 @@ def _run_live_single_skcom(
 
     lifecycle = {"started": False}
 
-    def _start_portfolio():
+    def _start_portfolio(broker_net: int | None = None):
+        # ``broker_net`` is the pre-start OpenInterest read (auto only).
         n_reloaded = coord.reload_saved_bars()
         if n_reloaded > 0:
             rb._log(f"[PORTFOLIO] Reloaded {n_reloaded} saved 1m bars across sleeves")
-        broker_net = (
-            portfolio_broker_net(app._account_monitor, risk_cfg.symbol)
-            if mode_override == "auto" else None
-        )
         try:
             refusal = begin_portfolio(coord, lifecycle, broker_net_qty=broker_net)
         except Exception as exc:
@@ -1180,16 +1203,12 @@ def _run_live_single_skcom(
     def _start_auto_after_book():
         # Query OpenInterest and FutureRights before any order. The 30s poll
         # is the same ``_start_account_polling`` the GUI deploy uses.
-        app._query_real_account()
-        app._wait_oi_snapshot_blocking()
-        reason = auto_start_block_reason(app._account_monitor, risk_cfg.symbol)
-        if reason:
+        def _refuse(reason: str) -> None:
             rb._log(f"[PORTFOLIO] {reason}")
             driver.finish(EXIT_DEPLOY_REFUSED, reason)
-            return
-        app._portfolio_reconcile = True
-        app._start_account_polling()
-        _start_portfolio()
+
+        start_auto_after_book(
+            app, risk_cfg.symbol, refuse=_refuse, start=_start_portfolio)
 
     def _wait_account():
         if mode_override == "paper":
