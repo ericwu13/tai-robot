@@ -2319,14 +2319,17 @@ class BacktestApp:
         except tk.TclError:
             return True
 
-    def _wait_oi_snapshot_blocking(self) -> None:
+    def _wait_oi_snapshot_blocking(self, *, pump=None) -> None:
         """Poll the UI queue for the OI snapshot without spinning Tk."""
         deadline = time.time() + OI_SNAPSHOT_TIMEOUT_S
         while time.time() < deadline:
             self._process_ui_queue()
             if self._account_monitor.oi_snapshot_received:
                 break
-            time.sleep(0.1)
+            if pump is None:
+                time.sleep(0.1)
+            else:
+                pump()
 
     # ══════════════════════════════════════════════════════════════
     #  CONNECTION MONITORING & RECONNECTION
