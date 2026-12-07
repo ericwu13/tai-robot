@@ -19,6 +19,7 @@ from scripts.dashboard import snapshot
 from scripts.monitor import daily_review
 from scripts.monitor.common import TZ_TPE
 from src.live import headless as hl
+from src.utils import sleeve_book
 from src.utils.sleeve_book import sleeve_view
 
 NOW = datetime(2026, 11, 6, 10, 0, tzinfo=TZ_TPE)
@@ -341,6 +342,57 @@ def test_unreadable_position_does_not_invent_an_entry(tmp_path):
     _book(tmp_path, [_sleeve("frac_core", "real", 1.5)], net=1, avg=44000)
     assert _summary(frac)["trading_mode"] == "auto"
     assert _summary(frac)["position"]["real_entry_price"] == 0
+
+
+def test_quiet_poll_opens_the_book_once(tmp_path, monkeypatch):
+    """Sleeves share one parse; a later poll with the same stat does not open."""
+    short = _session(tmp_path / "TMF00_short_core")
+    paper = _session(tmp_path / "TMF00_paper_shadow", size=0, bot_name="paper_shadow")
+    state = _book(tmp_path, [
+        _sleeve("short_core", "real", -1),
+        _sleeve("paper_shadow", "paper", 0),
+    ], net=-1, avg=44000)
+    calls = []
+    real = sleeve_book.fileio.read_json
+
+    def counting(path):
+        calls.append(os.path.abspath(path))
+        return real(path)
+
+    monkeypatch.setattr(sleeve_book.fileio, "read_json", counting)
+    assert sleeve_view(str(short)).mode == "auto"
+    assert sleeve_view(str(paper)).mode == "paper"
+    assert sleeve_view(str(short)).real_entry == 44000
+    assert len(calls) == 1
+
+    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 5))
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["avg_real_entry_price"] = 43000
+    raw["stats"]["avg_real_entry_price"] = 43000
+    state.write_text(json.dumps(raw), encoding="utf-8")
+    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 5))
+    assert sleeve_view(str(short)).real_entry == 43000
+    assert sleeve_view(str(paper)).mode == "paper"
+    assert len(calls) == 2
+
+
+def test_failed_read_is_not_stuck(tmp_path, monkeypatch):
+    bot = _session(tmp_path / "TMF00_short_core")
+    _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
+    real = sleeve_book.fileio.read_json
+    calls = {"n": 0}
+
+    def flaky(path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        return real(path)
+
+    monkeypatch.setattr(sleeve_book.fileio, "read_json", flaky)
+    assert sleeve_view(str(bot)) is None
+    got = sleeve_view(str(bot))
+    assert got is not None and got.mode == "auto" and got.real_entry == 44000
+    assert calls["n"] == 2
 
 
 def test_unknown_execution_mode_keeps_the_session(tmp_path):
