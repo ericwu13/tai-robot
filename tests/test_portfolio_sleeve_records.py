@@ -1129,3 +1129,71 @@ class TestRecordsNeverBreakTheOrderPath:
         tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
         handle_portfolio_new_data(coord, tracker, None, _deal_row(SEQ, "41012.000000"))
         assert coord.current_real_net_qty == 1
+
+
+class _Scripted(BacktestStrategy):
+    """Acts on the bars its plan names: bar number -> long / short / exit."""
+
+    display_name = "Scripted"
+    kline_type = 0
+    kline_minute = 1
+
+    def __init__(self, plan: dict) -> None:
+        self.plan = dict(plan)
+        self.n = 0
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        self.n += 1
+        act = self.plan.get(self.n)
+        if act == "long" and broker.position_size == 0:
+            broker.entry("L", OrderSide.LONG, qty=1)
+        elif act == "short" and broker.position_size == 0:
+            broker.entry("S", OrderSide.SHORT, qty=1)
+        elif act == "exit" and broker.position_size > 0:
+            broker.close("L", tag="X")
+
+
+class _ScriptedA(_Scripted):
+    display_name = "ScriptedA"
+
+
+class _ScriptedB(_Scripted):
+    display_name = "ScriptedB"
+
+
+class TestCrossSleeveReversal:
+    """Real sleeve A exits long while B enters short on the same bar."""
+
+    def test_close_half_prices_a_and_open_half_prices_b(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"a": _ScriptedA({1: "long", 3: "exit"}),
+                                  "b": _ScriptedB({3: "short"})},
+                       real=("a", "b"), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 0)), now=_at(9, 0))
+        coord.on_1m_bar(_bar(_at(9, 1)), now=_at(9, 1))
+        entry_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(entry_seq, 39000, qty=1, now=_at(9, 2))
+
+        coord.on_1m_bar(_bar(_at(9, 2)), now=_at(9, 2))
+        coord.on_1m_bar(_bar(_at(9, 3)), now=_at(9, 3))
+        assert [(i.buy_sell, i.target_net_qty) for i in sent[1:]] == [("SELL", 0)]
+        close_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(close_seq, 39010, qty=1, now=_at(9, 4))
+
+        coord.on_1m_bar(_bar(_at(9, 4)), now=_at(9, 4))
+        assert [(i.buy_sell, i.target_net_qty) for i in sent[2:]] == [("SELL", -1)]
+        open_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(open_seq, 39020, qty=1, now=_at(9, 5))
+        assert coord.current_real_net_qty == -1
+
+        a = _trades(coord.sleeves["a"])[-1]
+        assert (a["entry_order_seq"], a["exit_order_seq"]) == (entry_seq, close_seq)
+        assert (a["real_entry_price"], a["real_exit_price"]) == (39000, 39010)
+        assert _status(a) == "real"
+        b = _session(coord.sleeves["b"])["broker"]
+        assert b["position_side"] == "SHORT"
+        assert (b["entry_order_seq"], b["real_entry_price"]) == (open_seq, 39020)

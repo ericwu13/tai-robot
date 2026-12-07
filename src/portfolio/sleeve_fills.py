@@ -4,7 +4,8 @@ The coordinator sends one net order for every real sleeve. A sleeve
 trade gets only what is true of it:
 
 * exact: one sleeve's contribution moved, from or to flat (or the close
-  half of a reversal), by the order's whole qty; its contribution is its
+  half of a reversal, where a sleeve opening the other way moves only in
+  the open half), by the order's whole qty; its contribution is its
   whole sim position; and the book before and after the order is the
   sum of the contributions. That sleeve gets the per-bot hooks: the
   order seq when the order is accepted, the deal price when it fills.
@@ -138,9 +139,11 @@ def plan_order_legs(
     """Legs one accepted order moves, and the leg book after it.
 
     ``target_net`` is the order's target and ``plan_target`` the plan's.
-    They differ only for the close half of a reversal, which leaves each
-    reversed sleeve at 0 in the new book so the open that follows is that
-    sleeve's entry.
+    They differ only for the close half of a reversal. It leaves at 0 in
+    the new book each sleeve that reversed, and each sleeve that opened
+    from flat in the new direction (one sleeve exits while another enters
+    the other way), so the open that follows is that sleeve's entry. Such
+    an opening sleeve has not moved in the close half.
     """
     delta = int(target_net) - int(current_net)
     before, after, by_weight = _leg_values(book, now)
@@ -148,18 +151,25 @@ def plan_order_legs(
     sids = sorted(set(before) | set(after))
     moved = [sid for sid in sids if before.get(sid, 0) != after.get(sid, 0)]
 
-    # The book after this order: reversed sleeves stay 0 until their open.
+    # The book after this order: reversed and newly opened sleeves stay 0
+    # until the open half.
     new_pos = dict(now.positions)
     new_entries = dict(now.entries)
     new_weights = None if now.weights is None else dict(now.weights)
+    deferred: set[str] = set()
     if closing_only:
         for sid in sids:
             l0, l1 = before.get(sid, 0), after.get(sid, 0)
-            if l0 and l1 and _sign(l0) != _sign(l1):
+            flips = bool(l0 and l1 and _sign(l0) != _sign(l1))
+            opens = bool(l1 and not l0 and _sign(l1) == _sign(plan_target))
+            if flips or opens:
                 new_pos[sid] = 0
                 new_entries.pop(sid, None)
                 if new_weights is not None:
                     new_weights[sid] = 0
+            if opens:
+                deferred.add(sid)
+    moved = [sid for sid in moved if sid not in deferred]
     if new_weights is not None and sum(new_weights.values()) != int(target_net):
         new_weights = None
     after_book = LegBook(new_pos, new_entries, new_weights)
