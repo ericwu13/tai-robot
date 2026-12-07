@@ -934,6 +934,15 @@ def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     discord.notify(msg, priority=priority)
 
 
+def bind_portfolio_order_notices(coord, alert) -> None:
+    """Order sent / fill notices through the process notifier, not priority.
+
+    The per-bot ``order_sent`` / ``fill_confirmed`` equivalents. Halt and
+    hang alerts keep the priority path.
+    """
+    coord._order_notify = lambda msg: alert(msg, priority=False)
+
+
 def open_portfolio_discord(symbol: str):
     """``rb._discord`` from settings.yaml, the way a headless deploy builds it.
 
@@ -1593,6 +1602,7 @@ def _run_live_single_skcom(
             raise
 
     coord._discord_notify = _discord_alert
+    bind_portfolio_order_notices(coord, _discord_alert)
 
     loop_errors = PortfolioLoopErrors(
         rb._log, rb._log_debug, lambda msg: _discord_alert(msg, priority=True))
