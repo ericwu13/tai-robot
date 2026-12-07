@@ -138,6 +138,9 @@ class _PreStartApp:
     def _process_ui_queue(self) -> None:
         return None
 
+    def _start_account_polling(self) -> None:
+        return None
+
 
 def _wire_broker(monkeypatch) -> _Broker:
     broker = _Broker()
