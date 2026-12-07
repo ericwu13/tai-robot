@@ -74,13 +74,35 @@ def _now_tpe(now: datetime | None = None) -> datetime:
     return now.replace(tzinfo=_TZ_TPE) if now.tzinfo is None else now
 
 
+# Sleeps between os.replace attempts. On Windows a reader holding the
+# target open (the dashboard) fails the replace with WinError 5 for a
+# moment. At most 100 ms in all, short enough for the Tk loop.
+_REPLACE_RETRY_DELAYS_S = (0.02, 0.03, 0.05)
+
+
 def _atomic_write_json(path: str | os.PathLike, data: dict[str, Any]) -> None:
+    """Write via a temp file and ``os.replace``, retried a few times.
+
+    Raises the last ``OSError`` when every attempt fails; the temp file
+    is removed then.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = f"{target}.tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, target)
+    for delay in (*_REPLACE_RETRY_DELAYS_S, None):
+        try:
+            os.replace(tmp, target)
+            return
+        except OSError:
+            if delay is None:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(delay)
 
 
 def _signed_runner_position(runner: LiveRunner) -> int:
@@ -2219,6 +2241,11 @@ class PortfolioCoordinator:
         payload["avg_real_entry_price"] = float(self._avg_real_entry_price)
         try:
             _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
-        except OSError:
-            pass
+        except OSError as exc:
+            # Both: the module log, and on_status, which run_portfolio
+            # routes to rb._log (the process log).
+            msg = (f"[PORTFOLIO] WARNING {STATE_FILENAME} not saved ({exc}); "
+                   "the file on disk is the previous save")
+            logger.warning(msg)
+            self._emit("on_status", msg)
         return snap

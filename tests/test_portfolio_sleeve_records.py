@@ -996,3 +996,62 @@ class TestOrderNotices:
         assert coord._pending_order is not None
         assert coord.note_seq_fill(coord._pending_order["seq"], 39310, qty=1, now=_at(9, 46))
         assert coord.current_real_net_qty == -1
+
+
+class TestStateWriteRetry:
+    """A reader holding portfolio_state.json open fails os.replace on Windows."""
+
+    @staticmethod
+    def _flaky_replace(monkeypatch, failures: int):
+        import src.portfolio.coordinator as coordinator
+
+        real = coordinator.os.replace
+        calls: list[str] = []
+        sleeps: list[float] = []
+
+        def _replace(src, dst):
+            calls.append(str(dst))
+            if len(calls) <= failures:
+                raise PermissionError(13, "Access is denied")
+            real(src, dst)
+
+        monkeypatch.setattr(coordinator.os, "replace", _replace)
+        monkeypatch.setattr(coordinator.time, "sleep", sleeps.append)
+        return calls, sleeps
+
+    def test_a_short_sharing_failure_is_retried(self, tmp_path, monkeypatch):
+        target = tmp_path / STATE_FILENAME
+        calls, sleeps = self._flaky_replace(monkeypatch, failures=2)
+        _atomic_write_json(target, {"current_real_net_qty": -1})
+        assert len(calls) == 3
+        assert sleeps == [0.02, 0.03]
+        assert json.loads(target.read_text(encoding="utf-8")) == {"current_real_net_qty": -1}
+
+    def test_the_retry_is_bounded_and_then_raises(self, tmp_path, monkeypatch):
+        target = tmp_path / STATE_FILENAME
+        _atomic_write_json(target, {"current_real_net_qty": 0})
+        calls, sleeps = self._flaky_replace(monkeypatch, failures=99)
+        with pytest.raises(PermissionError):
+            _atomic_write_json(target, {"current_real_net_qty": -1})
+        assert len(calls) == 4
+        assert sum(sleeps) <= 0.1
+        assert json.loads(target.read_text(encoding="utf-8")) == {"current_real_net_qty": 0}
+        assert [p.name for p in tmp_path.iterdir()] == [STATE_FILENAME]
+
+    def test_persist_state_warns_in_the_process_log(self, tmp_path, monkeypatch, caplog):
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder([]))
+        coord.start_all()
+        coord.persist_state(now=_at(8, 59))
+        before = (tmp_path / "portfolio" / STATE_FILENAME).read_bytes()
+        status: list[str] = []
+        coord.on("on_status", status.append)
+        self._flaky_replace(monkeypatch, failures=99)
+
+        with caplog.at_level("WARNING", logger="src.portfolio.coordinator"):
+            coord.persist_state(now=_at(9, 0))
+
+        warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert any("portfolio_state.json not saved" in m for m in warned)
+        assert any("portfolio_state.json not saved" in m for m in status)
+        assert (tmp_path / "portfolio" / STATE_FILENAME).read_bytes() == before
