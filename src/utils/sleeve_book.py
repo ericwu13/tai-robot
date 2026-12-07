@@ -20,11 +20,14 @@ When they agree nothing changes.
 The sleeve directory is the one the runner already creates:
 ``{portfolio symbol}_{sleeve_id}``. This module does not invent another
 id. The state file is read, never locked or written, from the sleeve
-directory, its parent, or a direct child of that parent (the example
-layout is ``data/live/_portfolio/portfolio_state.json`` next to
-``data/live/TMF00_<sleeve_id>/``). A missing, unreadable, or non-object
-file is ignored. Zero matches or more than one match returns None, and
-the caller keeps the value it already had.
+directory, its parent (the live root), a direct child of the live root,
+or a direct child of the live root's parent. The example layout is
+``data/live/_portfolio/portfolio_state.json`` next to
+``data/live/TMF00_<sleeve_id>/``; production keeps it in
+``data/portfolio_state/portfolio_state.json``, a sibling of
+``data/live``. A missing, unreadable, or non-object file is ignored.
+Zero matches or more than one match returns None, and the caller keeps
+the value it already had.
 
 One fleet snapshot shares one :class:`BookCache`, so N sleeves open the
 file once. ``bot_info`` and the daily-review line pass no cache and
@@ -326,14 +329,17 @@ def _matches(bot_dir: str, book: BookCache) -> list[tuple[dict, dict]]:
         os.path.join(directory, _STATE_NAME),
         os.path.join(parent, _STATE_NAME),
     ]
-    try:
-        children = os.listdir(parent)
-    except OSError:
-        children = []
-    for name in children:
-        child = os.path.join(parent, name)
-        if os.path.isdir(child):
-            candidates.append(os.path.join(child, _STATE_NAME))
+    # Direct children of the live root, then of the live root's parent:
+    # data/live/_portfolio/ and data/portfolio_state/ (production).
+    for root in (parent, os.path.dirname(parent)):
+        try:
+            children = sorted(os.listdir(root))
+        except OSError:
+            children = []
+        for name in children:
+            child = os.path.join(root, name)
+            if os.path.isdir(child):
+                candidates.append(os.path.join(child, _STATE_NAME))
     found: list[tuple[dict, dict]] = []
     seen: set[str] = set()
     for path in candidates:
