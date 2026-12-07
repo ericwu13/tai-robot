@@ -1055,3 +1055,77 @@ class TestStateWriteRetry:
         assert any("portfolio_state.json not saved" in m for m in warned)
         assert any("portfolio_state.json not saved" in m for m in status)
         assert (tmp_path / "portfolio" / STATE_FILENAME).read_bytes() == before
+
+
+def _boom(*_args, **_kwargs):
+    raise RuntimeError("attribution bug")
+
+
+class TestRecordsNeverBreakTheOrderPath:
+    """Sleeve attribution and notices must not raise into an order or a fill."""
+
+    def _short(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        return coord, sent
+
+    def test_an_attribution_failure_still_arms_pending(self, tmp_path, monkeypatch):
+        import src.portfolio.coordinator as coordinator
+
+        coord, sent = self._short(tmp_path)
+        monkeypatch.setattr(coordinator, "plan_order_legs", _boom)
+        status: list[str] = []
+        coord.on("on_status", status.append)
+
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        assert [(i.buy_sell, i.qty) for i in sent] == [("SELL", 1)]
+        assert coord._pending_order is not None
+        assert coord._pending_order["seq"] == "2315627400001"
+        assert coord.guard.fill_pending is True
+        assert any("sleeve attribution failed" in m for m in status)
+
+        # The next bar is gated by the pending order: no second SELL.
+        coord.on_1m_bar(_bar(_at(9, 46)), now=_at(9, 46))
+        coord.rebalance(price_hint=39390, now=_at(9, 46))
+        assert len(sent) == 1
+        assert coord.note_seq_fill("2315627400001", 39310, qty=1, now=_at(9, 47))
+        assert coord.current_real_net_qty == -1 and coord._pending_order is None
+
+    def test_a_fill_price_failure_still_books_and_clears_the_gate(self, tmp_path, monkeypatch):
+        coord, sent = self._short(tmp_path)
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        seq = coord._pending_order["seq"]
+        monkeypatch.setattr(coord, "_price_order_legs", _boom)
+        monkeypatch.setattr(coord, "_notify_fill_confirmed", _boom)
+        assert coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46))
+        assert coord.current_real_net_qty == -1
+        assert coord._pending_order is None and coord.guard.fill_pending is False
+        coord.on_1m_bar(_bar(_at(9, 47)), now=_at(9, 47))
+        assert len(sent) == 1
+
+    def test_a_reject_unwind_failure_still_clears_the_gate(self, tmp_path, monkeypatch):
+        coord, sent = self._short(tmp_path)
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        seq = coord._pending_order["seq"]
+        monkeypatch.setattr(coord, "_unwind_order_legs", _boom)
+        assert coord.note_order_rejected(seq, now=_at(9, 45))
+        assert coord._pending_order is None and coord.guard.fill_pending is False
+        assert coord.current_real_net_qty == 0
+
+    def test_a_late_deal_failure_does_not_escape_the_deal_handler(self, tmp_path, monkeypatch):
+        from scripts.run_portfolio import handle_portfolio_new_data
+        from src.live.fill_report import RealFillTracker
+        from tests.test_portfolio_live_fills import SEQ, _deal_row
+        from tests.test_portfolio_live_fills import _bar as _fill_bar
+        from tests.test_portfolio_live_fills import _coord as _fill_coord
+
+        coord = _fill_coord(tmp_path, lambda intent: SEQ)
+        assert coord.on_1m_bar(_fill_bar()) is not None
+        assert coord.reconcile_account_net(1) is True
+        monkeypatch.setattr(coord, "note_late_deal", _boom)
+        tracker = RealFillTracker()
+        tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+        handle_portfolio_new_data(coord, tracker, None, _deal_row(SEQ, "41012.000000"))
+        assert coord.current_real_net_qty == 1

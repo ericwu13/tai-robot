@@ -1392,7 +1392,7 @@ class PortfolioCoordinator:
             self._book_realized(correction)
         if seg is self._fill_segment:
             self._avg_real_entry_price = new_avg
-        self._price_order_legs(seq, price, fill_dt, moment)
+        self._guarded("sleeve fill price", self._price_order_legs, seq, price, fill_dt, moment)
         self._append_late_fill_log(
             seq, price=price, qty=take, fill_time=_deal_time_text(fill_dt, moment),
             booked=booked, correction=correction,
@@ -1486,7 +1486,7 @@ class PortfolioCoordinator:
         delta = plan.target_net_qty - self.current_real_net_qty
         if delta == 0:
             if self._pending_order is None:
-                self._sync_leg_book(plan)
+                self._guarded("leg book sync", self._sync_leg_book, plan)
             self.persist_state(now=moment)
             return None
 
@@ -1574,15 +1574,26 @@ class PortfolioCoordinator:
                 self.persist_state(now=moment)
                 return None
             seq_no = str(res_seq)
-            self._attribute_order(intent, seq_no)
-            self._notify_order_sent(intent, seq_no)
             if not simulate:
+                # The fill gate first: the order is out, so nothing after
+                # this may leave it ungated (a duplicate on the next bar).
                 self._arm_pending(seq_no, intent, moment)
+            self._guarded("sleeve attribution", self._attribute_order, intent, seq_no)
+            self._guarded("order notice", self._notify_order_sent, intent, seq_no)
+            if not simulate:
                 return intent
         else:
-            self._attribute_order(intent, "")
+            self._guarded("sleeve attribution", self._attribute_order, intent, "")
         self._commit_book(intent, seq_no, moment)
         return intent
+
+    def _guarded(self, what: str, fn: Callable[..., Any], *args: Any) -> None:
+        """Sleeve records and notices: never raised into an order or fill path."""
+        try:
+            fn(*args)
+        except Exception:
+            logger.warning("[PORTFOLIO] %s failed", what, exc_info=True)
+            self._emit("on_status", f"[PORTFOLIO] WARNING {what} failed; see the log")
 
     # ── Sleeve attribution of real fills (#432) ──
 
@@ -1596,8 +1607,12 @@ class PortfolioCoordinator:
 
     def _fresh_leg_book(self) -> LegBook:
         """The book matches the sleeves only when both are flat; else unknown."""
-        brokers = self._real_brokers()
-        book = leg_snapshot(brokers, None)
+        try:
+            brokers = self._real_brokers()
+            book = leg_snapshot(brokers, None)
+        except Exception:
+            logger.warning("[PORTFOLIO] leg book reset failed", exc_info=True)
+            return LegBook({}, {}, None)
         if int(self.current_real_net_qty) == 0 and not any(book.positions.values()):
             book.weights = {sid: 0 for sid in brokers}
         return book
@@ -1814,7 +1829,8 @@ class PortfolioCoordinator:
             book_delta=sign * take, clear_pending=done,
             price_source=source, fill_dt=fill_dt,
         )
-        self._price_order_legs(seq, int(fill_price or 0), fill_dt, moment)
+        self._guarded("sleeve fill price", self._price_order_legs,
+                      seq, int(fill_price or 0), fill_dt, moment)
         if not done:
             pending["filled"] = filled + take
             self._pending_order = pending
@@ -1908,7 +1924,7 @@ class PortfolioCoordinator:
             return False
         self._pending_order = None
         if int(pending.get("filled") or 0) <= 0:
-            self._unwind_order_legs(seq)
+            self._guarded("sleeve seq unwind", self._unwind_order_legs, seq)
         if int(pending.get("filled") or 0) > 0:
             self._pending_target_net = None
             self._finish_fill_guard(pending["action"])
@@ -1993,15 +2009,21 @@ class PortfolioCoordinator:
             fill_time=_deal_time_text(fill_dt, moment), price_source=source,
         )
         if self.execution_mode == "auto" and source != "paper":
-            side = "BUY" if delta > 0 else "SELL"
-            how = "deal" if source == "deal" else "est., OpenInterest/price hint"
-            self._notify_routine(
-                f"[PORTFOLIO] 成交確認 Fill Confirmed: {side} {abs(delta)} "
-                f"{intent.symbol} @{int(price or 0):,} ({how}) seq={seq_no} | "
-                f"net {int(self.current_real_net_qty):+d}"
-            )
+            self._guarded("fill notice", self._notify_fill_confirmed,
+                          intent, delta, int(price or 0), source, seq_no)
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
+
+    def _notify_fill_confirmed(
+        self, intent: NetOrderIntent, delta: int, price: int, source: str, seq_no: str,
+    ) -> None:
+        side = "BUY" if delta > 0 else "SELL"
+        how = "deal" if source == "deal" else "est., OpenInterest/price hint"
+        self._notify_routine(
+            f"[PORTFOLIO] 成交確認 Fill Confirmed: {side} {abs(delta)} "
+            f"{intent.symbol} @{price:,} ({how}) seq={seq_no} | "
+            f"net {int(self.current_real_net_qty):+d}"
+        )
 
     def reconcile_account_net(
         self,
@@ -2125,10 +2147,10 @@ class PortfolioCoordinator:
             if not res_seq:
                 return None
             seq_no = str(res_seq)
-            self._notify_order_sent(intent, seq_no)
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 book = False
+            self._guarded("order notice", self._notify_order_sent, intent, seq_no)
         if book:
             self._commit_book(intent, seq_no, moment)
         return intent
