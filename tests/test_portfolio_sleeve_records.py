@@ -12,6 +12,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from src.backtest.broker import BrokerContext, OrderSide
 from src.backtest.strategy import BacktestStrategy
 from src.live.live_runner import LiveRunner
@@ -280,6 +282,13 @@ def _write_cfg(tmp_path: Path, sleeve_ids: tuple = ("short",)) -> Path:
     return cfg
 
 
+def _clear_by_hand(tmp_path: Path, net: int) -> None:
+    """The state edit --clear-halt makes, without its checks."""
+    raw = _read_state(tmp_path)
+    raw.update(guard_halted=False, guard_reason="", current_real_net_qty=net)
+    _atomic_write_json(tmp_path / "portfolio" / STATE_FILENAME, raw)
+
+
 def _start_real(tmp_path: Path, broker_net: int, now: datetime):
     sent: list[NetOrderIntent] = []
     coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
@@ -321,14 +330,20 @@ class TestHaltedStartWithoutSavedRows:
         assert state["sleeves"] == []
         assert _session(coord.sleeves["short"])["broker"]["position_size"] == 1
 
-        cleared = clear_portfolio_halt(_write_cfg(tmp_path), 0)
-        return cleared
+        # The tool sees the mismatch and refuses; there is no flat row to adopt.
+        cfg = _write_cfg(tmp_path)
+        code, msg = clear_portfolio_halt(cfg, 0)
+        assert code == 1 and "no readable row" in msg
+        code, msg = clear_portfolio_halt(cfg, 0, adopt_sleeves=["short"])
+        assert code == 1 and "by hand" in msg
+        assert _read_state(tmp_path)["guard_halted"] is True
+        # Cleared by hand anyway, as --clear-halt did before it checked.
+        _clear_by_hand(tmp_path, 0)
 
     def test_missing_rows_halt_clear_restart_still_halts(self, tmp_path):
         for kind in ("no state file", "no sleeves list"):
             base = tmp_path / kind.replace(" ", "_")
-            code, msg = self._halt_clear_restart(base, kind)
-            assert code == 0, msg
+            self._halt_clear_restart(base, kind)
 
             again, result, sent = _start_real(base, 0, _at(15, 3))
             assert result == "halted", kind
@@ -339,6 +354,143 @@ class TestHaltedStartWithoutSavedRows:
             assert sent == [], kind
             again.stop_all(keep_position=True, now=_at(15, 6))
             assert _read_state(base)["sleeves"] == []
+
+
+def _halt_on_stale_short(tmp_path: Path) -> None:
+    """12/07: session.json SHORT 1, the state row 0, the account flat: halted."""
+    _write_sleeve_session(tmp_path, "short", -1)
+    _write_state(tmp_path, net=0, rows={"short": 0})
+    coord, result, sent = _start_real(tmp_path, 0, _at(14, 10))
+    assert result == "halted" and sent == []
+    assert "--clear-halt alone does not fix this" in coord.guard.halt_reason
+    coord.stop_all(keep_position=True, now=_at(14, 11))
+
+
+def _write_halted_state(tmp_path: Path, *, net: int, rows: dict) -> None:
+    _write_state(tmp_path, net=net, rows=rows)
+    raw = _read_state(tmp_path)
+    raw.update(guard_halted=True, guard_reason="position_unknown: test")
+    _atomic_write_json(tmp_path / "portfolio" / STATE_FILENAME, raw)
+
+
+class TestClearHaltSleeveMismatch:
+    """--clear-halt does not clear a halt a sleeve mismatch would raise again."""
+
+    def test_refuses_and_prints_both_values(self, tmp_path):
+        from scripts.run_portfolio import HALT_CLEAR_LOG, clear_portfolio_halt
+
+        _halt_on_stale_short(tmp_path)
+        before = (tmp_path / "portfolio" / STATE_FILENAME).read_bytes()
+        session = tmp_path / "live" / "TMF00_short" / "session.json"
+
+        code, msg = clear_portfolio_halt(_write_cfg(tmp_path), 0)
+
+        assert code == 1
+        assert "--clear-halt alone does not fix this" in msg
+        assert "sleeve short: session.json position -1" in msg
+        assert "virtual_position +0" in msg and "TMF00_short" in msg
+        assert "--adopt-sleeve-state" in msg
+        assert (tmp_path / "portfolio" / STATE_FILENAME).read_bytes() == before
+        assert not (tmp_path / "portfolio" / HALT_CLEAR_LOG).exists()
+        assert load_session(str(session))["broker"]["position_size"] == 1
+
+    def test_adopt_flattens_a_sleeve_whose_row_says_0(self, tmp_path):
+        from scripts.run_portfolio import HALT_CLEAR_LOG, clear_portfolio_halt
+
+        _halt_on_stale_short(tmp_path)
+        session = tmp_path / "live" / "TMF00_short" / "session.json"
+        trades_before = load_session(str(session))["broker"]["trades"]
+
+        code, msg = clear_portfolio_halt(_write_cfg(tmp_path), 0, adopt_sleeves=["short"])
+
+        assert code == 0, msg
+        assert "short" in msg and "rewritten flat" in msg
+        saved = load_session(str(session))
+        assert saved["broker"]["position_size"] == 0
+        assert saved["broker"]["position_side"] is None
+        assert saved["broker"]["trades"] == trades_before
+        state = _read_state(tmp_path)
+        assert state["guard_halted"] is False and state["current_real_net_qty"] == 0
+        log = [json.loads(x) for x in
+               (tmp_path / "portfolio" / HALT_CLEAR_LOG).read_text(encoding="utf-8").splitlines()]
+        assert len(log) == 1
+        adopted = log[0]["adopted_sleeves"]
+        assert [(a["sleeve_id"], a["session_position"], a["state_virtual_position"])
+                for a in adopted] == [("short", -1, 0)]
+        backup = load_session(adopted[0]["backup"])
+        assert backup["broker"]["position_size"] == 1
+
+        # The next start agrees with the files, resumes flat, and sends nothing.
+        coord, result, sent = _start_real(tmp_path, 0, _at(15, 0))
+        assert result == "resumed"
+        assert coord.sleeves["short"].broker.position_size == 0
+        coord.rebalance(price_hint=39390, now=_at(15, 1))
+        assert sent == []
+
+    def test_adopt_refusals(self, tmp_path):
+        from scripts.run_portfolio import HALT_CLEAR_LOG, clear_portfolio_halt
+
+        _halt_on_stale_short(tmp_path)
+        cfg = _write_cfg(tmp_path)
+        before = (tmp_path / "portfolio" / STATE_FILENAME).read_bytes()
+
+        code, msg = clear_portfolio_halt(cfg, 1, adopt_sleeves=["short"])
+        assert code == 1 and "--confirm-net 0" in msg and "by hand" in msg
+        code, msg = clear_portfolio_halt(cfg, 0, adopt_sleeves=["short", "nope"])
+        assert code == 1 and "unknown sleeve" in msg and "nope" in msg
+        assert (tmp_path / "portfolio" / STATE_FILENAME).read_bytes() == before
+
+        # A row that is not 0 is not a flat state to adopt.
+        _write_halted_state(tmp_path, net=0, rows={"short": 1})
+        before = (tmp_path / "portfolio" / STATE_FILENAME).read_bytes()
+        code, msg = clear_portfolio_halt(cfg, 0, adopt_sleeves=["short"])
+        assert code == 1 and "virtual_position +1" in msg and "by hand" in msg
+        assert "TMF00_short" in msg
+
+        assert (tmp_path / "portfolio" / STATE_FILENAME).read_bytes() == before
+        assert not (tmp_path / "portfolio" / HALT_CLEAR_LOG).exists()
+        assert _session(_runner(tmp_path, "short", _ShortOnce()))["broker"]["position_size"] == 1
+
+    def test_adopt_names_every_mismatched_sleeve_and_only_those(self, tmp_path):
+        from scripts.run_portfolio import clear_portfolio_halt
+
+        cfg = _write_cfg(tmp_path, ("a", "b", "c"))
+        _write_sleeve_session(tmp_path, "a", -1)
+        _write_sleeve_session(tmp_path, "b", -1)
+        _write_sleeve_session(tmp_path, "c", 1)
+        _write_halted_state(tmp_path, net=0, rows={"a": 0, "b": 0, "c": 1})
+
+        code, msg = clear_portfolio_halt(cfg, 0, adopt_sleeves=["a"])
+        assert code == 1 and "b" in msg and "not named" in msg
+        code, msg = clear_portfolio_halt(cfg, 0, adopt_sleeves=["a", "b", "c"])
+        assert code == 1 and "c" in msg and "already agree" in msg
+        code, msg = clear_portfolio_halt(cfg, 0, adopt_sleeves=["a", "b"])
+        assert code == 0, msg
+        positions = {sid: _session(_runner(tmp_path, sid, _ShortOnce()))["broker"]["position_size"]
+                     for sid in ("a", "b", "c")}
+        assert positions == {"a": 0, "b": 0, "c": 1}
+
+    def test_cli_flag_and_help(self, tmp_path, capsys):
+        from scripts.run_portfolio import main
+
+        _halt_on_stale_short(tmp_path)
+        cfg = str(_write_cfg(tmp_path))
+        with pytest.raises(SystemExit) as no_clear:
+            main(["--config", cfg, "--adopt-sleeve-state", "short"])
+        assert no_clear.value.code == 2
+        capsys.readouterr()
+
+        assert main(["--config", cfg, "--clear-halt", "--confirm-net", "0"]) == 1
+        assert "--adopt-sleeve-state" in capsys.readouterr().err
+        assert main(["--config", cfg, "--clear-halt", "--confirm-net", "0",
+                     "--adopt-sleeve-state", "short"]) == 0
+        assert "rewritten flat" in capsys.readouterr().out
+
+        with pytest.raises(SystemExit):
+            main(["--help"])
+        text = " ".join(capsys.readouterr().out.split())
+        assert "does not fix a sleeve mismatch" in text
+        assert "--adopt-sleeve-state SLEEVE_ID" in text
 
 
 class _Short5m(_ShortOnce):
