@@ -263,3 +263,59 @@ class TestResumeCrossCheck:
         assert _session(again.sleeves["short"])["broker"]["position_size"] == 1
         assert sent == [] and sent2 == []
 
+
+class _Short5m(_ShortOnce):
+    display_name = "Short5m"
+    kline_minute = 5
+
+
+class TestKeepPositionStop:
+    """Item 3: a keep-position exit must not run the strategy on the flush."""
+
+    def test_partial_bar_flush_does_not_open_a_sim_entry(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _Short5m()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        runner = coord.sleeves["short"]
+        for minute in (46, 47):
+            coord.on_1m_bar(_bar(_at(9, minute)), now=_at(9, minute))
+        assert runner.aggregator.get_partial_bar() is not None
+        assert runner.broker.position_size == 0
+        assert sent == []
+
+        # Degraded restart / crash exit: end_portfolio keeps the position.
+        coord.stop_all(keep_position=True, now=_at(9, 48))
+
+        assert sent == []
+        assert runner.broker.position_size == 0
+        assert _session(runner)["broker"]["position_size"] == 0
+        assert [r["virtual_position"] for r in _read_state(tmp_path)["sleeves"]] == [0]
+
+    def test_end_portfolio_exit_is_covered(self, tmp_path):
+        from scripts.run_portfolio import end_portfolio
+
+        coord = _coord(tmp_path, {"short": _Short5m()}, real=("short",),
+                       executor=_recorder([]))
+        coord.start_all()
+        for minute in (46, 47):
+            coord.on_1m_bar(_bar(_at(9, minute)), now=_at(9, minute))
+        end_portfolio(coord, {"started": True})
+        assert _session(coord.sleeves["short"])["broker"]["position_size"] == 0
+
+    def test_relaunch_after_keep_position_stop_sends_nothing(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _Short5m()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        for minute in (46, 47):
+            coord.on_1m_bar(_bar(_at(9, minute)), now=_at(9, minute))
+        coord.stop_all(keep_position=True, now=_at(9, 48))
+
+        again: list[NetOrderIntent] = []
+        fresh = _coord(tmp_path, {"short": _Short5m()}, real=("short",),
+                       executor=_recorder(again))
+        assert fresh.start_all(broker_net_qty=0, oi_known=True, now=_at(9, 49)) == "resumed"
+        fresh.rebalance(price_hint=39392, now=_at(9, 49))
+        assert again == []
+
