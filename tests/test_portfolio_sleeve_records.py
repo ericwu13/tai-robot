@@ -433,3 +433,174 @@ class TestSessionModeLabel:
         runner._auto_save_session()
         assert _session(runner)["trading_mode"] == "auto"
         assert runner.mode_label() == "auto"
+
+
+class _ShortOnceB(_ShortOnce):
+    """A second strategy name, so two sleeves are not deduplicated."""
+
+    display_name = "ShortOnceB"
+
+
+def _trades(runner: LiveRunner) -> list[dict]:
+    return _session(runner)["broker"]["trades"]
+
+
+def _status(trade: dict) -> str:
+    from scripts.dashboard import real_pnl
+
+    return real_pnl.classify(trade, 10)["status"]
+
+
+class TestRealFillAttribution:
+    """Item 6: real fills reach the sleeve trade the order was for."""
+
+    def test_single_sleeve_entry_and_exit_are_real(self, tmp_path):
+        # 12/07: SELL 1 filled 39310 at 09:46, the 13:43 BUY 1 filled 38898.
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        runner = coord.sleeves["short"]
+
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        entry_seq = coord._pending_order["seq"]
+        assert runner.broker.entry_order_seq == entry_seq
+        assert coord.note_seq_fill(entry_seq, 39310, qty=1, now=_at(9, 46),
+                                   fill_dt="20261207 09:46:02")
+        assert runner.broker.real_entry_price == 39310
+        assert _session(runner)["broker"]["real_entry_price"] == 39310
+
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        exit_seq = coord._pending_order["seq"]
+        assert sent[-1].buy_sell == "BUY"
+        assert coord.note_seq_fill(exit_seq, 38898, qty=1, now=_at(13, 43),
+                                   fill_dt="20261207 13:43:04")
+
+        trade = _trades(runner)[-1]
+        assert trade["source"] == "real"
+        assert trade["entry_order_seq"] == entry_seq
+        assert trade["exit_order_seq"] == exit_seq
+        assert trade["real_entry_price"] == 39310
+        assert trade["real_exit_price"] == 38898
+        assert trade["real_entry_dt"] == "2026-12-07 09:46:02"
+        assert trade["real_exit_dt"] == "2026-12-07 13:43:04"
+        assert _status(trade) == "real"
+
+    def test_entry_fill_after_the_sim_trade_closed(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        runner = coord.sleeves["short"]
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        entry_seq = coord._pending_order["seq"]
+
+        # A sim exit closes the trade before the entry deal row arrives.
+        runner.force_close_position("stop", "sim stop")
+        assert runner.broker.position_size == 0
+        assert runner.broker.trades[-1].source == "paper"
+
+        assert coord.note_seq_fill(entry_seq, 39310, qty=1, now=_at(9, 46))
+        closed = runner.broker.trades[-1]
+        assert closed.real_entry_price == 39310 and closed.source == "real"
+
+        # The exit waited for the entry fill; it goes out on the next bar.
+        coord.on_1m_bar(_bar(_at(9, 47), 39300), now=_at(9, 47))
+        assert sent[-1].buy_sell == "BUY"
+        exit_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(exit_seq, 39295, qty=1, now=_at(9, 48))
+
+        trade = _trades(runner)[-1]
+        assert (trade["real_entry_price"], trade["real_exit_price"]) == (39310, 39295)
+        assert trade["exit_order_seq"] == exit_seq
+        assert _status(trade) == "real"
+
+    def test_netted_order_stamps_seq_without_price(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"a": _ShortOnce(), "b": _ShortOnceB()},
+                       real=("a", "b"), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        assert (sent[-1].buy_sell, sent[-1].qty) == ("SELL", 2)
+        entry_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(entry_seq, 39310, qty=2, now=_at(9, 46))
+
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        assert (sent[-1].buy_sell, sent[-1].qty) == ("BUY", 2)
+        exit_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(exit_seq, 38898, qty=2, now=_at(13, 43))
+
+        for sid in ("a", "b"):
+            trade = _trades(coord.sleeves[sid])[-1]
+            assert trade["entry_order_seq"] == entry_seq, sid
+            assert trade["exit_order_seq"] == exit_seq, sid
+            assert trade["real_entry_price"] == 0 and trade["real_exit_price"] == 0, sid
+            # A real order without a price of its own: not a paper trade.
+            assert _status(trade) == "missing", sid
+
+    def test_rejected_order_unstamps_and_the_resend_is_priced(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        runner = coord.sleeves["short"]
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        first = coord._pending_order["seq"]
+        assert coord.note_order_rejected(first, now=_at(9, 45))
+        assert runner.broker.entry_order_seq == ""
+
+        coord.on_1m_bar(_bar(_at(9, 46)), now=_at(9, 46))
+        second = coord._pending_order["seq"]
+        assert second != first and sent[-1].buy_sell == "SELL"
+        assert coord.note_seq_fill(second, 39310, qty=1, now=_at(9, 47))
+        assert runner.broker.entry_order_seq == second
+        assert runner.broker.real_entry_price == 39310
+
+    def test_exit_after_a_restart_is_priced(self, tmp_path):
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=-1, rows={"short": -1})
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        assert coord.start_all(broker_net_qty=-1, oi_known=True, now=_at(11, 0)) == "resumed"
+        coord.on_1m_bar(_bar(_at(11, 1)), now=_at(11, 1))
+        assert sent == []
+
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        seq = coord._pending_order["seq"]
+        assert sent[-1].buy_sell == "BUY"
+        assert coord.note_seq_fill(seq, 38898, qty=1, now=_at(13, 43))
+
+        trade = _trades(coord.sleeves["short"])[-1]
+        assert trade["exit_order_seq"] == seq
+        assert trade["real_exit_price"] == 38898
+        # The entry came from an older file without a price: estimated.
+        assert _status(trade) == "estimated"
+
+    def test_deal_row_price_and_time_reach_the_sleeve(self, tmp_path):
+        from scripts.run_portfolio import handle_portfolio_new_data
+        from src.live.fill_report import RealFillTracker
+        from tests.test_portfolio_live_fills import SEQ, _deal_row
+        from tests.test_portfolio_live_fills import _bar as _fill_bar
+        from tests.test_portfolio_live_fills import _coord as _fill_coord
+
+        coord = _fill_coord(tmp_path, lambda intent: SEQ)
+        assert coord.on_1m_bar(_fill_bar()) is not None
+        tracker = RealFillTracker()
+        tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+        handle_portfolio_new_data(coord, tracker, None, _deal_row(SEQ, "41012.000000"))
+
+        broker = coord.sleeves["sleeve"].broker
+        assert coord.current_real_net_qty == 1
+        assert broker.entry_order_seq == SEQ
+        assert broker.real_entry_price == 41012
+        assert broker.real_entry_dt == "2026-12-01 09:01:02"
+
+    def test_paper_portfolio_stamps_nothing(self, tmp_path):
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",), mode="paper")
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        trade = _trades(coord.sleeves["short"])[-1]
+        assert trade["entry_order_seq"] == "" and trade["exit_order_seq"] == ""
+        assert trade["source"] == "paper" and _status(trade) == ""

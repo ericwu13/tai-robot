@@ -1131,7 +1131,8 @@ def handle_portfolio_new_data(
     fill = tracker.on_new_data(raw)
     if fill is None:
         return
-    if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty):
+    if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty,
+                               fill_dt=fill.fill_dt):
         logger.warning(
             "[PORTFOLIO] own fill seq=%s x%d @%d not booked: no pending order "
             "(OpenInterest booked it, or the order was already closed)",
