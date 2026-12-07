@@ -604,3 +604,107 @@ class TestRealFillAttribution:
         trade = _trades(coord.sleeves["short"])[-1]
         assert trade["entry_order_seq"] == "" and trade["exit_order_seq"] == ""
         assert trade["source"] == "paper" and _status(trade) == ""
+
+
+def _net_orders(tmp_path: Path) -> list[dict]:
+    from src.portfolio.coordinator import NET_ORDERS_FILENAME
+
+    path = tmp_path / "portfolio" / NET_ORDERS_FILENAME
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+class TestLateDealAfterOpenInterest:
+    """Item 7: a deal row after the OpenInterest confirm re-prices the booking."""
+
+    def _short_entry(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        return coord, sent, coord._pending_order["seq"]
+
+    def test_entry_confirmed_by_oi_then_priced_by_its_deal_row(self, tmp_path):
+        coord, sent, seq = self._short_entry(tmp_path)
+        assert coord.reconcile_account_net(-1, now=_at(9, 46)) is True
+        assert coord.current_real_net_qty == -1
+        assert coord._avg_real_entry_price == 39392          # the price hint
+        booked = _net_orders(tmp_path)[-1]
+        assert (booked["price_source"], booked["fill_price"], booked["fill_qty"]) == (
+            "estimate", 39392, 1)
+
+        assert coord.note_late_deal(seq, 39310, qty=1, fill_dt="20261207 09:46:02",
+                                    now=_at(9, 46)) is True
+        assert coord._avg_real_entry_price == 39310
+        assert _read_state(tmp_path)["avg_real_entry_price"] == 39310
+        runner = coord.sleeves["short"]
+        assert runner.broker.real_entry_price == 39310
+        late = _net_orders(tmp_path)[-1]
+        assert late["event"] == "late_fill" and late["seq_no"] == seq
+        assert (late["fill_price"], late["fill_qty"], late["fill_time"]) == (
+            39310, 1, "2026-12-07 09:46:02")
+        assert late["booked_price"] == 39392
+        # The same row again (a login replay) changes nothing.
+        assert coord.note_late_deal(seq, 39310, qty=1, now=_at(9, 47)) is False
+
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        assert coord.note_seq_fill(coord._pending_order["seq"], 38898, qty=1,
+                                   now=_at(13, 43))
+        cost = coord.risk_cfg.cost_per_rt_twd
+        assert coord._realized_net_pnl_twd == (39310 - 38898) * 10 - cost
+        assert _status(_trades(runner)[-1]) == "real"
+
+    def test_exit_confirmed_by_oi_then_priced_by_its_deal_row(self, tmp_path):
+        coord, sent, seq = self._short_entry(tmp_path)
+        assert coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46))
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        exit_seq = coord._pending_order["seq"]
+        assert coord.reconcile_account_net(0, now=_at(13, 43)) is True
+        cost = coord.risk_cfg.cost_per_rt_twd
+        assert coord._realized_net_pnl_twd == (39310 - 38942) * 10 - cost
+        throttle_pnl = coord.overlay.cumulative_realized_pnl_twd
+
+        assert coord.note_late_deal(exit_seq, 38898, qty=1, now=_at(13, 44))
+        assert coord._realized_net_pnl_twd == (39310 - 38898) * 10 - cost
+        assert coord.overlay.cumulative_realized_pnl_twd == throttle_pnl + 440
+        saved = _read_state(tmp_path)["overlay"]["cumulative_realized_pnl_twd"]
+        assert saved == round(throttle_pnl + 440, 2)
+        late = _net_orders(tmp_path)[-1]
+        assert late["event"] == "late_fill" and late["realized_correction_twd"] == 440
+
+        trade = _trades(coord.sleeves["short"])[-1]
+        assert (trade["real_entry_price"], trade["real_exit_price"]) == (39310, 38898)
+        assert _status(trade) == "real"
+
+    def test_a_deal_priced_booking_is_not_repriced(self, tmp_path):
+        coord, sent, seq = self._short_entry(tmp_path)
+        assert coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46),
+                                   fill_dt="20261207 09:46:02")
+        booked = _net_orders(tmp_path)[-1]
+        assert (booked["price_source"], booked["fill_price"], booked["fill_qty"],
+                booked["fill_time"]) == ("deal", 39310, 1, "2026-12-07 09:46:02")
+        assert coord.note_late_deal(seq, 39000, qty=1, now=_at(9, 47)) is False
+        assert coord.note_late_deal("unknown", 39000, qty=1, now=_at(9, 47)) is False
+        assert coord._avg_real_entry_price == 39310
+
+    def test_deal_row_after_oi_confirm_goes_through_the_live_handler(self, tmp_path):
+        from scripts.run_portfolio import handle_portfolio_new_data
+        from src.live.fill_report import RealFillTracker
+        from tests.test_portfolio_live_fills import SEQ, _deal_row
+        from tests.test_portfolio_live_fills import _bar as _fill_bar
+        from tests.test_portfolio_live_fills import _coord as _fill_coord
+
+        coord = _fill_coord(tmp_path, lambda intent: SEQ)
+        assert coord.on_1m_bar(_fill_bar()) is not None
+        assert coord.reconcile_account_net(1) is True
+        assert coord._avg_real_entry_price == 41005
+
+        tracker = RealFillTracker()
+        tracker.register_order(SEQ, "entry", 0, 41005, product="TM0000", side="B")
+        handle_portfolio_new_data(coord, tracker, None, _deal_row(SEQ, "41012.000000"))
+
+        assert coord._avg_real_entry_price == 41012
+        assert coord.sleeves["sleeve"].broker.real_entry_price == 41012
+        late = _net_orders(tmp_path)[-1]
+        assert (late["event"], late["fill_price"], late["fill_time"]) == (
+            "late_fill", 41012, "2026-12-01 09:01:02")
