@@ -1148,8 +1148,15 @@ def handle_portfolio_new_data(
     if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty,
                                fill_dt=fill.fill_dt):
         # OpenInterest confirmed it first, at the price hint: re-price it.
-        if coord.note_late_deal(fill.seq_no, fill.price, qty=fill.qty,
-                                fill_dt=fill.fill_dt):
+        # The fill is already booked; a re-price failure must not escape.
+        try:
+            repriced = coord.note_late_deal(fill.seq_no, fill.price, qty=fill.qty,
+                                            fill_dt=fill.fill_dt)
+        except Exception:
+            logger.warning("[PORTFOLIO] late deal seq=%s @%d not re-priced",
+                           fill.seq_no, fill.price, exc_info=True)
+            return
+        if repriced:
             return
         logger.warning(
             "[PORTFOLIO] own fill seq=%s x%d @%d not booked: no pending order "
