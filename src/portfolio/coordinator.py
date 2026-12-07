@@ -1020,7 +1020,8 @@ class PortfolioCoordinator:
 
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
-        if changed:
+        # History catchup or a STOP: the overlay change waits for a live bar.
+        if changed and not self._suppress_orders:
             return self.rebalance(price_hint=self._last_price, now=moment, trigger="streaming_poll")
         return None
 
@@ -1067,7 +1068,7 @@ class PortfolioCoordinator:
             if flat is not None:
                 return flat
             return None
-        if changed:
+        if changed and not self._suppress_orders:
             return self.rebalance(price_hint=self._last_price, now=moment, trigger="regime_poll")
         return None
 

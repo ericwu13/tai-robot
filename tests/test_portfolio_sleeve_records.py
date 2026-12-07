@@ -319,3 +319,70 @@ class TestKeepPositionStop:
         fresh.rebalance(price_hint=39392, now=_at(9, 49))
         assert again == []
 
+class _HasStatusPoll:
+    """Stands in for a RegimeSwitchingRunner sleeve's status poll."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, *, now=None) -> None:
+        self.calls += 1
+
+
+class TestPollsDuringCatchup:
+    """Item 4: polls do not rebalance while history ticks are replaying."""
+
+    def _long_coord(self, tmp_path, sent):
+        from tests.test_portfolio_coordinator import _AlwaysLong1m
+
+        risk = PortfolioRiskConfig(
+            symbol="TMF00", point_value=10, max_net_lots=2,
+            enable_regime_overlay=False, enable_streaming_risk_gate=True,
+        )
+        coord = _coord(tmp_path, {"long": _AlwaysLong1m()}, real=("long",),
+                       executor=_recorder(sent), risk=risk)
+        coord.start_all()
+        return coord
+
+    def test_streaming_poll_sends_nothing_while_suppressed(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = self._long_coord(tmp_path, sent)
+        coord._apply_risk_off_event(
+            "W2", "bearish", "high", "test", issued_at=_at(9, 0).isoformat())
+        coord.on_1m_bar(_bar(_at(9, 1)), now=_at(9, 1))
+        assert coord.sleeves["long"].broker.position_size == 1
+        assert sent == []  # bearish risk_off clamps the long to 0
+
+        coord.set_suppress_strategy(True)
+        # The risk_off expires by age: a change, but catchup is running.
+        assert coord.on_streaming_poll(now=_at(9, 20)) is None
+        assert coord.overlay.risk_off_direction == ""
+        assert sent == []
+
+        coord.set_suppress_strategy(False)
+        coord.on_1m_bar(_bar(_at(9, 21)), now=_at(9, 21))
+        assert [i.buy_sell for i in sent] == ["BUY"]
+
+    def test_regime_poll_sends_nothing_while_suppressed(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = self._long_coord(tmp_path, sent)
+        coord.set_suppress_strategy(True)
+        coord.sleeves["long"].broker.position_size = 1
+        coord.sleeves["long"].broker.position_side = OrderSide.LONG
+        poll = _HasStatusPoll()
+        coord.sleeves["long"].on_status_poll = poll
+        assert coord.on_regime_poll(now=_at(9, 30)) is None
+        assert poll.calls == 1
+        assert sent == []
+
+    def test_session_end_flatten_still_runs_from_a_poll(self, tmp_path):
+        for name, poll in (("stream", "on_streaming_poll"), ("regime", "on_regime_poll")):
+            sent: list[NetOrderIntent] = []
+            coord = self._long_coord(tmp_path / name, sent)
+            coord.on_1m_bar(_bar(_at(13, 30)), now=_at(13, 30))
+            assert coord.note_seq_fill(coord._pending_order["seq"], 39392, now=_at(13, 30))
+            assert coord.current_real_net_qty == 1
+            coord.set_suppress_strategy(True)
+            flat = getattr(coord, poll)(now=_at(13, 43))
+            assert flat is not None and flat.buy_sell == "SELL", name
+            assert flat.reason.startswith("session_end"), name
