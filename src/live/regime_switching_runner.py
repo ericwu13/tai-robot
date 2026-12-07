@@ -343,7 +343,7 @@ class RegimeSwitchingRunner(LiveRunner):
         self._manager.do_record_session_result(
             sess.open_date, sess.slot, pnl, n_trades,
             strategy_active=strategy_name,
-            trading_mode=self.trading_mode,
+            trading_mode=self.mode_label(),
         )
         tag = " (catch-up)" if catch_up else ""
         self._emit("on_status",

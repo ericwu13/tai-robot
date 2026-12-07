@@ -619,6 +619,10 @@ class LiveRunner:
         self._reloading_flag: bool = False
         self._reload_started_at: float | None = None
         self.trading_mode: str = "paper"  # "paper", "semi_auto", or "auto"
+        # The mode readers see (session.json, trade source), when it is not
+        # trading_mode. A portfolio real sleeve is a paper runner whose
+        # account orders the coordinator sends. "" = trading_mode.
+        self.session_mode_label: str = ""
         self.broker.trade_source = _mode_to_source(self.trading_mode)
         self.broker.strategy_label = self.strategy_display_name
         from .trading_guard import DEFAULT_DAILY_LOSS_LIMIT_NTD
@@ -2385,6 +2389,26 @@ class LiveRunner:
         self._saved_exit_levels = snap
         return snap
 
+    def mode_label(self) -> str:
+        """Mode written for readers: ``session_mode_label`` or ``trading_mode``.
+
+        getattr: a runner built without ``__init__`` (test stubs, old
+        pickles) has no label and keeps writing ``trading_mode``.
+        """
+        return getattr(self, "session_mode_label", "") or self.trading_mode
+
+    def set_session_mode_label(self, label: str) -> None:
+        """Label this runner's records with ``label`` without trading in it.
+
+        ``trading_mode`` still decides how the runner behaves, including
+        the paper protective stop on a restored position
+        (``_reconcile_restored_exits``). The label goes to session.json
+        and to the trade source, so a trade whose real entry fill was
+        recorded closes as ``source == "real"``.
+        """
+        self.session_mode_label = str(label or "")
+        self.broker.trade_source = _mode_to_source(self.mode_label())
+
     def set_guard_state_provider(self, provider: Callable[[], dict] | None) -> None:
         """Supply ``TradingGuard.to_dict`` for session saves (issue #168).
 
@@ -2400,7 +2424,7 @@ class LiveRunner:
             "bot_name": self.bot_name,
             "point_value": self.point_value,
             "target_interval": self.target_interval,
-            "trading_mode": self.trading_mode,
+            "trading_mode": self.mode_label(),
             "daily_loss_limit": self.daily_loss_limit,
             "started_at": self._started_at,
             "saved_at": datetime.now().isoformat(timespec="seconds"),
@@ -2553,8 +2577,8 @@ class LiveRunner:
         # the previous deploy may have run a different strategy).
         self.broker.strategy_label = self.strategy_display_name
         # from_dict does not restore trade_source; re-set it from the
-        # current trading_mode so resumed sessions tag trades correctly.
-        self.broker.trade_source = _mode_to_source(self.trading_mode)
+        # current mode label so resumed sessions tag trades correctly.
+        self.broker.trade_source = _mode_to_source(self.mode_label())
         self._bar_index = session_data.get("bar_index", 0)
         self._started_at = session_data.get("started_at", self._started_at)
         self._last_report_key = (
