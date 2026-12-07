@@ -266,7 +266,9 @@ class RealFillTracker:
         add up to the registered qty. Each new deal row comes back with
         the lots it adds. A deal row already seen (a login replays the
         day's rows) and any deal row once the order is complete return
-        None, so a 1-lot order still books exactly one fill.
+        None, so a 1-lot order still books exactly one fill. A deal row
+        with qty 0 or no readable qty is the fill of a 1-lot order and
+        books nothing on a multi-lot order.
 
         A cancel or error row is reported once, and only while the order
         is not complete. ``filled_qty`` says how much had filled before it.
@@ -310,18 +312,28 @@ class RealFillTracker:
             return None
         remaining = int(order["qty"]) - filled
         if row.qty <= 0:
-            # Field [20] read as 0 (or did not parse). Booking the whole
-            # remainder would invent lots; book none and say so.
+            # Field [20] read as 0 (or did not parse). A 1-lot order has
+            # one possible fill, so its deal row is that lot (the per-bot
+            # path before #420). On a multi-lot order the row could be
+            # any part of it: book none and say so.
+            if int(order["qty"]) != 1:
+                logger.warning(
+                    "deal row for seq %s has qty 0 or no readable qty: "
+                    "booked 0 of %d remaining (price %s, deal %s)",
+                    seq, remaining, price, row.deal_no or "?",
+                )
+                return None
             logger.warning(
-                "deal row for seq %s has qty 0 or no readable qty: booked 0 "
-                "of %d remaining (price %s, deal %s)",
-                seq, remaining, price, row.deal_no or "?",
+                "deal row for seq %s has qty 0 or no readable qty: booked "
+                "as the 1-lot fill (price %s, deal %s)",
+                seq, price, row.deal_no or "?",
             )
-            return None
-        if row.qty > remaining:
+            take = 1
+        elif row.qty > remaining:
             _refuse_overfill(seq, row.qty, remaining)
             return None
-        take = row.qty
+        else:
+            take = row.qty
         order["deals"].add(deal_key)
         order["filled"] = filled + take
         fill = TrackedFill(
