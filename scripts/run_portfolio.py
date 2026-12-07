@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -452,6 +453,15 @@ def portfolio_broker_net(monitor, symbol: str) -> int:
 ACCOUNT_POLL_MS = 30_000
 
 
+def _pump_pre_start_oi() -> None:
+    """One COM turn during the pre-start OI wait. Sleep if it cannot pump."""
+    try:
+        import comtypes.client
+        comtypes.client.PumpEvents(0.1)
+    except Exception:
+        time.sleep(0.1)
+
+
 def query_portfolio_open_interest(app) -> str:
     """Pre-start GetOpenInterestGW, as the per-bot pre-deploy query does.
 
@@ -491,7 +501,7 @@ def query_portfolio_open_interest(app) -> str:
         rb._broker.get_future_rights(user_id, account, 1)  # 1=TWD
     except Exception as exc:
         rb._log(f"[PORTFOLIO] Pre-start GetFutureRights error: {exc}")
-    app._wait_oi_snapshot_blocking()
+    app._wait_oi_snapshot_blocking(pump=_pump_pre_start_oi)
     return ""
 
 
