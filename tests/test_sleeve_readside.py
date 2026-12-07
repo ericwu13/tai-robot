@@ -30,8 +30,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _ALLOWED = frozenset({
     "src/utils/sleeve_book.py",
     "scripts/dashboard/snapshot.py",
+    "scripts/dashboard/pnl_history.py",
+    "scripts/dashboard/static/index.html",
     "src/live/headless.py",
     "scripts/monitor/daily_review.py",
+    "scripts/monitor/check_bots.py",
     "tests/test_sleeve_readside.py",
     "tests/test_dashboard.py",
 })
@@ -49,7 +52,7 @@ def _alive(_pid):
     return False
 
 
-def _sleeve(sid, mode, virt, *, name="Demo"):
+def _sleeve(sid, mode, virt, *, name="Demo", trades=0, pnl=0.0):
     return {
         "sleeve_id": sid,
         "strategy_name": name,
@@ -57,17 +60,18 @@ def _sleeve(sid, mode, virt, *, name="Demo"):
         "execution_mode": mode,
         "role": "static",
         "virtual_position": virt,
-        "trades": 0,
-        "virtual_pnl": 0.0,
+        "trades": trades,
+        "virtual_pnl": pnl,
         "news_idle": False,
         "regime_idle": False,
     }
 
 
 def _session(path, *, mode="paper", side="SHORT", size=1, sim=45100, real=0,
-             trades=None, symbol="TMF00", bot_name="short_core"):
+             trades=None, symbol="TMF00", bot_name="short_core", saved_at=None,
+             cum=0):
     path.mkdir(parents=True, exist_ok=True)
-    (path / "session.json").write_text(json.dumps({
+    data = {
         "strategy": "Demo",
         "symbol": symbol,
         "bot_name": bot_name,
@@ -80,10 +84,13 @@ def _session(path, *, mode="paper", side="SHORT", size=1, sim=45100, real=0,
             "entry_price": sim,
             "real_entry_price": real,
             "trades": trades or [],
-            "_cumulative_pnl": 0,
+            "_cumulative_pnl": cum,
             "point_value": 10,
         },
-    }), encoding="utf-8")
+    }
+    if saved_at is not None:
+        data["saved_at"] = saved_at
+    (path / "session.json").write_text(json.dumps(data), encoding="utf-8")
     (path / "bars_1m_20261106.csv").write_text(
         "datetime,open,high,low,close,volume\n"
         "2026/11/06 09:30,45000,45010,44990,45000,1\n",
@@ -93,7 +100,8 @@ def _session(path, *, mode="paper", side="SHORT", size=1, sim=45100, real=0,
 
 
 def _state(directory, sleeves, *, symbol="TMF00", net=-1, avg=44000,
-           portfolio_mode="auto", include_avg=True, stats_avg=None):
+           portfolio_mode="auto", include_avg=True, stats_avg=None,
+           updated_at=None):
     directory.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": 1,
@@ -103,6 +111,8 @@ def _state(directory, sleeves, *, symbol="TMF00", net=-1, avg=44000,
         "sleeves": sleeves,
         "stats": {},
     }
+    if updated_at is not None:
+        payload["updated_at"] = updated_at
     if include_avg:
         payload["avg_real_entry_price"] = avg
     if stats_avg is not None:
@@ -131,7 +141,7 @@ def test_real_sleeve_sole_holder_shows_auto_and_avg(tmp_path, monkeypatch):
     _book(tmp_path, [
         _sleeve("short_core", "real", -1),
         _sleeve("paper_shadow", "paper", 0),
-    ], net=-1, avg=44000, portfolio_mode="paper")
+    ], net=-1, avg=44000, portfolio_mode="auto")
     before = (tmp_path / "_portfolio" / "portfolio_state.json").read_bytes()
 
     got = _summary(short)
@@ -187,14 +197,29 @@ def test_long_sole_holder_uses_the_signed_book(tmp_path):
     assert got["position"]["unrealized"] == (45000 - 44000) * 10
 
 
-@pytest.mark.parametrize("virt,net", [(-1, 1), (-1, -2), (-2, -1)])
+@pytest.mark.parametrize("virt,net", [(-1, 1), (-1, -2)])
 def test_direction_or_qty_mismatch_keeps_the_session_entry(tmp_path, virt, net):
     bot = _session(tmp_path / "TMF00_short_core")
     _book(tmp_path, [_sleeve("short_core", "real", virt)], net=net, avg=44000)
     got = _summary(bot)
     assert got["trading_mode"] == "auto"
+    assert got["session_stale"] is False
     assert got["position"]["real_entry_price"] == 0
     assert got["position"]["unrealized"] == (45000 - 45100) * -1 * 10
+
+
+def test_book_size_replaces_the_session_size_without_inventing_an_entry(tmp_path):
+    # Sleeve -2 against a net of -1: the book's size wins, its average is
+    # not this sleeve's, and the session's sim entry belongs to a 1-lot
+    # position. No entry, no unrealized P&L.
+    bot = _session(tmp_path / "TMF00_short_core")
+    _book(tmp_path, [_sleeve("short_core", "real", -2)], net=-1, avg=44000)
+    got = _summary(bot)
+    assert got["session_stale"] is True
+    assert got["sleeve"]["stale"] == ["position"]
+    pos = got["position"]
+    assert (pos["side"], pos["size"], pos["source"]) == ("SHORT", 2, "book")
+    assert (pos["entry_price"], pos["real_entry_price"], pos["unrealized"]) == (0, 0, None)
 
 
 def test_overlapping_holders_keep_the_session_entry(tmp_path):
@@ -393,25 +418,31 @@ def test_failed_read_is_not_stuck(tmp_path, monkeypatch):
     assert calls["n"] == 2
 
 
-def test_opposite_session_side_keeps_the_sim_price(tmp_path):
+def test_opposite_session_side_shows_the_book_side(tmp_path):
+    # Reed's P3 on #431: the average must not land on a stale session's
+    # side. The book's side is shown instead, with its own average.
     bot = _session(tmp_path / "TMF00_short_core", side="LONG", size=1)
     _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
     got = _summary(bot)
     assert got["trading_mode"] == "auto"
-    assert got["position"]["side"] == "LONG"
-    assert got["position"]["real_entry_price"] == 0
-    assert got["position"]["unrealized"] == (45000 - 45100) * 10
-    assert hl.bot_info(str(tmp_path), "TMF00", "short_core").position == "LONG @ 45,100"
+    assert got["session_stale"] is True
+    assert got["position"]["side"] == "SHORT"
+    assert got["position"]["entry_price"] == 0
+    assert got["position"]["real_entry_price"] == 44000
+    assert got["position"]["unrealized"] == (45000 - 44000) * -1 * 10
+    info = hl.bot_info(str(tmp_path), "TMF00", "short_core")
+    assert info.position == "SHORT @ 44,000 (session stale)"
+    assert info.session_stale is True
 
 
-def test_different_session_size_keeps_the_sim_price(tmp_path):
+def test_different_session_size_shows_the_book_size(tmp_path):
     bot = _session(tmp_path / "TMF00_short_core", side="SHORT", size=2)
     _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
     got = _summary(bot)
     assert got["trading_mode"] == "auto"
-    assert got["position"]["size"] == 2
-    assert got["position"]["real_entry_price"] == 0
-    assert got["position"]["unrealized"] == (45000 - 45100) * -1 * 2 * 10
+    assert got["position"]["size"] == 1
+    assert got["position"]["real_entry_price"] == 44000
+    assert got["position"]["unrealized"] == (45000 - 44000) * -1 * 10
 
 
 def test_bot_info_corrupt_state_keeps_the_session(tmp_path, monkeypatch):
@@ -483,17 +514,21 @@ def test_share_all_read_does_not_block_replace(tmp_path, monkeypatch):
     def wrapped(path, share):
         assert share == sleeve_book.SHARE_ALL == 0x1 | 0x2 | 0x4
         holders.append(share)
-        raw = real_open(path, share)
+        # The stand-in models the open handle with ``holders``. The bytes
+        # are taken now and the OS handle closed, so the real os.replace
+        # below behaves the same on Windows (where any open handle blocks
+        # it) and POSIX.
+        with real_open(path, share) as raw:
+            data = raw.read()
 
         class _Proxy:
             def read(self, *args, **kwargs):
                 _windows_replace(holders, nxt, target)
-                return raw.read(*args, **kwargs)
+                return data
 
             def close(self):
                 if share in holders:
                     holders.remove(share)
-                raw.close()
 
             def __enter__(self):
                 return self
@@ -539,6 +574,195 @@ def test_unknown_execution_mode_keeps_the_session(tmp_path):
     assert sleeve_view(str(bot)) is None
     assert _summary(bot)["trading_mode"] == "paper"
     assert _summary(bot)["position"]["real_entry_price"] == 0
+
+
+# ── #432: a stale sleeve session.json, the book wins ──
+#
+# 2026-12-07: ShortOnly (real, auto portfolio) shorted at 09:46, which
+# saved session.json, and the 13:43 session-end close did not save it.
+# At 14:10 the book said flat, 38 trades, +4,500 today; the session said
+# SHORT 1, 37 trades. DEPV2's session agreed with the book.
+
+NOW_1207 = datetime(2026, 12, 7, 14, 10, tzinfo=TZ_TPE)
+BOOK_AT = "2026-12-07T14:10:00+08:00"
+
+
+def _old_trades(n, pnl_each=950):
+    return [{
+        "side": "SHORT", "qty": 1, "entry_price": 40000, "exit_price": 39905,
+        "entry_dt": "2026-12-01 09:00", "exit_dt": "2026-12-01 10:00",
+        "pnl": pnl_each, "exit_tag": "tp", "source": "paper",
+    } for _ in range(n)]
+
+
+def _incident(base, *, short_saved="2026-12-07T09:46:00", portfolio_mode="auto",
+              book_at=BOOK_AT):
+    short = _session(
+        base / "TMF00_ShortOnly", side="SHORT", size=1, sim=39392,
+        trades=_old_trades(37), cum=37 * 950, saved_at=short_saved,
+        bot_name="ShortOnly")
+    depv2 = _session(
+        base / "TMF00_DEPV2", mode="auto", size=0, trades=_old_trades(5),
+        cum=5 * 950, saved_at="2026-12-07T07:26:03", bot_name="DEPV2")
+    _book(base, [
+        _sleeve("ShortOnly", "real", 0, trades=38, pnl=37 * 950 + 4500.0),
+        _sleeve("DEPV2", "real", 0, trades=5, pnl=5 * 950.0),
+    ], net=0, avg=0, portfolio_mode=portfolio_mode, updated_at=book_at)
+    return short, depv2
+
+
+def test_incident_stale_short_shows_the_book(tmp_path, monkeypatch):
+    short, depv2 = _incident(tmp_path)
+    got = snapshot.bot_summary(NOW_1207, str(short), pid_alive_fn=_alive)
+    assert got["trading_mode"] == "auto"
+    assert got["position"] is None                    # was SHORT 1 @ 39,392
+    assert got["session_stale"] is True
+    assert got["sleeve"]["stale"] == ["position", "trades"]
+    assert (got["sleeve"]["session_position"], got["sleeve"]["book_position"]) == (-1, 0)
+    assert (got["sleeve"]["added_trades"], got["sleeve"]["added_pnl"]) == (1, 4500)
+    assert got["sleeve"]["added_today"] is True
+    assert (got["trades"], got["pnl_total"]) == (38, 37 * 950 + 4500)
+    assert (got["trades_today"], got["pnl_today"]) == (1, 4500)
+
+    info = hl.bot_info(str(tmp_path), "TMF00", "ShortOnly")
+    assert info.trading_mode == "auto"
+    assert info.position == "Flat (session stale)"
+    assert (info.trades, info.pnl) == (38, 37 * 950 + 4500)
+
+    monkeypatch.setattr(daily_review, "pid_alive", lambda pid: True)
+    lines, _idle = daily_review._bot_one_liners(str(tmp_path))
+    assert (f"• TMF00_ShortOnly: -/Demo | auto | pnl +{37 * 950 + 4500} | "
+            "lock pid 4242 | session stale") in lines
+
+
+def test_session_that_agrees_with_the_book_is_unchanged(tmp_path):
+    _short, depv2 = _incident(tmp_path)
+    got = snapshot.bot_summary(NOW_1207, str(depv2), pid_alive_fn=_alive)
+    assert got["trading_mode"] == "auto"
+    assert got["session_stale"] is False
+    assert got["sleeve"]["stale"] == []
+    assert got["sleeve"]["added_trades"] == 0
+    assert got["position"] is None
+    assert (got["trades"], got["pnl_total"], got["pnl_today"]) == (5, 5 * 950, 0)
+    info = hl.bot_info(str(tmp_path), "TMF00", "DEPV2")
+    assert (info.position, info.session_stale) == ("Flat", False)
+
+
+def test_agreeing_open_position_keeps_session_values(tmp_path):
+    # The write side fixed: the session saved the 09:46 entry and the book
+    # agrees. Sim entry, entry time and source stay the session's.
+    bot = _session(tmp_path / "TMF00_ShortOnly", side="SHORT", sim=39392,
+                   saved_at="2026-12-07T09:46:00", bot_name="ShortOnly")
+    _book(tmp_path, [_sleeve("ShortOnly", "real", -1)], net=-1, avg=39309,
+          updated_at=BOOK_AT)
+    got = snapshot.bot_summary(NOW_1207, str(bot), pid_alive_fn=_alive)
+    assert got["session_stale"] is False
+    pos = got["position"]
+    assert (pos["side"], pos["size"], pos["source"]) == ("SHORT", 1, "session")
+    assert (pos["entry_price"], pos["real_entry_price"]) == (39392, 39309)
+
+
+def test_session_saved_after_the_book_is_kept(tmp_path):
+    # The book is rewritten on every rebalance. A session saved after it
+    # is the fresher one and must not be overridden or flagged.
+    short, _depv2 = _incident(tmp_path, short_saved="2026-12-07T14:10:30")
+    got = snapshot.bot_summary(NOW_1207, str(short), pid_alive_fn=_alive)
+    assert got["trading_mode"] == "auto"
+    assert got["session_stale"] is False
+    assert got["sleeve"]["stale"] == []
+    assert got["position"]["side"] == "SHORT" and got["position"]["source"] == "session"
+    assert got["trades"] == 37
+    view = sleeve_view(str(short), session_side="SHORT", session_size=1,
+                       session_saved_at="2026-12-07T14:10:30",
+                       session_trades=37)
+    assert view.position is None and view.stale == ()
+
+
+def test_session_saved_before_the_trading_day_adds_totals_only(tmp_path):
+    short, _depv2 = _incident(tmp_path, short_saved="2026-12-03T10:00:00")
+    got = snapshot.bot_summary(NOW_1207, str(short), pid_alive_fn=_alive)
+    assert got["session_stale"] is True
+    assert (got["trades"], got["pnl_total"]) == (38, 37 * 950 + 4500)
+    assert (got["trades_today"], got["pnl_today"]) == (0, 0)
+    assert got["sleeve"]["added_today"] is False
+
+
+def test_paper_portfolio_shows_every_sleeve_as_paper(tmp_path, monkeypatch):
+    bot = _session(tmp_path / "TMF00_short_core", mode="auto")
+    _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000,
+          portfolio_mode="paper")
+    got = _summary(bot)
+    assert got["trading_mode"] == "paper"
+    assert got["position"]["real_entry_price"] == 0      # no real fills in paper
+    fleet = snapshot.fleet(NOW, str(tmp_path), pid_alive_fn=_alive)
+    assert [b["trading_mode"] for b in fleet["bots"]] == ["paper"]
+    assert hl.bot_info(str(tmp_path), "TMF00", "short_core").trading_mode == "paper"
+    monkeypatch.setattr(daily_review, "pid_alive", lambda pid: True)
+    lines, _idle = daily_review._bot_one_liners(str(tmp_path))
+    assert lines == ["• TMF00_short_core: -/Demo | paper | pnl +0 | lock pid 4242"]
+
+
+def test_flat_session_with_a_book_position_shows_the_book(tmp_path):
+    bot = _session(tmp_path / "TMF00_short_core", size=0)
+    _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
+    got = _summary(bot)
+    assert got["session_stale"] is True
+    pos = got["position"]
+    assert (pos["side"], pos["size"], pos["source"]) == ("SHORT", 1, "book")
+    assert (pos["entry_price"], pos["real_entry_price"]) == (0, 44000)
+    assert pos["unrealized"] == (45000 - 44000) * -1 * 10
+
+
+def test_unreadable_book_trades_or_pnl_add_nothing(tmp_path):
+    bot = _session(tmp_path / "TMF00_short_core", trades=_old_trades(2), cum=1900)
+    row = _sleeve("short_core", "real", -1, trades=3, pnl=None)
+    _book(tmp_path, [row], net=-1, avg=44000)
+    got = _summary(bot)
+    assert got["sleeve"]["stale"] == ["trades"]
+    assert (got["trades"], got["pnl_total"], got["sleeve"]["added_trades"]) == (2, 1900, 0)
+    row = _sleeve("short_core", "real", -1, trades=1, pnl=950.0)
+    _book(tmp_path, [row], net=-1, avg=44000)
+    got = _summary(bot)                                   # book behind: no subtraction
+    assert (got["trades"], got["pnl_total"]) == (2, 1900)
+
+
+def test_saved_at_is_read_as_tpe_against_an_aware_book_stamp():
+    assert sleeve_book._after("2026-12-07T14:10:01", "2026-12-07T14:10:00+08:00")
+    assert not sleeve_book._after("2026-12-07T14:10:00", "2026-12-07T14:10:00+08:00")
+    assert not sleeve_book._after("2026-12-07T14:10:01", "2026-12-07T06:10:30+00:00")
+    assert not sleeve_book._after("garbage", BOOK_AT)
+    assert not sleeve_book._after("2026-12-07T14:10:01", None)
+
+
+def test_check_bots_reports_the_book_and_grades_its_position(tmp_path):
+    from scripts.monitor import check_bots
+    short, _depv2 = _incident(tmp_path)
+    _findings, lines = check_bots.check_bots(NOW_1207, str(tmp_path), pid_alive_fn=_alive)
+    text = "\n".join(lines)
+    assert "  session: Demo | auto | saved 2026-12-07T09:46:00" in text
+    assert ("  portfolio_state: position +0 | trades 38 | updated "
+            f"{BOOK_AT} — session.json stale (position, trades)") in text
+    # A flat session whose book holds a lot still grades as holding.
+    flat = _session(tmp_path / "TMF00_late", size=0, bot_name="late")
+    _book(tmp_path, [_sleeve("late", "real", -1)], net=-1, avg=44000)
+    assert check_bots._session_position_open(str(flat)) is True
+    assert check_bots._session_position_open(str(short)) is True   # session side
+    plain = _session(tmp_path / "TX00_plain", size=0, symbol="TX00", bot_name="plain")
+    assert check_bots._session_position_open(str(plain)) is False
+
+
+def test_pnl_history_puts_missing_trades_on_the_current_session(tmp_path):
+    from scripts.dashboard import pnl_history
+    short, _depv2 = _incident(tmp_path)
+    points = pnl_history.bot_history(NOW_1207, str(short))
+    current = [p for p in points if p["is_current"]]
+    assert len(current) == 1
+    assert (current[0]["trades"], current[0]["sim_pnl"]) == (1, 4500)
+    assert current[0]["real_pnl"] == 0
+    assert points[-1]["sim_cumulative"] == 37 * 950 + 4500
+    fleet = pnl_history.fleet_history(
+        NOW_1207, str(tmp_path), include_retired=True)
+    assert [p for p in fleet if p["is_current"]][0]["sim_pnl"] == 4500
 
 
 def test_diff_against_origin_master_leaves_the_write_path_untouched():

@@ -340,10 +340,11 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     assert comments == 3
     # Master's page.count("本交易日") == 14 included a copy of the phrase at
     # each call site. #403 keeps each phrase once in the zh table, so the
-    # file now holds the substring 8 times (5 table values + these 3
-    # comments). This reads that count; the per-site checks above are the
-    # 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
-    assert page.count("本交易日") == 8
+    # file now holds the substring 9 times (5 table values + these 3
+    # comments + sleeve.today_missing, #432). This reads that count; the
+    # per-site checks above are the 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
+    assert page.count("本交易日") == 9
+    assert zh["sleeve.today_missing"].endswith("未計入本交易日")
     assert zh["col.day_real"] == "本交易日實單"
     assert 'data-i18n="col.day_real"' in page
     assert "本交易日已實現" not in page
@@ -1708,3 +1709,115 @@ def test_fleet_page_renders_the_paused_badge_on_the_bot_row():
     assert "Daily loss limit reached" in html
     assert "lossBadge(b.loss)" in html
     assert "lossText(b.loss)" in html
+
+
+# ── coordinator sleeves: the page agrees with the corrected row (#432) ──
+
+def _page_function(html: str, name: str) -> str:
+    start = html.index(f"function {name}(")
+    return html[start:html.index("\n}\n", start) + 2]
+
+
+def _sleeve_page_view(bots):
+    """Run the page's 實單機器人 count, stop-dialog warning and stale badge.
+
+    The expressions are cut from the shipped index.html and run under
+    node against the fleet API rows, so a page that went back to reading
+    anything but the corrected ``trading_mode`` / ``position`` fails here.
+    """
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable — cannot execute the page's fleet logic")
+    html = _index_html()
+    tile = re.search(
+        r'tile\(t\("tile\.real_bots"\), String\((bots\.filter\(.+?\)\.length)\)\)', html)
+    real = re.search(r'const real = (b\.trading_mode !== "paper");', html)
+    assert tile and real, "could not extract the real-bot tile or the stop-dialog rule"
+    assert "if (real && b.position) body.push(" in html
+    assert 'if (b.session_stale) body.push(el("p", { class: "warn" }, t("dlg.stale",' in html
+    assert "modeBadge(b.trading_mode), staleBadge(b), lossBadge(b.loss)" in html
+    assert ('$("d-mode").replaceChildren(modeBadge(b.trading_mode), '
+            'staleBadge(b) || "");') in html
+    prog = "\n".join([
+        "function t(key, params) { return key + (params ? JSON.stringify(params) : ''); }",
+        "function mapLabel(table, key) { return key; }",
+        "const SIDE = {};",
+        "function el(tag, props, ...kids) {",
+        "  return {tag, props: props || {},",
+        "          kids: kids.filter((k) => k !== null && k !== undefined)};",
+        "}",
+        _page_function(html, "signedLots"),
+        _page_function(html, "staleText"),
+        _page_function(html, "staleBadge"),
+        "const bots = JSON.parse(process.argv[1]);",
+        f"const realBots = {tile.group(1)};",
+        "const rows = {};",
+        "for (const b of bots) {",
+        f"  const real = {real.group(1)};",
+        "  rows[b.id] = {warn: !!(real && b.position), badge: staleBadge(b)};",
+        "}",
+        "console.log(JSON.stringify({realBots, rows}));",
+    ])
+    run = subprocess.run([node, "-e", prog, json.dumps(bots)],
+                         capture_output=True, text=True, encoding="utf-8",
+                         timeout=30)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_real_bot_tile_and_stop_warning_follow_the_book(tmp_path):
+    from tests.test_sleeve_readside import NOW_1207, _incident
+    _incident(tmp_path)
+    bots = snapshot.fleet(NOW_1207, str(tmp_path), pid_alive_fn=lambda _pid: True)["bots"]
+    page = _sleeve_page_view(bots)
+    # Before: ShortOnly's session said paper, so the tile read 1, and it
+    # said SHORT 1, so the page showed a phantom short with live P&L.
+    assert page["realBots"] == 2
+    short = page["rows"]["TMF00_ShortOnly"]
+    assert short["warn"] is False                 # flat in the book: nothing to close
+    assert short["badge"]["kids"] == ["sleeve.stale"]
+    assert short["badge"]["props"]["class"] == "chip s-warn"
+    title = short["badge"]["props"]["title"]
+    assert "sleeve.stale_pos" in title and "sleeve.stale_trades" in title
+    assert "sleeve.today_missing" not in title    # the +4,500 is in today's figure
+    assert page["rows"]["TMF00_DEPV2"] == {"warn": False, "badge": None}
+
+
+def test_stop_warning_uses_the_book_position_of_a_stale_flat_session(tmp_path):
+    from tests.test_sleeve_readside import NOW_1207, _book, _session, _sleeve
+    _session(tmp_path / "TMF00_late", size=0, bot_name="late",
+             saved_at="2026-12-07T09:00:00")
+    _book(tmp_path, [_sleeve("late", "real", -1)], net=-1, avg=44000,
+          updated_at="2026-12-07T14:10:00+08:00")
+    bots = snapshot.fleet(NOW_1207, str(tmp_path), pid_alive_fn=lambda _pid: True)["bots"]
+    page = _sleeve_page_view(bots)
+    assert page["realBots"] == 1
+    assert page["rows"]["TMF00_late"]["warn"] is True
+
+
+def test_paper_portfolio_counts_no_real_bot(tmp_path):
+    from tests.test_sleeve_readside import NOW_1207, _incident
+    _incident(tmp_path, portfolio_mode="paper")
+    bots = snapshot.fleet(NOW_1207, str(tmp_path), pid_alive_fn=lambda _pid: True)["bots"]
+    assert {b["trading_mode"] for b in bots} == {"paper"}
+    page = _sleeve_page_view(bots)
+    assert page["realBots"] == 0
+    assert not any(row["warn"] for row in page["rows"].values())
+
+
+def test_session_today_missing_note_when_the_close_time_is_unknown(tmp_path):
+    from tests.test_sleeve_readside import NOW_1207, _incident
+    _incident(tmp_path, short_saved="2026-12-03T10:00:00")
+    bots = snapshot.fleet(NOW_1207, str(tmp_path), pid_alive_fn=lambda _pid: True)["bots"]
+    title = _sleeve_page_view(bots)["rows"]["TMF00_ShortOnly"]["badge"]["props"]["title"]
+    assert 'sleeve.today_missing{"p0":1}' in title
+
+
+def test_per_bot_row_carries_no_sleeve_fields(tmp_path):
+    d = make_bot(tmp_path, position={"position_size": 1, "position_side": "LONG",
+                                     "entry_price": 45000})
+    row = snapshot.bot_summary(NOW, str(d), pid_alive_fn=_alive)
+    assert row["session_stale"] is False and row["sleeve"] is None
+    assert row["position"]["source"] == "session"
+    broken = snapshot._broken_bot(str(d), ValueError("x"))
+    assert broken["session_stale"] is False and broken["sleeve"] is None
