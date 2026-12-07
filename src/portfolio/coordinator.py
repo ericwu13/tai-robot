@@ -311,7 +311,7 @@ class PortfolioCoordinator:
         # (a halted start). Their sessions and the saved state rows are
         # then left as they are on disk.
         self._sleeves_unrestored: bool = False
-        self._saved_sleeve_rows: list[dict] | None = self._read_saved_sleeve_rows()
+        self._saved_sleeve_rows: list[dict] = self._read_saved_sleeve_rows()
 
         # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
@@ -424,11 +424,17 @@ class PortfolioCoordinator:
             return None
         return raw if isinstance(raw, dict) else None
 
-    def _read_saved_sleeve_rows(self) -> list[dict] | None:
+    def _read_saved_sleeve_rows(self) -> list[dict]:
+        """The saved sleeve rows. No file or no ``sleeves`` list: none.
+
+        Never None. A halted start must not save the runners' unverified
+        positions in place of missing rows: the next start would then
+        find them in agreement and trade them.
+        """
         raw = self._read_state_file()
         rows = raw.get("sleeves") if isinstance(raw, dict) else None
         if not isinstance(rows, list):
-            return None
+            return []
         return [dict(row) for row in rows if isinstance(row, dict)]
 
     def _restore_drawdown_state(self) -> None:
@@ -2162,8 +2168,9 @@ class PortfolioCoordinator:
                 regime_idle=bool(getattr(r, "regime_idle", False)),
             )
             sleeve_rows.append(snap.__dict__)
-        if self._sleeves_unrestored and self._saved_sleeve_rows is not None:
-            # The runners do not hold the saved sleeves. Keep the saved rows.
+        if self._sleeves_unrestored:
+            # The runners do not hold verified sleeves. Keep the saved rows,
+            # or none when there were none: never the runners' positions.
             sleeve_rows = [dict(row) for row in self._saved_sleeve_rows]
 
         return PortfolioSnapshot(

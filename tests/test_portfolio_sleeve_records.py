@@ -264,6 +264,83 @@ class TestResumeCrossCheck:
         assert sent == [] and sent2 == []
 
 
+def _write_cfg(tmp_path: Path, sleeve_ids: tuple = ("short",)) -> Path:
+    """A portfolio.yaml over the same dirs as ``_coord``, for the offline tools."""
+    lines = [
+        "portfolio:",
+        "  symbol: TMF00",
+        f"  log_dir: \"{(tmp_path / 'live').as_posix()}\"",
+        f"  state_dir: \"{(tmp_path / 'portfolio').as_posix()}\"",
+        "sleeves:",
+    ]
+    for sid in sleeve_ids:
+        lines += [f"  - id: {sid}", "    strategy: ShortOnce", "    mode: real"]
+    cfg = tmp_path / "portfolio.yaml"
+    cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return cfg
+
+
+def _start_real(tmp_path: Path, broker_net: int, now: datetime):
+    sent: list[NetOrderIntent] = []
+    coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                   executor=_recorder(sent))
+    result = coord.start_all(broker_net_qty=broker_net, oi_known=True, now=now)
+    return coord, result, sent
+
+
+class TestHaltedStartWithoutSavedRows:
+    """A halted start with no saved sleeve rows must not save the runners'.
+
+    The restored ShortOnly SHORT 1 was saved as the state row, so after a
+    clear-halt the next start found the files in agreement and its first
+    bar sent a real SELL 1 on a flat account.
+    """
+
+    @staticmethod
+    def _no_rows(tmp_path: Path, kind: str) -> None:
+        if kind == "no sleeves list":
+            _atomic_write_json(tmp_path / "portfolio" / STATE_FILENAME, {
+                "current_real_net_qty": 0, "avg_real_entry_price": 0.0,
+            })
+
+    def _halt_clear_restart(self, tmp_path: Path, kind: str):
+        from scripts.run_portfolio import clear_portfolio_halt
+
+        _write_sleeve_session(tmp_path, "short", -1)
+        self._no_rows(tmp_path, kind)
+
+        coord, result, sent = _start_real(tmp_path, 0, _at(14, 10))
+        assert result == "halted"
+        assert "no state row" in coord.guard.halt_reason
+        coord.on_1m_bar(_bar(_at(15, 1)), now=_at(15, 1))
+        coord.stop_all(keep_position=True, now=_at(15, 2))
+        assert sent == []
+        state = _read_state(tmp_path)
+        assert state["guard_halted"] is True
+        # No row was verified, so none is saved.
+        assert state["sleeves"] == []
+        assert _session(coord.sleeves["short"])["broker"]["position_size"] == 1
+
+        cleared = clear_portfolio_halt(_write_cfg(tmp_path), 0)
+        return cleared
+
+    def test_missing_rows_halt_clear_restart_still_halts(self, tmp_path):
+        for kind in ("no state file", "no sleeves list"):
+            base = tmp_path / kind.replace(" ", "_")
+            code, msg = self._halt_clear_restart(base, kind)
+            assert code == 0, msg
+
+            again, result, sent = _start_real(base, 0, _at(15, 3))
+            assert result == "halted", kind
+            assert again.guard.halted is True
+            assert "no state row" in again.guard.halt_reason
+            again.on_1m_bar(_bar(_at(15, 4)), now=_at(15, 4))
+            again.rebalance(price_hint=39390, now=_at(15, 5))
+            assert sent == [], kind
+            again.stop_all(keep_position=True, now=_at(15, 6))
+            assert _read_state(base)["sleeves"] == []
+
+
 class _Short5m(_ShortOnce):
     display_name = "Short5m"
     kline_minute = 5
