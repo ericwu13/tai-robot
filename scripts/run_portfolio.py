@@ -1133,6 +1133,10 @@ def handle_portfolio_new_data(
         return
     if not coord.note_seq_fill(fill.seq_no, fill.price, oi_gen=oi_gen, qty=fill.qty,
                                fill_dt=fill.fill_dt):
+        # OpenInterest confirmed it first, at the price hint: re-price it.
+        if coord.note_late_deal(fill.seq_no, fill.price, qty=fill.qty,
+                                fill_dt=fill.fill_dt):
+            return
         logger.warning(
             "[PORTFOLIO] own fill seq=%s x%d @%d not booked: no pending order "
             "(OpenInterest booked it, or the order was already closed)",

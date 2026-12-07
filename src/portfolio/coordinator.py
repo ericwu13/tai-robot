@@ -119,6 +119,47 @@ def _deal_time_text(fill_dt: str, moment: datetime) -> str:
         return moment.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _is_reduce_fill(cur: int, delta: int) -> bool:
+    return cur != 0 and ((cur > 0 and delta < 0) or (cur < 0 and delta > 0))
+
+
+def _net_fill(
+    cur: int, avg: float, delta: int, price: float, pv: int, cost_rt: float,
+) -> tuple[float, float | None]:
+    """Average-cost booking of one net fill: ``(new average, realized)``.
+
+    ``realized`` is 0.0 when the fill does not reduce the book, and None
+    when it reduces a book whose average is unknown (0.0): nothing is
+    realized then, as booking against 0 would add the whole contract
+    value as profit.
+    """
+    avg_known = avg > 0
+    reducing = _is_reduce_fill(cur, delta)
+    realized: float | None = 0.0
+    if reducing and not avg_known:
+        realized = None
+    elif reducing:
+        closed = min(abs(cur), abs(delta))
+        direction = 1 if cur > 0 else -1
+        realized = (price - avg) * direction * closed * pv - (cost_rt / 2.0 * 2 * closed)
+    new_net = cur + delta
+    new_avg = avg
+    if new_net == 0:
+        new_avg = 0.0
+    elif cur == 0 or (cur > 0 and new_net < 0) or (cur < 0 and new_net > 0):
+        new_avg = float(price)
+    elif abs(new_net) > abs(cur) and avg_known:
+        # Adding to same side: weighted average. An unknown average stays unknown.
+        added = abs(new_net) - abs(cur)
+        new_avg = (avg * abs(cur) + price * added) / abs(new_net)
+    return new_avg, realized
+
+
+def _new_fill_segment(net: int = 0, avg: float = 0.0) -> dict[str, Any]:
+    """Net fills since the book was last flat (or since a resume)."""
+    return {"start_net": int(net), "start_avg": float(avg), "fills": []}
+
+
 def _is_risk_reducing(current_net: int, target_net: int) -> bool:
     """True when moving from current_net -> target_net reduces or flattens exposure."""
     if target_net == 0:
@@ -317,6 +358,11 @@ class PortfolioCoordinator:
         }
         # Sleeve legs of recent real orders, by seq (#432). Memory only.
         self._order_legs: dict[str, OrderLegs] = {}
+        # Net fills since the book was last flat, and the last closed run,
+        # for a deal price that arrives after its booking. Memory only.
+        self._fill_segment: dict[str, Any] = _new_fill_segment(
+            self.current_real_net_qty, self._avg_real_entry_price)
+        self._closed_segment: dict[str, Any] | None = None
         self._leg_book: LegBook = self._fresh_leg_book()
 
     def _label_sleeve_modes(self) -> None:
@@ -696,6 +742,9 @@ class PortfolioCoordinator:
             result = self.resume_paper_book(now=now)
         self._sleeves_unrestored = result == "halted"
         self._leg_book = self._fresh_leg_book()
+        self._fill_segment = _new_fill_segment(
+            self.current_real_net_qty, self._avg_real_entry_price)
+        self._closed_segment = None
         # After the resume, so the restored sleeve trades are in the window.
         self.refresh_inv_vol_weights(now=now)
         return result
@@ -1133,54 +1182,163 @@ class PortfolioCoordinator:
             strat_map[sid] = getattr(runner.strategy, "display_name", "") or runner.strategy.__class__.__name__
         return pos_map, strat_map
 
-    def _update_simulated_net_pnl(self, delta_qty: int, fill_price: int, now: datetime) -> None:
+    def _update_simulated_net_pnl(
+        self,
+        delta_qty: int,
+        fill_price: int,
+        now: datetime,
+        *,
+        seq: str = "",
+        estimated: bool = False,
+    ) -> None:
         """Track simulated net P&L for the drawdown throttle. Not the loss limit.
 
         An open book with no known average entry (0.0, e.g. a resume that
         could not restore it) realizes nothing. Booking against 0 would add
         the whole contract value as profit.
+
+        Every fill also goes into the current fill segment, so a deal price
+        that arrives after an estimated booking can re-price it
+        (:meth:`note_late_deal`).
         """
-        if fill_price <= 0 or delta_qty == 0:
+        if delta_qty == 0:
             return
         cur = self.current_real_net_qty
-        pv = int(self.risk_cfg.point_value)
-        cost_half = float(self.risk_cfg.cost_per_rt_twd) / 2.0
-        avg_known = self._avg_real_entry_price > 0
-
-        # Closing / reducing portion realizes PnL
-        reducing = cur != 0 and ((cur > 0 and delta_qty < 0) or (cur < 0 and delta_qty > 0))
-        if reducing and not avg_known:
+        self._record_segment_fill(cur, delta_qty, fill_price, seq=seq, estimated=estimated)
+        if fill_price <= 0:
+            return
+        new_avg, realized = _net_fill(
+            cur, self._avg_real_entry_price, delta_qty, fill_price,
+            int(self.risk_cfg.point_value), float(self.risk_cfg.cost_per_rt_twd),
+        )
+        if realized is None:
             logger.warning(
                 "[PORTFOLIO] avg entry unknown for book %+d; close at %d not realized",
                 cur, fill_price,
             )
-        elif reducing:
-            closed = min(abs(cur), abs(delta_qty))
-            direction = 1 if cur > 0 else -1
-            pnl = (fill_price - self._avg_real_entry_price) * direction * closed * pv - (cost_half * 2 * closed)
-            self._realized_net_pnl_twd += pnl
-            prev_thr = self.overlay.dd_throttle_mult
-            self.overlay.cumulative_realized_pnl_twd += pnl
-            new_thr = update_drawdown_throttle(self.overlay, self.risk_cfg)
-            if abs(new_thr - prev_thr) > 1e-6:
-                self._emit(
-                    "on_status",
-                    f"[PORTFOLIO DD THROTTLE] {prev_thr:.2f}x -> {new_thr:.2f}x "
-                    f"(dd={self.overlay.current_drawdown_twd:,.0f} NTD)",
-                )
+        elif _is_reduce_fill(cur, delta_qty):
+            self._book_realized(realized)
+        self._avg_real_entry_price = new_avg
 
-        new_net = cur + delta_qty
-        if new_net == 0:
-            self._avg_real_entry_price = 0.0
-        elif cur == 0 or (cur > 0 and new_net < 0) or (cur < 0 and new_net > 0):
-            self._avg_real_entry_price = float(fill_price)
-        elif abs(new_net) > abs(cur) and avg_known:
-            # Adding to same side: weighted average entry price. An unknown
-            # average stays unknown.
-            added = abs(new_net) - abs(cur)
-            self._avg_real_entry_price = (
-                (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
+    def _book_realized(self, pnl: float) -> None:
+        self._realized_net_pnl_twd += pnl
+        prev_thr = self.overlay.dd_throttle_mult
+        self.overlay.cumulative_realized_pnl_twd += pnl
+        new_thr = update_drawdown_throttle(self.overlay, self.risk_cfg)
+        if abs(new_thr - prev_thr) > 1e-6:
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO DD THROTTLE] {prev_thr:.2f}x -> {new_thr:.2f}x "
+                f"(dd={self.overlay.current_drawdown_twd:,.0f} NTD)",
             )
+
+    def _record_segment_fill(
+        self, cur: int, delta: int, price: int, *, seq: str, estimated: bool,
+    ) -> None:
+        seg = self._fill_segment
+        seg["fills"].append({
+            "seq": str(seq or ""),
+            "delta": int(delta),
+            "price": float(price),
+            "booked": float(price),
+            "estimated": bool(estimated),
+            "priced_qty": 0,
+            "price_sum": 0.0,
+        })
+        if cur + delta == 0:
+            self._closed_segment = seg
+            self._fill_segment = _new_fill_segment()
+
+    def _replay_segment(self, seg: dict[str, Any]) -> tuple[float, float]:
+        """Realized P&L and final average of one segment, as booked."""
+        cur, avg = int(seg["start_net"]), float(seg["start_avg"])
+        pv = int(self.risk_cfg.point_value)
+        cost_rt = float(self.risk_cfg.cost_per_rt_twd)
+        total = 0.0
+        for fill in seg["fills"]:
+            delta = int(fill["delta"])
+            if fill["price"] > 0:
+                new_avg, realized = _net_fill(cur, avg, delta, fill["price"], pv, cost_rt)
+                if realized is not None and _is_reduce_fill(cur, delta):
+                    total += realized
+                avg = new_avg
+            cur += delta
+        return total, avg
+
+    def note_late_deal(
+        self,
+        seq_no: str,
+        fill_price: int,
+        *,
+        qty: int | None = None,
+        fill_dt: str = "",
+        now: datetime | None = None,
+    ) -> bool:
+        """A deal row for an order the book already took at an estimate.
+
+        A fresh OpenInterest read confirms a pending order at its price
+        hint, and the order's own deal row can come after it. Its price
+        then re-prices that booking: the average entry while the lots are
+        open, the realized P&L (and the drawdown throttle) once they were
+        closed, and the sleeve trade the order was for (#432). Returns
+        False when no estimated booking of this seq is known.
+        """
+        seq = str(seq_no or "").strip()
+        price = int(fill_price or 0)
+        if not seq or price <= 0:
+            return False
+        pending = self._pending_order
+        if pending is not None and pending["seq"] == seq:
+            return False
+        found = None
+        for seg in (self._fill_segment, self._closed_segment):
+            if seg is None:
+                continue
+            for fill in reversed(seg["fills"]):
+                if fill["seq"] == seq and fill["estimated"]:
+                    found = (seg, fill)
+                    break
+            if found is not None:
+                break
+        if found is None:
+            return False
+        seg, fill = found
+        total = abs(int(fill["delta"]))
+        left = total - int(fill["priced_qty"])
+        take = left if qty is None else min(left, max(0, int(qty)))
+        if take <= 0:
+            return False
+        moment = _now_tpe(now)
+        old_realized, _old_avg = self._replay_segment(seg)
+        fill["priced_qty"] = int(fill["priced_qty"]) + take
+        fill["price_sum"] = float(fill["price_sum"]) + price * take
+        unpriced = total - int(fill["priced_qty"])
+        booked = float(fill["booked"])
+        if unpriced > 0 and booked <= 0:
+            # No estimate for the rest: the deals seen so far price it all.
+            fill["price"] = fill["price_sum"] / int(fill["priced_qty"])
+        else:
+            fill["price"] = (fill["price_sum"] + booked * unpriced) / total
+        if unpriced <= 0:
+            fill["estimated"] = False
+        new_realized, new_avg = self._replay_segment(seg)
+        correction = new_realized - old_realized
+        if abs(correction) > 1e-9:
+            self._book_realized(correction)
+        if seg is self._fill_segment:
+            self._avg_real_entry_price = new_avg
+        self._price_order_legs(seq, price, fill_dt, moment)
+        self._append_late_fill_log(
+            seq, price=price, qty=take, fill_time=_deal_time_text(fill_dt, moment),
+            booked=booked, correction=correction,
+        )
+        self._emit(
+            "on_status",
+            f"[PORTFOLIO] late deal seq={seq} x{take} @{price} (booked @{booked:.0f}); "
+            f"realized {correction:+,.0f} NTD, avg {self._avg_real_entry_price:.1f}",
+        )
+        self.persist_state(now=moment)
+        return True
 
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
@@ -1578,13 +1736,16 @@ class PortfolioCoordinator:
             return False
         sign = 1 if int(intent.delta_qty) > 0 else -1
         price = int(fill_price or 0)
+        source = "deal"
         if price <= 0:
             price = int(pending["price"] or 0)
+            source = "estimate"
         moment = _now_tpe(now)
         done = filled + take >= original
         self._commit_book(
             intent, seq, moment, fill_price=price,
             book_delta=sign * take, clear_pending=done,
+            price_source=source, fill_dt=fill_dt,
         )
         self._price_order_legs(seq, int(fill_price or 0), fill_dt, moment)
         if not done:
@@ -1735,10 +1896,18 @@ class PortfolioCoordinator:
         fill_price: int | None = None,
         book_delta: int | None = None,
         clear_pending: bool = True,
+        price_source: str = "",
+        fill_dt: str = "",
     ) -> None:
+        """Move the book. ``price_source``: ``deal`` (the order's deal row),
+        ``estimate`` (the price hint: an OpenInterest confirm or a simulated
+        accept) or ``paper``."""
         price = intent.price_hint if fill_price is None else int(fill_price)
         delta = int(intent.delta_qty if book_delta is None else book_delta)
-        self._update_simulated_net_pnl(delta, int(price or 0), moment)
+        source = price_source or ("paper" if self.execution_mode == "paper" else "estimate")
+        self._update_simulated_net_pnl(
+            delta, int(price or 0), moment, seq=seq_no, estimated=source == "estimate",
+        )
         if book_delta is None:
             self.current_real_net_qty = int(intent.target_net_qty)
         else:
@@ -1752,7 +1921,10 @@ class PortfolioCoordinator:
         self._stats["estimated_cost_saved_twd"] = round(
             (saved_legs / 2.0) * float(self.risk_cfg.cost_per_rt_twd), 2
         )
-        self._append_net_order_log(intent, seq_no=seq_no)
+        self._append_net_order_log(
+            intent, seq_no=seq_no, fill_price=int(price or 0), fill_qty=abs(delta),
+            fill_time=_deal_time_text(fill_dt, moment), price_source=source,
+        )
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
 
@@ -1785,6 +1957,7 @@ class PortfolioCoordinator:
                 pending["intent"], pending["seq"], moment,
                 fill_price=int(pending["price"] or 0),
                 book_delta=remainder,
+                price_source="estimate",
             )
             self._finish_fill_guard(pending["action"])
             if reply_gen is not None:
@@ -1886,11 +2059,48 @@ class PortfolioCoordinator:
 
     # ── Persistence & Snapshot ──
 
-    def _append_net_order_log(self, intent: NetOrderIntent, *, seq_no: str = "") -> None:
+    def _append_net_order_log(
+        self,
+        intent: NetOrderIntent,
+        *,
+        seq_no: str = "",
+        fill_price: int = 0,
+        fill_qty: int = 0,
+        fill_time: str = "",
+        price_source: str = "",
+    ) -> None:
+        """One booking: ``fill_qty`` lots at ``fill_price`` (``price_source``)."""
         rec = intent.to_dict()
         rec["seq_no"] = seq_no
         rec["execution_mode"] = self.execution_mode
+        rec["fill_price"] = int(fill_price)
+        rec["fill_qty"] = int(fill_qty)
+        rec["fill_time"] = fill_time
+        rec["price_source"] = price_source
         rec["realized_net_pnl_twd"] = round(self._realized_net_pnl_twd, 2)
+        self._write_net_order_record(rec)
+
+    def _append_late_fill_log(
+        self, seq: str, *, price: int, qty: int, fill_time: str,
+        booked: float, correction: float,
+    ) -> None:
+        """A deal price for a booking already logged at an estimate."""
+        self._write_net_order_record({
+            "event": "late_fill",
+            "symbol": self.risk_cfg.symbol,
+            "seq_no": seq,
+            "execution_mode": self.execution_mode,
+            "fill_price": int(price),
+            "fill_qty": int(qty),
+            "fill_time": fill_time,
+            "price_source": "deal",
+            "booked_price": round(float(booked), 2),
+            "realized_correction_twd": round(float(correction), 2),
+            "realized_net_pnl_twd": round(self._realized_net_pnl_twd, 2),
+            "avg_real_entry_price": round(float(self._avg_real_entry_price), 2),
+        })
+
+    def _write_net_order_record(self, rec: dict[str, Any]) -> None:
         try:
             with open(self.state_dir / NET_ORDERS_FILENAME, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
