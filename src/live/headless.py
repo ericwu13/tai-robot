@@ -808,9 +808,14 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
     info = BotInfo(symbol=symbol, bot_name=bot_name, bot_dir=bot_dir,
                    running=bool(locked), pid=int(pid or 0))
     sess = load_session(os.path.join(bot_dir, "session.json"))
-    view = sleeve_view(bot_dir)
+    view = None
     if sess:
         broker = sess.get("broker", {}) or {}
+        view = sleeve_view(
+            bot_dir,
+            session_side=broker.get("position_side"),
+            session_size=broker.get("position_size"),
+        )
         trades = broker.get("trades", []) or []
         info.strategy = sess.get("strategy", "") or ""
         if sess.get("regime_mode"):
@@ -832,8 +837,10 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
             info.position = (f"{broker.get('position_side', '')} "
                              f"@ {price:,}")
         info.saved_at = sess.get("saved_at", "") or ""
-    elif view is not None:
-        info.trading_mode = view.mode
+    else:
+        view = sleeve_view(bot_dir)
+        if view is not None:
+            info.trading_mode = view.mode
     info.log_age_min = _latest_debug_log_age_min(bot_dir)
     return info
 

@@ -36,7 +36,7 @@ from src.live.headless import (
     stop_requested,
 )
 from src.utils.log_redact import scrub_ids
-from src.utils.sleeve_book import sleeve_view
+from src.utils.sleeve_book import BookCache, sleeve_view
 
 # A stopped bot with no file activity in this window is retired and is
 # hidden unless the viewer asks for it.
@@ -348,7 +348,7 @@ def trading_day_start(now: datetime) -> datetime:
 
 
 def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
-                fresh: bool = False) -> dict:
+                fresh: bool = False, book: BookCache | None = None) -> dict:
     name = os.path.basename(os.path.normpath(bot_dir))
     activity = last_activity_ts(bot_dir)
     info = {"id": name, "symbol": name.partition("_")[0],
@@ -368,7 +368,11 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
               and exit_dt >= day_start]
     bar_dt, last_close = last_bar(bot_dir)
     wins = sum(1 for t in trades if _to_int(t.get("pnl")) > 0)
-    view = sleeve_view(bot_dir)
+    view = sleeve_view(
+        bot_dir, book=book,
+        session_side=broker.get("position_side"),
+        session_size=broker.get("position_size"),
+    )
     mode = view.mode if view is not None else str(sess.get("trading_mode") or "")
     book_entry = view.real_entry if view is not None else None
     info.update({
@@ -546,9 +550,10 @@ def market_state(now: datetime) -> dict:
 def fleet(now: datetime, base_dir: str, *, host: str = "",
           pid_alive_fn=pid_alive) -> dict:
     bots = []
+    book = BookCache()
     for d in discover_bot_dirs(base_dir):
         try:
-            bots.append(bot_summary(now, d, pid_alive_fn=pid_alive_fn))
+            bots.append(bot_summary(now, d, pid_alive_fn=pid_alive_fn, book=book))
         except Exception as exc:  # noqa: BLE001 — isolate one bad bot dir
             bots.append(_broken_bot(d, exc))
     return {"host": host, "now": now.astimezone(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S"),
@@ -1052,9 +1057,11 @@ def fleet_trades(now: datetime, base_dir: str, session: str | None = None,
     session_of = _SessionOf()
     label = session or current_session(now)
     rows: list[dict] = []
+    book = BookCache()
     for bot_dir in discover_bot_dirs(base_dir):
         try:
-            summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
+            summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn,
+                                  book=book)
             if not include_retired and not summary.get("active", True):
                 continue
             fallback = str(summary.get("strategy") or "")

@@ -33,6 +33,7 @@ _ALLOWED = frozenset({
     "src/live/headless.py",
     "scripts/monitor/daily_review.py",
     "tests/test_sleeve_readside.py",
+    "tests/test_dashboard.py",
 })
 _WRITE_PATH = (
     "src/live/live_runner.py",
@@ -344,55 +345,192 @@ def test_unreadable_position_does_not_invent_an_entry(tmp_path):
     assert _summary(frac)["position"]["real_entry_price"] == 0
 
 
-def test_quiet_poll_opens_the_book_once(tmp_path, monkeypatch):
-    """Sleeves share one parse; a later poll with the same stat does not open."""
-    short = _session(tmp_path / "TMF00_short_core")
-    paper = _session(tmp_path / "TMF00_paper_shadow", size=0, bot_name="paper_shadow")
-    state = _book(tmp_path, [
+def test_fleet_snapshot_reads_the_book_once(tmp_path, monkeypatch):
+    """N sleeve directories in one fleet snapshot open the file once."""
+    _session(tmp_path / "TMF00_short_core")
+    _session(tmp_path / "TMF00_paper_shadow", size=0, bot_name="paper_shadow")
+    _session(tmp_path / "TMF00_other_core", size=0, side="LONG", bot_name="other_core")
+    _book(tmp_path, [
         _sleeve("short_core", "real", -1),
         _sleeve("paper_shadow", "paper", 0),
+        _sleeve("other_core", "paper", 0),
     ], net=-1, avg=44000)
     calls = []
-    real = sleeve_book.fileio.read_json
+    real = sleeve_book._read_book_bytes
 
     def counting(path):
         calls.append(os.path.abspath(path))
         return real(path)
 
-    monkeypatch.setattr(sleeve_book.fileio, "read_json", counting)
-    assert sleeve_view(str(short)).mode == "auto"
-    assert sleeve_view(str(paper)).mode == "paper"
-    assert sleeve_view(str(short)).real_entry == 44000
+    monkeypatch.setattr(sleeve_book, "_read_book_bytes", counting)
+    got = snapshot.fleet(NOW, str(tmp_path), pid_alive_fn=_alive)
     assert len(calls) == 1
-
-    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 5))
-    raw = json.loads(state.read_text(encoding="utf-8"))
-    raw["avg_real_entry_price"] = 43000
-    raw["stats"]["avg_real_entry_price"] = 43000
-    state.write_text(json.dumps(raw), encoding="utf-8")
-    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 5))
-    assert sleeve_view(str(short)).real_entry == 43000
-    assert sleeve_view(str(paper)).mode == "paper"
-    assert len(calls) == 2
+    modes = {bot["id"]: bot["trading_mode"] for bot in got["bots"]}
+    assert modes["TMF00_short_core"] == "auto"
+    assert modes["TMF00_paper_shadow"] == "paper"
+    assert modes["TMF00_other_core"] == "paper"
+    short = next(bot for bot in got["bots"] if bot["id"] == "TMF00_short_core")
+    assert short["position"]["real_entry_price"] == 44000
 
 
 def test_failed_read_is_not_stuck(tmp_path, monkeypatch):
     bot = _session(tmp_path / "TMF00_short_core")
     _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
-    real = sleeve_book.fileio.read_json
+    real = sleeve_book._open_book
     calls = {"n": 0}
 
-    def flaky(path):
+    def flaky(path, share):
         calls["n"] += 1
         if calls["n"] == 1:
-            return None
-        return real(path)
+            raise PermissionError("busy")
+        return real(path, share)
 
-    monkeypatch.setattr(sleeve_book.fileio, "read_json", flaky)
-    assert sleeve_view(str(bot)) is None
-    got = sleeve_view(str(bot))
+    monkeypatch.setattr(sleeve_book, "_open_book", flaky)
+    assert sleeve_view(
+        str(bot), session_side="SHORT", session_size=1) is None
+    got = sleeve_view(str(bot), session_side="SHORT", session_size=1)
     assert got is not None and got.mode == "auto" and got.real_entry == 44000
     assert calls["n"] == 2
+
+
+def test_opposite_session_side_keeps_the_sim_price(tmp_path):
+    bot = _session(tmp_path / "TMF00_short_core", side="LONG", size=1)
+    _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
+    got = _summary(bot)
+    assert got["trading_mode"] == "auto"
+    assert got["position"]["side"] == "LONG"
+    assert got["position"]["real_entry_price"] == 0
+    assert got["position"]["unrealized"] == (45000 - 45100) * 10
+    assert hl.bot_info(str(tmp_path), "TMF00", "short_core").position == "LONG @ 45,100"
+
+
+def test_different_session_size_keeps_the_sim_price(tmp_path):
+    bot = _session(tmp_path / "TMF00_short_core", side="SHORT", size=2)
+    _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
+    got = _summary(bot)
+    assert got["trading_mode"] == "auto"
+    assert got["position"]["size"] == 2
+    assert got["position"]["real_entry_price"] == 0
+    assert got["position"]["unrealized"] == (45000 - 45100) * -1 * 2 * 10
+
+
+def test_bot_info_corrupt_state_keeps_the_session(tmp_path, monkeypatch):
+    _session(tmp_path / "TMF00_short_core")
+    state = tmp_path / "_portfolio"
+    state.mkdir()
+    (state / "portfolio_state.json").write_text("{not json", encoding="utf-8")
+    info = hl.bot_info(str(tmp_path), "TMF00", "short_core")
+    assert info.trading_mode == "paper"
+    assert info.position == "SHORT @ 45,100"
+
+    _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
+
+    def denied(path, share):
+        raise PermissionError(5, "access denied", path)
+
+    monkeypatch.setattr(sleeve_book, "_open_book", denied)
+    info = hl.bot_info(str(tmp_path), "TMF00", "short_core")
+    assert info.trading_mode == "paper"
+    assert info.position == "SHORT @ 45,100"
+
+
+def test_nondict_sleeves_and_bad_numbers_do_not_raise(tmp_path):
+    bot = _session(tmp_path / "TMF00_short_core")
+    path = _book(tmp_path, [_sleeve("short_core", "real", -1)], net=-1, avg=44000)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["sleeves"] = [None, "nope", 3]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert sleeve_view(str(bot), session_side="SHORT", session_size=1) is None
+
+    raw["sleeves"] = [_sleeve("short_core", "real", "nope")]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    got = sleeve_view(str(bot), session_side="SHORT", session_size=1)
+    assert got is not None and got.mode == "auto" and got.real_entry is None
+
+    row = _sleeve("short_core", "real", -1)
+    raw["sleeves"] = [row]
+    raw["avg_real_entry_price"] = "nope"
+    raw["stats"] = {"avg_real_entry_price": "nope"}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    got = sleeve_view(str(bot), session_side="SHORT", session_size=1)
+    assert got is not None and got.mode == "auto" and got.real_entry is None
+
+
+def _windows_replace(holders, src, dst):
+    """Stand-in for Windows ``os.replace`` against open handles.
+
+    Real Windows is not required. A holder blocks the replace unless its
+    share mask is ``FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE``.
+    ``fileio.open_shared`` uses that same mask and, while the handle is
+    still open, ``os.replace`` still fails on Windows; this reader asks
+    for the mask and closes before it returns. A narrower mask must fail
+    the stand-in so the check is not vacuous.
+    """
+    for share in holders:
+        if (int(share) & sleeve_book.SHARE_ALL) != sleeve_book.SHARE_ALL:
+            raise PermissionError(32, "sharing violation", str(dst))
+    os.replace(src, dst)
+
+
+def test_share_all_read_does_not_block_replace(tmp_path, monkeypatch):
+    target = tmp_path / "portfolio_state.json"
+    target.write_bytes(b'{"symbol":"TMF00","sleeves":[]}')
+    nxt = tmp_path / "next.json"
+    nxt.write_bytes(b'{"symbol":"TMF00","sleeves":[],"replaced":1}')
+    holders: list[int] = []
+    real_open = sleeve_book._open_book
+
+    def wrapped(path, share):
+        assert share == sleeve_book.SHARE_ALL == 0x1 | 0x2 | 0x4
+        holders.append(share)
+        raw = real_open(path, share)
+
+        class _Proxy:
+            def read(self, *args, **kwargs):
+                _windows_replace(holders, nxt, target)
+                return raw.read(*args, **kwargs)
+
+            def close(self):
+                if share in holders:
+                    holders.remove(share)
+                raw.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.close()
+                return False
+
+        return _Proxy()
+
+    monkeypatch.setattr(sleeve_book, "_open_book", wrapped)
+    parsed = sleeve_book._parse_book(str(target))
+    assert parsed == {"symbol": "TMF00", "sleeves": []}
+    assert json.loads(target.read_text(encoding="utf-8"))["replaced"] == 1
+    assert holders == []
+    fresh = tmp_path / "again.json"
+    fresh.write_bytes(b"{}")
+    os.replace(fresh, target)
+    assert target.read_bytes() == b"{}"
+    with pytest.raises(PermissionError):
+        _windows_replace([sleeve_book.SHARE_READ | sleeve_book.SHARE_WRITE],
+                         nxt, target)
+
+
+def test_windows_opener_requests_share_all_and_swallows_permission_error(
+        monkeypatch):
+    from src.utils import fileio
+    monkeypatch.setattr(sleeve_book.os, "name", "nt")
+    seen = {}
+
+    def fake(path, share):
+        seen["share"] = share
+        raise PermissionError(5, "access denied", path)
+
+    monkeypatch.setattr(sleeve_book, "_open_book_nt", fake)
+    assert sleeve_book._read_book_bytes("portfolio_state.json") is None
+    assert seen["share"] == sleeve_book.SHARE_ALL == fileio._FILE_SHARE_ALL
 
 
 def test_unknown_execution_mode_keeps_the_session(tmp_path):
