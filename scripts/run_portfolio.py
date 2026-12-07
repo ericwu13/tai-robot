@@ -17,13 +17,18 @@ Runs N strategy sleeves inside ONE process on ONE market-data stream:
       position you saw. It refuses while any sleeve .lock names a live
       pid, appends who/when/reason to ``halt_clears.jsonl`` beside the
       state file, and saves N as the net. The next ``--mode auto`` start
-      halts again unless OpenInterest equals N.
+      halts again unless OpenInterest equals N. It also refuses while a
+      sleeve ``session.json`` disagrees with its ``portfolio_state.json``
+      row: clearing the halt alone does not fix a sleeve mismatch.
+      ``--adopt-sleeve-state SLEEVE_ID ...`` rewrites those sessions to
+      flat, only with ``--confirm-net 0`` and only where the row says 0.
 
 Usage::
     python -m scripts.run_portfolio --config portfolio.yaml --mode replay --replay-csv data/bars_1m.csv
     python -m scripts.run_portfolio --config portfolio.yaml --mode paper
     python -m scripts.run_portfolio --config portfolio.yaml --status
     python -m scripts.run_portfolio --config portfolio.yaml --clear-halt --confirm-net 0
+    python -m scripts.run_portfolio --config portfolio.yaml --clear-halt --confirm-net 0 --adopt-sleeve-state <sleeve_id>
 """
 
 from __future__ import annotations
@@ -1821,7 +1826,84 @@ def _operator_name() -> str:
         return os.environ.get("USERNAME") or os.environ.get("USER") or "?"
 
 
-def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tuple[int, str]:
+def _session_position(session_path: str) -> int:
+    """Signed position a resume would restore from this ``session.json``.
+
+    The broker is parsed the way ``LiveRunner.restore_session`` does. A
+    missing or unparsable file restores nothing, so it reads as flat, as
+    the coordinator's fresh runner would.
+    """
+    from src.backtest.broker import SimulatedBroker
+    from src.live.session_store import load_session
+    from src.portfolio.sleeve_fills import signed_position
+
+    data = load_session(session_path)
+    broker = data.get("broker") if isinstance(data, dict) else None
+    if not isinstance(broker, dict):
+        return 0
+    try:
+        return signed_position(SimulatedBroker.from_dict(broker))
+    except Exception:
+        return 0
+
+
+def _flat_session(data: dict) -> dict:
+    """``data`` with its open position dropped, no trade added: a flat save."""
+    from datetime import datetime
+
+    out = dict(data)
+    broker = dict(out.get("broker") or {})
+    # The fields SimulatedBroker._close_position resets.
+    broker.update({
+        "position_size": 0, "position_side": None, "entry_price": 0,
+        "entry_tag": "", "entry_strategy": "", "real_entry_price": 0,
+        "real_entry_dt": "", "entry_order_seq": "", "entry_seq_tracked": False,
+        "pending_exit_order_seq": "", "pending_real_exit_price": None,
+        "pending_real_exit_dt": "", "pending_exits": [],
+    })
+    out["broker"] = broker
+    out["exit_levels"] = None
+    out["restored_without_stop"] = False
+    out["saved_at"] = datetime.now().isoformat(timespec="seconds")
+    return out
+
+
+def _adopt_refusal(
+    adopt: list[str], mismatches: list, net: int, sessions: dict[str, str], st_path: Path,
+) -> str:
+    """Why ``--adopt-sleeve-state`` may not flatten these sleeves, or ""."""
+    unknown = [sid for sid in adopt if sid not in sessions]
+    if unknown:
+        return f"refused: --adopt-sleeve-state names unknown sleeve(s) {', '.join(unknown)}"
+    by_id = {m.sleeve_id: m for m in mismatches}
+    agree = [sid for sid in adopt if sid not in by_id]
+    if agree:
+        return (f"refused: sleeve(s) {', '.join(agree)} already agree with "
+                f"{st_path}; nothing to adopt")
+    left = [m.sleeve_id for m in mismatches if m.sleeve_id not in adopt]
+    if left:
+        return (f"refused: sleeve(s) {', '.join(left)} also disagree with "
+                f"{st_path} and are not named in --adopt-sleeve-state")
+    if net != 0:
+        return (f"refused: --adopt-sleeve-state only flattens sleeves, so it "
+                f"needs --confirm-net 0 (got {net:+d}). Fix "
+                + ", ".join(sessions[sid] for sid in adopt) + " by hand.")
+    for sid in adopt:
+        m = by_id[sid]
+        if m.saved_position != 0:
+            row = ("no readable row" if m.saved_position is None
+                   else f"virtual_position {m.saved_position:+d}")
+            return (f"refused: sleeve {sid}: {st_path} has {row}, not 0, so "
+                    f"there is no flat state to adopt. Fix {sessions[sid]} "
+                    f"(session {m.session_position:+d}) or the state row by hand.")
+    return ""
+
+
+def clear_portfolio_halt(
+    config_path: str | os.PathLike,
+    confirm_net: int,
+    adopt_sleeves: list[str] | tuple[str, ...] = (),
+) -> tuple[int, str]:
     """Offline halt clear. Returns (exit code, message).
 
     Refused while any sleeve .lock names a live pid. ``confirm_net`` is
@@ -1829,13 +1911,23 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
     next auto start still halts unless OpenInterest matches it. Each clear
     is appended to ``halt_clears.jsonl`` beside the state file, with who
     and when, before the state file changes.
+
+    Also refused while a sleeve ``session.json`` disagrees with its
+    ``portfolio_state.json`` row (the comparison the next start makes):
+    clearing the halt alone would only halt again. ``adopt_sleeves``
+    (``--adopt-sleeve-state``) names those sleeves to rewrite to flat; it
+    is allowed only with ``confirm_net`` 0 and only where the state row
+    says 0. Any other disagreement is fixed by hand.
     """
+    import shutil
     import socket
     from datetime import datetime
 
-    from src.portfolio.coordinator import _atomic_write_json
+    from src.live.session_store import load_session, save_session
+    from src.portfolio.coordinator import _atomic_write_json, sleeve_row_mismatches
 
     risk_cfg, specs, _regime_cfg, opts = load_portfolio_config(config_path)
+    sessions: dict[str, str] = {}
     for spec in specs:
         bot_dir = os.path.join(
             opts["log_dir"], f"{spec.symbol or risk_cfg.symbol}_{spec.sleeve_id}")
@@ -1843,6 +1935,7 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
         if locked:
             return 1, (f"refused: {bot_dir} is locked by live pid {pid}. "
                        f"Stop the portfolio first.")
+        sessions[spec.sleeve_id] = os.path.join(bot_dir, "session.json")
     net = int(confirm_net)
     if abs(net) > int(risk_cfg.max_net_lots):
         return 1, (f"refused: --confirm-net {net:+d} is over max_net_lots "
@@ -1858,6 +1951,31 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
     # Same test as PortfolioCoordinator._restore_persisted_halt.
     if raw.get("guard_halted") is not True or reason in ("", "daily_loss_limit"):
         return 1, f"not halted ({reason or 'no halt reason'}); nothing changed"
+
+    def _mismatches() -> list:
+        positions = {sid: _session_position(path) for sid, path in sessions.items()}
+        return sleeve_row_mismatches(positions, raw)
+
+    mismatches = _mismatches()
+    adopt = list(dict.fromkeys(str(s).strip() for s in adopt_sleeves or () if str(s).strip()))
+    if mismatches and not adopt:
+        lines = [f"refused: sleeve session.json disagrees with {st_path}. "
+                 "--clear-halt alone does not fix this; the next start would "
+                 "halt again. Nothing changed."]
+        for m in mismatches:
+            row = ("no readable row" if m.saved_position is None
+                   else f"virtual_position {m.saved_position:+d}")
+            lines.append(f"  sleeve {m.sleeve_id}: session.json position "
+                         f"{m.session_position:+d} ({sessions[m.sleeve_id]}), "
+                         f"portfolio_state {row}")
+        lines.append("Where the state row says 0 and the account is flat, rerun "
+                     "with --confirm-net 0 --adopt-sleeve-state <sleeve ...> to "
+                     "rewrite those sessions flat. Otherwise fix the files by hand.")
+        return 1, "\n".join(lines)
+    if adopt:
+        refusal = _adopt_refusal(adopt, mismatches, net, sessions, st_path)
+        if refusal:
+            return 1, refusal
     entry = {
         "cleared_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "user": _operator_name(),
@@ -1868,12 +1986,40 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
         "pending_target_net": raw.get("pending_target_net"),
         "confirmed_net": net,
     }
+    if adopt:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        entry["adopted_sleeves"] = [
+            {
+                "sleeve_id": m.sleeve_id,
+                "session_position": m.session_position,
+                "state_virtual_position": m.saved_position,
+                "session_path": sessions[m.sleeve_id],
+                "backup": str(st_path.parent / "sleeve_session_backups"
+                              / f"{m.sleeve_id}_{stamp}.json"),
+            }
+            for m in mismatches
+        ]
     log_path = st_path.parent / HALT_CLEAR_LOG
     try:
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError as exc:
         return 1, f"refused: cannot write {log_path}: {exc}"
+    for item in entry.get("adopted_sleeves", ()):
+        path = item["session_path"]
+        data = load_session(path)
+        if not isinstance(data, dict):
+            return 1, (f"FAILED to read {path} (logged in {log_path}, still halted)")
+        try:
+            os.makedirs(os.path.dirname(item["backup"]), exist_ok=True)
+            shutil.copy2(path, item["backup"])
+            save_session(path, _flat_session(data))
+        except OSError as exc:
+            return 1, (f"FAILED to rewrite {path}: {exc} (logged in {log_path}, "
+                       f"still halted)")
+    if adopt and _mismatches():
+        return 1, (f"FAILED: sleeve sessions still disagree with {st_path} after "
+                   f"--adopt-sleeve-state (logged in {log_path}, still halted)")
     try:
         saved_net = int(raw.get("current_real_net_qty"))
     except (TypeError, ValueError):
@@ -1903,6 +2049,9 @@ def clear_portfolio_halt(config_path: str | os.PathLike, confirm_net: int) -> tu
     if avg_dropped and net != 0:
         msg += (" The saved average entry was dropped (unknown), so the "
                 "close of this book books no simulated P&L.")
+    for item in entry.get("adopted_sleeves", ()):
+        msg += (f" Sleeve {item['sleeve_id']} session.json rewritten flat "
+                f"(was {item['session_position']:+d}; backup {item['backup']}).")
     logger.warning("[PORTFOLIO] %s", msg)
     return 0, msg
 
@@ -1918,10 +2067,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--clear-halt", action="store_true",
         help="Offline: clear a saved halt and exit. Needs --confirm-net. "
-             "Refused while the portfolio is running.")
+             "Refused while the portfolio is running, and while a sleeve "
+             "session.json disagrees with portfolio_state.json: clearing the "
+             "halt alone does not fix a sleeve mismatch.")
     parser.add_argument(
         "--confirm-net", type=int, default=None,
         help="With --clear-halt: the broker net position you checked (e.g. 0)")
+    parser.add_argument(
+        "--adopt-sleeve-state", nargs="+", default=None, metavar="SLEEVE_ID",
+        help="With --clear-halt --confirm-net 0: rewrite these mismatched "
+             "sleeves' session.json to flat. Only where the portfolio_state.json "
+             "row says 0; any other mismatch is fixed by hand.")
     parser.add_argument("--log-level", default="INFO")
     # Added by restart_command for the one replacement. Hidden, like deploy.
     parser.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
@@ -1934,10 +2090,13 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    if args.adopt_sleeve_state and not args.clear_halt:
+        parser.error("--adopt-sleeve-state is only valid with --clear-halt")
     if args.clear_halt:
         if args.confirm_net is None:
             parser.error("--clear-halt requires --confirm-net N (the broker net you checked)")
-        code, msg = clear_portfolio_halt(args.config, args.confirm_net)
+        code, msg = clear_portfolio_halt(
+            args.config, args.confirm_net, adopt_sleeves=args.adopt_sleeve_state or ())
         print(msg, file=sys.stderr if code else sys.stdout)
         return code
 

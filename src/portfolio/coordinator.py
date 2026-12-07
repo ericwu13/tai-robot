@@ -22,7 +22,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, NamedTuple
 
 from ..backtest.broker import OrderSide
 from ..evolution.family_roster import daily_pnl_series
@@ -168,6 +168,45 @@ def _is_risk_reducing(current_net: int, target_net: int) -> bool:
     if (current_net > 0 and target_net > 0) or (current_net < 0 and target_net < 0):
         return abs(target_net) < abs(current_net)
     return False
+
+
+class SleeveRowMismatch(NamedTuple):
+    sleeve_id: str
+    session_position: int
+    # The row's virtual_position; None when there is no row or it is unreadable.
+    saved_position: int | None
+    text: str
+
+
+def sleeve_row_mismatches(positions: Mapping[str, int], raw: dict) -> list[SleeveRowMismatch]:
+    """Sleeves whose position differs from their saved state row.
+
+    ``positions`` are signed sleeve positions by sleeve id: the restored
+    runners at a resume, or the session files for ``--clear-halt``. A
+    sleeve with a position and no readable row is a mismatch too. A flat
+    sleeve with no row (a new sleeve) is not.
+    """
+    rows: dict[str, Any] = {}
+    saved = raw.get("sleeves")
+    if isinstance(saved, list):
+        for row in saved:
+            if isinstance(row, dict) and row.get("sleeve_id"):
+                rows[str(row["sleeve_id"])] = row
+    out: list[SleeveRowMismatch] = []
+    for sid, pos in positions.items():
+        row = rows.get(sid)
+        value = row.get("virtual_position") if row is not None else None
+        if not isinstance(value, int) or isinstance(value, bool):
+            if pos != 0:
+                why = "no state row" if row is None else f"unreadable state row {value!r}"
+                out.append(SleeveRowMismatch(sid, pos, None, f"sleeve {sid} session {pos} but {why}"))
+            continue
+        if int(value) != pos:
+            out.append(SleeveRowMismatch(
+                sid, pos, int(value),
+                f"sleeve {sid} session {pos} != portfolio_state virtual_position {int(value)}",
+            ))
+    return out
 
 
 class PortfolioStartRefused(RuntimeError):
@@ -820,7 +859,8 @@ class PortfolioCoordinator:
                 raw, persisted,
                 "position_unknown: sleeve session.json disagrees with "
                 f"portfolio_state.json ({'; '.join(mismatches)}); no order "
-                "sent, make the files agree before the next start",
+                "sent. --clear-halt alone does not fix this: make the files "
+                "agree (or see --adopt-sleeve-state) before the next start",
                 now=now,
             )
         self.current_real_net_qty = broker_net
@@ -846,33 +886,9 @@ class PortfolioCoordinator:
         return "halted"
 
     def _sleeve_row_mismatches(self, raw: dict) -> list[str]:
-        """Restored sleeves whose position differs from the saved state row.
-
-        A sleeve with a position and no readable row is a mismatch too. A
-        flat sleeve with no row (a new sleeve) is not.
-        """
-        rows: dict[str, Any] = {}
-        saved = raw.get("sleeves")
-        if isinstance(saved, list):
-            for row in saved:
-                if isinstance(row, dict) and row.get("sleeve_id"):
-                    rows[str(row["sleeve_id"])] = row
-        out: list[str] = []
-        for sid, runner in self.sleeves.items():
-            pos = _signed_runner_position(runner)
-            row = rows.get(sid)
-            value = row.get("virtual_position") if row is not None else None
-            if not isinstance(value, int) or isinstance(value, bool):
-                if pos != 0:
-                    why = "no state row" if row is None else f"unreadable state row {value!r}"
-                    out.append(f"sleeve {sid} session {pos} but {why}")
-                continue
-            if int(value) != pos:
-                out.append(
-                    f"sleeve {sid} session {pos} != portfolio_state "
-                    f"virtual_position {int(value)}"
-                )
-        return out
+        """Restored sleeves whose position differs from the saved state row."""
+        positions = {sid: _signed_runner_position(r) for sid, r in self.sleeves.items()}
+        return [m.text for m in sleeve_row_mismatches(positions, raw)]
 
     def _restore_sleeve_sessions(self) -> int:
         """Put each sleeve's ``session.json`` back. Returns how many loaded."""
