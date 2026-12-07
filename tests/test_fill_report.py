@@ -8,6 +8,8 @@ average of ALL the day's sells (44,794) instead of its own fill (45,081 /
 seq no, and ignore fills from other bots on the same account.
 """
 
+import pytest
+
 from src.backtest.broker import OrderSide, SimulatedBroker, Trade
 from src.live.discord_notify import DiscordNotifier
 from src.live.fill_report import (
@@ -360,6 +362,99 @@ def test_deal_row_with_zero_or_unreadable_qty_books_nothing(caplog):
     fill = t.on_new_data(make_deal_row(qty="1", time="10:46:03"))
     assert fill is not None and fill.qty == 1
     assert t.on_new_data(make_deal_row(qty="1", time="10:46:04")) is None
+
+
+@pytest.mark.parametrize("qty", ["0", "", "x"])
+def test_one_lot_deal_row_with_zero_or_unreadable_qty_is_the_fill(qty, caplog):
+    # Per-bot orders are 1 lot. Before #420 such a row was the fill.
+    import logging
+
+    t = RealFillTracker()
+    t.register_order("2315605184242", "exit", bar_index=7, sim_price=43630)
+    with caplog.at_level(logging.WARNING, logger="src.live.fill_report"):
+        fill = t.on_new_data(make_deal_row(qty=qty, price="43632.000000"))
+    assert fill is not None
+    assert (fill.qty, fill.price, fill.action_type, fill.bar_index) == (
+        1, 43632, "exit", 7)
+    assert t.fill_for("2315605184242") is fill
+    assert any("booked as the 1-lot fill" in m for m in caplog.messages)
+    # The order is complete: a replay or a second row books nothing.
+    assert t.on_new_data(make_deal_row(qty=qty, price="43632.000000")) is None
+    assert t.on_new_data(make_deal_row(qty="1", time="10:46:05")) is None
+
+
+def _per_bot_app(monkeypatch):
+    """``run_backtest._on_new_data`` with a real broker and a ledger spy."""
+    from tests.test_fill_timeout_restore import _make_app
+
+    app = _make_app(monkeypatch)
+    broker = SimulatedBroker(point_value=10)
+    broker.trade_source = "real"
+    app._live_runner.broker = broker
+    app._ledger_calls = []
+
+    class _Ledger:
+        def record_fill(self, seq, price, **kwargs):
+            app._ledger_calls.append((seq, price, kwargs.get("qty")))
+
+    app._position_ledger = _Ledger()
+    app._confirms = []
+    app._on_fill_confirmed = lambda: app._confirms.append(
+        app._fill_poller.action_type)
+    return app
+
+
+def test_per_bot_qty0_exit_row_writes_real_price_and_confirms(monkeypatch):
+    seq = "2315605184242"
+    app = _per_bot_app(monkeypatch)
+    app._live_runner.broker.trades.append(_closed_trade(exit_bar_index=19024))
+    app._fill_tracker.register_order(seq, "exit", bar_index=19024, sim_price=45062)
+    app._trading_guard.on_fill_pending("exit")
+    app._fill_poller.start("exit", 1, com_available=True, order_seq=seq)
+
+    app._on_new_data(make_deal_row(seq=seq, price="45081.000000", qty="0"))
+
+    assert app._live_runner.broker.trades[-1].real_exit_price == 45081
+    assert ("REAL_EXIT_CONFIRMED", f"price=45081 seq={seq}") in app._decisions
+    assert app._confirms == ["exit"]                 # #103: the deal row confirms
+    assert app._ledger_calls == [(seq, 45081, 1)]
+
+
+def test_per_bot_qty0_entry_row_writes_real_entry_price(monkeypatch):
+    seq = "2315605184243"
+    app = _per_bot_app(monkeypatch)
+    broker = app._live_runner.broker
+    broker.position_size = 1
+    broker.entry_bar_index = 50
+    app._fill_tracker.register_order(seq, "entry", bar_index=50, sim_price=44535)
+    app._trading_guard.on_fill_pending("entry")
+    app._fill_poller.start("entry", 0, com_available=True, order_seq=seq)
+
+    app._on_new_data(make_deal_row(seq=seq, price="44536.000000", qty=""))
+
+    assert broker.real_entry_price == 44536
+    assert ("REAL_ENTRY_CONFIRMED", f"price=44536 seq={seq}") in app._decisions
+    assert app._confirms == ["entry"]
+    assert app._ledger_calls == [(seq, 44536, 1)]
+
+
+def test_per_bot_qty0_row_lifts_the_fill_timeout_downgrade(monkeypatch):
+    # #319: the timed-out order's own deal row restores auto.
+    from tests.test_fill_timeout_restore import _timeout
+
+    seq = "2315605184244"
+    app = _per_bot_app(monkeypatch)
+    app._live_runner.broker.trades.append(_closed_trade(exit_bar_index=19024))
+    _timeout(app, "exit", seq)
+    assert app._trading_mode == "semi_auto"
+    assert app._fill_timeout_restore_marker == (seq, "exit")
+    app._fill_tracker.register_order(seq, "exit", bar_index=19024, sim_price=45062)
+
+    app._on_new_data(make_deal_row(seq=seq, price="45081.000000", qty="0"))
+
+    assert app._trading_mode == "auto"
+    assert app._fill_timeout_restore_marker is None
+    assert app._live_runner.broker.trades[-1].real_exit_price == 45081
 
 
 # ── Discord correction message ──
