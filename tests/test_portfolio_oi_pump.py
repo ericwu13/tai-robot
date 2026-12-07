@@ -254,18 +254,30 @@ def test_live_1019_retry_snapshot_arrives_only_through_the_pump(monkeypatch):
         box["mon"] = monitor
         return _PreStartApp(monitor), broker, gaps, monitor
 
+    def _under_15s(before_off: float, before_sleeps: int) -> None:
+        # The 5s gap is patched and does not move this clock. The wait
+        # itself must return before OI_SNAPSHOT_TIMEOUT_S, on the pump
+        # path, so it never spends the 15s sleep window.
+        assert clock._off - before_off < rb.OI_SNAPSHOT_TIMEOUT_S
+        assert clock.sleeps[before_sleeps:] == []
+
+    off = clock._off
+    slept = len(clock.sleeps)
     app, broker, gaps, monitor = _case([1019, 0])
     assert query_portfolio_open_interest(app) == ""
+    _under_15s(off, slept)
     assert gaps == [am.OI_QUERY_MIN_INTERVAL_S]
     assert broker.oi_codes == [1019, 0]
     assert broker.oi == 2 and broker.rights == 1
     assert monitor.pumps == _PUMP_AFTER
     assert monitor.oi_snapshot_received is True
-    assert clock.sleeps == []
 
+    off = clock._off
+    slept = len(clock.sleeps)
     app2, broker2, gaps2, monitor2 = _case([1019, 0])
     started: list[int] = []
     start_auto_after_book(app2, "TMF00", refuse=pytest.fail, start=started.append)
+    _under_15s(off, slept)
     assert started == [0]
     assert gaps2 == [am.OI_QUERY_MIN_INTERVAL_S]
     assert broker2.oi_codes == [1019, 0]
