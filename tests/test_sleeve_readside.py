@@ -739,3 +739,58 @@ def test_pnl_history_puts_missing_trades_on_the_current_session(tmp_path):
     fleet = pnl_history.fleet_history(
         NOW_1207, str(tmp_path), include_retired=True)
     assert [p for p in fleet if p["is_current"]][0]["sim_pnl"] == 4500
+
+
+# ── Production layout and the stat cache ──
+#
+# portfolio.yaml on the portfolio machine: log_dir <root>/data/live (sleeve
+# dirs TMF00_<sleeve_id>), state_dir <root>/data/portfolio_state. The
+# state dir is a sibling of data/live, not under it.
+
+
+def _production(tmp_path):
+    live = tmp_path / "data" / "live"
+    short = _session(live / "TMF00_short_core")
+    paper = _session(live / "TMF00_paper_shadow", size=0, bot_name="paper_shadow")
+    state = _state(tmp_path / "data" / "portfolio_state", [
+        _sleeve("short_core", "real", -1),
+        _sleeve("paper_shadow", "paper", 0),
+    ], net=-1, avg=44000)
+    return live, short, paper, state
+
+
+def test_production_state_dir_beside_data_live_is_found(tmp_path, monkeypatch):
+    live, short, paper, _state_path = _production(tmp_path)
+    view = sleeve_view(str(short), session_side="SHORT", session_size=1)
+    assert view is not None
+    assert (view.mode, view.real_entry, view.position) == ("auto", 44000, -1)
+    assert sleeve_view(str(paper)).mode == "paper"
+
+    got = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)
+    modes = {bot["id"]: bot["trading_mode"] for bot in got["bots"]}
+    assert modes == {"TMF00_short_core": "auto", "TMF00_paper_shadow": "paper"}
+    info = hl.bot_info(str(live), "TMF00", "short_core")
+    assert info.trading_mode == "auto"
+    monkeypatch.setattr(daily_review, "pid_alive", lambda pid: True)
+    lines, _idle = daily_review._bot_one_liners(str(live))
+    assert any(line.startswith("• TMF00_short_core:") and "| auto |" in line
+               for line in lines)
+
+
+def test_production_layout_still_needs_exactly_one_state_file(tmp_path):
+    live, short, _paper, _state_path = _production(tmp_path)
+    # A second matching file anywhere the reader looks: no guess.
+    _state(tmp_path / "data" / "portfolio_state_copy",
+           [_sleeve("short_core", "real", -1)], net=-1, avg=43000)
+    assert sleeve_view(str(short)) is None
+    assert _summary(short)["trading_mode"] == "paper"
+
+
+def test_production_layout_does_not_look_higher(tmp_path):
+    live = tmp_path / "data" / "live"
+    short = _session(live / "TMF00_short_core")
+    # <root>/portfolio_state/ is a child of the data dir's parent: not read.
+    _state(tmp_path / "portfolio_state", [_sleeve("short_core", "real", -1)],
+           net=-1, avg=44000)
+    assert sleeve_view(str(short)) is None
+
