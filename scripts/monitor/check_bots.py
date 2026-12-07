@@ -43,6 +43,7 @@ from scripts.monitor.common import (  # noqa: E402
     tail_text,
 )
 from src.utils import fileio  # noqa: E402
+from src.utils.sleeve_book import sleeve_view  # noqa: E402  (stdlib only)
 
 # A live bot writes a status/tick line well inside this window.
 STALE_LOG_MINUTES = 10.0
@@ -249,6 +250,28 @@ def _load_session_data(sess_path: str):
     return read_json(sess_path)
 
 
+def _sleeve_view(bot_dir: str, data: dict):
+    """The coordinator book's view of a sleeve directory, or None."""
+    broker = data.get("broker") or {}
+    trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
+    return sleeve_view(
+        bot_dir,
+        session_side=broker.get("position_side"),
+        session_size=broker.get("position_size"),
+        session_saved_at=data.get("saved_at"),
+        session_trades=len(trades),
+    )
+
+
+def _held(broker: dict, view) -> bool:
+    """Open in session.json, or in portfolio_state.json for a sleeve.
+
+    Either source counts, so a stale sleeve session (#432) cannot lower
+    a HUNG or frozen-log grade below what an open position gets.
+    """
+    return _position_open(broker) or bool(view is not None and view.position)
+
+
 def _session_position_open(bot_dir: str) -> bool:
     sess_path = os.path.join(bot_dir, "session.json")
     if not os.path.isfile(sess_path):
@@ -256,7 +279,7 @@ def _session_position_open(bot_dir: str) -> bool:
     data = _load_session_data(sess_path)
     if not isinstance(data, dict):
         return False
-    return _position_open(data.get("broker") or {})
+    return _held(data.get("broker") or {}, _sleeve_view(bot_dir, data))
 
 
 def classify_heartbeat(now: datetime, hb, pid_alive_fn, lock_pid, *,
@@ -538,13 +561,22 @@ def check_bots(now: datetime, base_dir: str, pid_alive_fn=pid_alive):
                 broker = data.get("broker") or {}
                 pos = broker.get("position_size", 0)
                 side = broker.get("position_side") or "flat"
+                view = _sleeve_view(bot_dir, data)
+                mode = view.mode if view is not None else data.get('trading_mode', '?')
                 lines.append(
                     f"  session: {data.get('strategy', '?')} | "
-                    f"{data.get('trading_mode', '?')} | saved {data.get('saved_at', '?')}")
+                    f"{mode} | saved {data.get('saved_at', '?')}")
                 lines.append(
                     f"  broker: pnl {broker.get('_cumulative_pnl', 0):+} | "
                     f"position {side} x{pos} | trades {len(broker.get('trades') or [])}")
-                position_open = _position_open(broker)
+                if view is not None and view.stale:
+                    book_pos = ("?" if view.book_position is None
+                                else f"{view.book_position:+d}")
+                    lines.append(
+                        f"  portfolio_state: position {book_pos} | "
+                        f"trades {view.book_trades} | updated {view.updated_at or '?'}"
+                        f" — session.json stale ({', '.join(view.stale)})")
+                position_open = _held(broker, view)
         else:
             lines.append("  session: no session.json")
 

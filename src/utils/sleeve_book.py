@@ -2,10 +2,20 @@
 
 A sleeve's ``session.json`` is written by its paper ``LiveRunner``, so
 ``trading_mode`` stays ``paper`` and ``broker.real_entry_price`` stays 0.
-The book is ``portfolio_state.json`` (``PortfolioCoordinator.persist_state``):
-``sleeves[].execution_mode``, ``sleeves[].virtual_position``,
-``current_real_net_qty``, and ``avg_real_entry_price`` (top-level, or
-``stats.avg_real_entry_price`` when the top-level key is absent).
+It can also be stale: a portfolio-driven exit did not save it (issue
+#432). The book is ``portfolio_state.json``
+(``PortfolioCoordinator.persist_state``, written on every rebalance):
+top-level ``execution_mode`` and ``updated_at``, ``sleeves[].execution_mode``,
+``sleeves[].virtual_position``, ``sleeves[].trades``,
+``sleeves[].virtual_pnl``, ``current_real_net_qty``, and
+``avg_real_entry_price`` (top-level, or ``stats.avg_real_entry_price``
+when the top-level key is absent).
+
+Mode: a ``paper`` portfolio sends no order, so every sleeve is paper.
+Otherwise ``sleeves[].execution_mode`` decides. Position and trade
+count: the book wins when the session disagrees with it, unless the
+session was saved after the book was written (both stamps readable).
+When they agree nothing changes.
 
 The sleeve directory is the one the runner already creates:
 ``{portfolio symbol}_{sleeve_id}``. This module does not invent another
@@ -28,13 +38,19 @@ permission, or a bad decode — is ``None`` and does not raise.
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 # Same filename coordinator.STATE_FILENAME names. Not imported from there:
 # readers must not load the live coordinator.
 _STATE_NAME = "portfolio_state.json"
+
+# session.json ``saved_at`` is naive machine time, which the dashboard
+# reads as TPE like every other bot timestamp.
+_TPE = timezone(timedelta(hours=8))
 
 # CreateFileW share mode. Same three bits as src.utils.fileio._FILE_SHARE_ALL.
 SHARE_READ = 0x1
@@ -52,15 +68,29 @@ class SleeveView:
     """Label for one sleeve directory.
 
     ``mode`` is the trading_mode string a per-bot real bot already uses:
-    ``auto`` when ``execution_mode`` is ``real``, ``paper`` when it is
-    ``paper``. ``real_entry`` is the book's average, as an int, only when
-    this sleeve is the sole nonzero sim position, that signed quantity
-    equals ``current_real_net_qty``, and the session broker's side and
-    size describe that same quantity. Otherwise None.
+    ``auto`` when ``execution_mode`` is ``real`` in a portfolio that is not
+    ``paper``, otherwise ``paper``.
+
+    ``position`` is the signed lots to show: the book's
+    ``virtual_position`` when the caller's session position is known and
+    the session was not saved after the book. None means keep the
+    session value. ``stale`` names the session fields that disagree with
+    that book: ``position`` and/or ``trades``.
+
+    ``real_entry`` is the book's average, as an int, only when
+    ``position`` is set, this sleeve is the sole nonzero sim position, and
+    that signed quantity equals ``current_real_net_qty``. Otherwise None.
     """
 
     mode: str
     real_entry: int | None = None
+    position: int | None = None
+    stale: tuple[str, ...] = ()
+    book_position: int | None = None
+    book_trades: int | None = None
+    book_pnl: int | None = None
+    updated_at: str = ""
+    portfolio_mode: str = ""
 
 
 class BookCache:
@@ -94,11 +124,16 @@ def sleeve_view(
     book: BookCache | None = None,
     session_side=None,
     session_size=None,
+    session_saved_at=None,
+    session_trades=None,
 ) -> SleeveView | None:
     """The sleeve view for ``bot_dir``, or None when it is not one sleeve.
 
     Never raises. ``book`` is the fleet snapshot's cache; callers that
-    look at one directory omit it and read once.
+    look at one directory omit it and read once. ``session_*`` describe
+    the caller's ``session.json``: broker side and size, ``saved_at``,
+    and the number of closed trades. Without a readable session position
+    the view carries the mode only.
     """
     try:
         if not isinstance(bot_dir, str) or not bot_dir.strip():
@@ -108,39 +143,123 @@ def sleeve_view(
         if len(matches) != 1:
             return None
         data, sleeve = matches[0]
-        mode = _mode_label(sleeve)
+        mode = _mode_label(data, sleeve)
         if mode is None:
             return None
+        book_pos = _qty(sleeve.get("virtual_position"))
+        book_trades = _qty(sleeve.get("trades"))
+        session_newer = _after(session_saved_at, data.get("updated_at"))
+        signed = signed_position(session_side, session_size)
+        position = None
+        stale: list[str] = []
+        if book_pos is not None and signed is not None and not session_newer:
+            position = book_pos
+            if signed != book_pos:
+                stale.append("position")
+        count = _qty(session_trades)
+        if (book_trades is not None and count is not None
+                and not session_newer and count != book_trades):
+            stale.append("trades")
+        top = data.get("execution_mode")
         return SleeveView(
             mode=mode,
-            real_entry=_real_entry(
-                data, sleeve, mode, session_side, session_size),
+            real_entry=(None if position is None
+                        else _real_entry(data, sleeve, mode, position)),
+            position=position,
+            stale=tuple(stale),
+            book_position=book_pos,
+            book_trades=book_trades,
+            book_pnl=_whole(sleeve.get("virtual_pnl")),
+            updated_at=str(data.get("updated_at") or ""),
+            portfolio_mode=top.strip().lower() if isinstance(top, str) else "",
         )
     except Exception:
         return None
 
 
-def _mode_label(sleeve: dict) -> str | None:
+def missing_trades(view: SleeveView | None, trades) -> tuple[int, int] | None:
+    """``(count, pnl)`` of closed trades the book has and the session lacks.
+
+    The sleeve runner's trade list only grows, and the coordinator
+    restores sleeves from their session files, so a stale session holds
+    the start of that list. The extra trades closed after the session was
+    saved: count = book - session, P&L = book ``virtual_pnl`` - the
+    session trades' ``pnl``. None when the trade count is not stale, the
+    book has no more trades, or its P&L is unreadable.
+    """
+    if view is None or "trades" not in view.stale:
+        return None
+    if view.book_trades is None or view.book_pnl is None:
+        return None
+    rows = [t for t in (trades or []) if isinstance(t, dict)]
+    count = view.book_trades - len(rows)
+    if count <= 0:
+        return None
+    have = sum(_whole(t.get("pnl")) or 0 for t in rows)
+    return count, view.book_pnl - have
+
+
+def signed_position(side, size) -> int | None:
+    """Session broker lots as a signed quantity, or None when it is not one."""
+    qty = _qty(size)
+    if qty is None:
+        return None
+    if qty == 0:
+        return 0
+    if qty < 0 or not isinstance(side, str):
+        return None
+    label = side.strip().upper()
+    if label == "LONG":
+        return qty
+    if label == "SHORT":
+        return -qty
+    return None
+
+
+def _when(text) -> datetime | None:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(text.strip())
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=_TPE) if dt.tzinfo is None else dt
+
+
+def _after(saved_at, updated_at) -> bool:
+    """True only when both stamps parse and the session is the newer one."""
+    saved, book = _when(saved_at), _when(updated_at)
+    return saved is not None and book is not None and saved > book
+
+
+def _whole(value) -> int | None:
+    """A finite number rounded to int, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(round(value)) if math.isfinite(value) else None
+
+
+def _mode_label(data: dict, sleeve: dict) -> str | None:
     raw = sleeve.get("execution_mode")
     if not isinstance(raw, str):
         return None
     key = raw.strip().lower()
-    if key == "real":
-        return "auto"
-    if key == "paper":
+    if key not in ("real", "paper"):
+        return None
+    top = data.get("execution_mode")
+    if isinstance(top, str) and top.strip().lower() == "paper":
         return "paper"
-    return None
+    return "auto" if key == "real" else "paper"
 
 
-def _real_entry(data: dict, sleeve: dict, mode: str,
-                session_side, session_size) -> int | None:
+def _real_entry(data: dict, sleeve: dict, mode: str, shown: int) -> int | None:
     """Book average for a real sleeve that is the only matching holder.
 
-    A paper sleeve keeps the caller's existing entry. Any sleeve row
-    without an integer ``virtual_position``, more than one nonzero sim
-    position, a signed quantity other than ``current_real_net_qty``, an
-    average that is not a positive price, or a session side/size that
-    is not that same signed quantity, keeps it too.
+    ``shown`` is the signed position the reader displays. A paper sleeve
+    keeps the caller's existing entry. Any sleeve row without an integer
+    ``virtual_position``, more than one nonzero sim position, a signed
+    quantity other than ``current_real_net_qty`` or ``shown``, or an
+    average that is not a positive price, keeps it too.
     """
     if mode != "auto":
         return None
@@ -159,29 +278,9 @@ def _real_entry(data: dict, sleeve: dict, mode: str,
     if len(holders) != 1 or holders[0][0] is not sleeve:
         return None
     net = _qty(data.get("current_real_net_qty"))
-    if net is None or holders[0][1] != net:
-        return None
-    signed = _session_signed(session_side, session_size)
-    if signed is None or signed != holders[0][1]:
+    if net is None or holders[0][1] != net or shown != net:
         return None
     return _shown_avg(data)
-
-
-def _session_signed(side, size) -> int | None:
-    """Session broker lots as a signed quantity, or None when it is not one."""
-    qty = _qty(size)
-    if qty is None:
-        return None
-    if qty == 0:
-        return 0
-    if not isinstance(side, str):
-        return None
-    label = side.strip().upper()
-    if label == "LONG":
-        return qty
-    if label == "SHORT":
-        return -qty
-    return None
 
 
 def _qty(value) -> int | None:

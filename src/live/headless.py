@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from src.utils.sleeve_book import sleeve_view
+from src.utils.sleeve_book import missing_trades, sleeve_view
 
 from .deploy_request import DeployRequest
 from .session_store import load_session
@@ -763,6 +763,7 @@ class BotInfo:
     saved_at: str = ""
     regime: bool = False
     log_age_min: float | None = None
+    session_stale: bool = False
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -811,12 +812,14 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
     view = None
     if sess:
         broker = sess.get("broker", {}) or {}
+        trades = broker.get("trades", []) or []
         view = sleeve_view(
             bot_dir,
             session_side=broker.get("position_side"),
             session_size=broker.get("position_size"),
+            session_saved_at=sess.get("saved_at"),
+            session_trades=len(trades),
         )
-        trades = broker.get("trades", []) or []
         info.strategy = sess.get("strategy", "") or ""
         if sess.get("regime_mode"):
             info.regime = True
@@ -830,12 +833,28 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
             info.pnl = int(broker.get("_cumulative_pnl", 0) or 0)
         except (TypeError, ValueError):
             info.pnl = 0
-        if broker.get("position_size", 0):
+        missing = missing_trades(view, trades)
+        if missing is not None:
+            info.trades += missing[0]
+            info.pnl += missing[1]
+        if view is not None and "position" in view.stale:
+            # The book replaced a stale sleeve session (#432). The
+            # session's entry belongs to another position.
+            signed = view.position
+            if signed:
+                price = f"{view.real_entry:,}" if view.real_entry else "?"
+                info.position = f"{'LONG' if signed > 0 else 'SHORT'} @ {price}"
+            else:
+                info.position = "Flat"
+        elif broker.get("position_size", 0):
             price = broker.get("entry_price", 0)
             if view is not None and view.real_entry:
                 price = view.real_entry
             info.position = (f"{broker.get('position_side', '')} "
                              f"@ {price:,}")
+        if view is not None and view.stale:
+            info.session_stale = True
+            info.position += " (session stale)"
         info.saved_at = sess.get("saved_at", "") or ""
     else:
         view = sleeve_view(bot_dir)

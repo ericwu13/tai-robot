@@ -646,6 +646,11 @@ const I18N = {
     "ago.d": " 天前",
     "pos.flat": "空手",
     "pos.held_title": "持有部位",
+    "sleeve.stale": "session 過期",
+    "sleeve.stale_title": "session.json 與 portfolio_state.json 不一致（{p0}），持倉與損益以 portfolio_state.json 為準（{p1}）",
+    "sleeve.stale_pos": "session 持倉 {p0}、帳本 {p1}",
+    "sleeve.stale_trades": "session 交易 {p0} 筆、帳本 {p1} 筆",
+    "sleeve.today_missing": "；{p0} 筆不知平倉時間，未計入本交易日",
     "col.position": "持倉",
     "price.real_prefix": "實際 ",
     "req.prefix": "切換",
@@ -962,6 +967,7 @@ const I18N = {
     "w4.spark": "{p0} {p1} → {p2} {p3}（最低 {p4}，最高 {p5}）",
     "dlg.stop_title": "停止 {p0}？",
     "dlg.stop_real": "這是實單機器人且持有 {p0} {p1} 口：停止時會以市價送出實單平倉。",
+    "dlg.stale": "此 sleeve 的 session.json 已過期，持倉以 portfolio_state.json 為準：{p0}。",
     "dlg.auto_title": "將 {p0} 改為實單（全自動）？",
     "dlg.paper_title": "將 {p0} 改為模擬？",
     "dlg.paper_extra": "（最長約 {p0} 分鐘）",
@@ -1151,6 +1157,11 @@ const I18N = {
     "ago.d": "d ago",
     "pos.flat": "Flat",
     "pos.held_title": "Open position",
+    "sleeve.stale": "session stale",
+    "sleeve.stale_title": "session.json disagrees with portfolio_state.json ({p0}); position and P&L follow portfolio_state.json ({p1})",
+    "sleeve.stale_pos": "session position {p0}, book {p1}",
+    "sleeve.stale_trades": "session {p0} trades, book {p1}",
+    "sleeve.today_missing": "; {p0} trade(s) with an unknown close time are not in the trading day",
     "col.position": "Position",
     "price.real_prefix": "Actual ",
     "req.prefix": "Switch to ",
@@ -1467,6 +1478,7 @@ const I18N = {
     "w4.spark": "{p0} {p1} → {p2} {p3} (low {p4}, high {p5})",
     "dlg.stop_title": "Stop {p0}?",
     "dlg.stop_real": "This is a real-order bot holding {p0} {p1} lot(s): stopping sends a real market close.",
+    "dlg.stale": "This sleeve's session.json is stale; the position follows portfolio_state.json: {p0}.",
     "dlg.auto_title": "Switch {p0} to real orders (full auto)?",
     "dlg.paper_title": "Switch {p0} to paper?",
     "dlg.paper_extra": " (within about {p0} min)",
@@ -1743,11 +1755,33 @@ function chip(state) {
 // own up/down colour on the text next to it.
 function positionText(p) {
   if (!p) return el("span", { class: "muted" }, t("pos.flat"));
+  // 0 = unknown: a position taken from portfolio_state.json has no sim entry.
   const price = p.real_entry_price || p.entry_price;
   return el("span", null,
     el("span", { class: "held", title: t("pos.held_title") }, t("col.position")),
     el("span", { class: p.side === "LONG" ? "up" : "down" },
-      t("pos.size", {p0: mapLabel(SIDE, p.side) || p.side, p1: p.size, p2: fmtInt(price)})));
+      t("pos.size", {p0: mapLabel(SIDE, p.side) || p.side, p1: p.size, p2: price ? fmtInt(price) : "—"})));
+}
+// A coordinator sleeve whose session.json disagrees with portfolio_state.json
+// (#432). The snapshot already shows the book's position and P&L; this badge
+// says so. Orange is a health colour, never P&L.
+function signedLots(n) {
+  if (n === null || n === undefined) return "—";
+  if (n === 0) return t("pos.flat");
+  return `${mapLabel(SIDE, n > 0 ? "LONG" : "SHORT")} ${Math.abs(n)}`;
+}
+function staleText(s) {
+  const parts = [];
+  if (s.stale.includes("position")) parts.push(t("sleeve.stale_pos", {p0: signedLots(s.session_position), p1: signedLots(s.book_position)}));
+  if (s.stale.includes("trades")) parts.push(t("sleeve.stale_trades", {p0: s.session_trades, p1: s.book_trades}));
+  return parts.join("; ");
+}
+function staleBadge(b) {
+  const s = b && b.session_stale ? b.sleeve : null;
+  if (!s) return null;
+  const late = s.added_trades && !s.added_today ? t("sleeve.today_missing", {p0: s.added_trades}) : "";
+  return el("span", { class: "chip s-warn",
+    title: t("sleeve.stale_title", {p0: staleText(s), p1: s.book_updated_at || "—"}) + late }, t("sleeve.stale"));
 }
 // 損益 is the broker's simulated P&L, so the row shows the simulated price it
 // came from; a confirmed real fill that differs is shown underneath.
@@ -2086,6 +2120,8 @@ const App = {
       body.push(el("p", null, t("dlg.stop_body")));
       if (real && b.position) body.push(el("p", { class: "warn" },
         t("dlg.stop_real", {p0: mapLabel(SIDE, b.position.side) || b.position.side, p1: b.position.size})));
+      if (b.session_stale) body.push(el("p", { class: "warn" }, t("dlg.stale",
+        {p0: signedLots(b.position ? (b.position.side === "LONG" ? 1 : -1) * b.position.size : 0)})));
       body.push(el("p", null, t("dlg.type_name")));
       const input = el("input", { id: "dlg-input", autocomplete: "off", placeholder: b.bot_name });
       body.push(input);
@@ -2325,7 +2361,7 @@ const App = {
       const tr = el("tr", { onclick: () => this.open(b.id) },
         td("", el("span", null, chip(b.state), pendingChip(b.pending)), "first"),
         td(t("col.bot"), name, "first"),
-        td(t("col.mode"), el("div", null, modeBadge(b.trading_mode), lossBadge(b.loss), lossText(b.loss))),
+        td(t("col.mode"), el("div", null, modeBadge(b.trading_mode), staleBadge(b), lossBadge(b.loss), lossText(b.loss))),
         td(t("col.position"), positionText(b.position)),
         td(t("col.unreal"), money(b.position ? b.position.unrealized : null), "num"),
         td(t("col.day"), money(b.pnl_today), "num"),
@@ -3160,7 +3196,7 @@ const App = {
     $("d-name").textContent = t("detail.name", {p0: b.bot_name, p1: b.symbol});
     $("d-state").replaceChildren(chip(b.state));
     $("d-strategy").textContent = b.strategy + (b.interval_s ? t("detail.tf", {p0: b.interval_s / 60}) : "");
-    $("d-mode").replaceChildren(modeBadge(b.trading_mode));
+    $("d-mode").replaceChildren(modeBadge(b.trading_mode), staleBadge(b) || "");
     $("d-pending").replaceChildren(pendingChip(b.pending) || "", requestChip(b.pending, b.trading_mode) || "");
     const alive = ["RUNNING", "LAGGING", "HUNG", "NO_HEARTBEAT"].includes(b.state);
     const p = b.pending || {};

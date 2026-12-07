@@ -36,7 +36,7 @@ from scripts.monitor.common import (  # noqa: E402
     guard_stdout, load_settings, now_tpe, pid_alive, post_discord, read_json,
     read_lock_pid, redact, resolve_news_path, setting, verdict,
 )
-from src.utils.sleeve_book import sleeve_view  # noqa: E402
+from src.utils.sleeve_book import missing_trades, sleeve_view  # noqa: E402
 
 HEALTH_URL = "http://localhost:5678/healthz"
 N8N_DB = os.path.join(os.path.expanduser("~"), ".n8n", "database.sqlite")
@@ -165,17 +165,27 @@ def _bot_one_liners(base_dir: str):
         leg = data.get("active_leg") or "-"
         strategy = data.get("strategy", "?")
         mode = data.get("trading_mode", "?")
+        trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
         view = sleeve_view(
             bot_dir,
             session_side=broker.get("position_side"),
             session_size=broker.get("position_size"),
+            session_saved_at=data.get("saved_at"),
+            session_trades=len(trades),
         )
+        pnl = broker.get("_cumulative_pnl", 0)
+        stale = ""
         if view is not None:
             mode = view.mode
+            missing = missing_trades(view, trades)
+            if missing is not None and isinstance(pnl, (int, float)):
+                pnl += missing[1]
+            if view.stale:
+                stale = " | session stale"
         running.append(
             f"• {bot_name(bot_dir)}: {leg}/{strategy} | "
             f"{mode} | pnl "
-            f"{broker.get('_cumulative_pnl', 0):+} | lock pid {pid}")
+            f"{pnl:+} | lock pid {pid}{stale}")
     return running, idle
 
 
