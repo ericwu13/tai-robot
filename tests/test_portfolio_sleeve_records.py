@@ -708,3 +708,62 @@ class TestLateDealAfterOpenInterest:
         late = _net_orders(tmp_path)[-1]
         assert (late["event"], late["fill_price"], late["fill_time"]) == (
             "late_fill", 41012, "2026-12-01 09:01:02")
+
+
+class TestOrderNotices:
+    """Item 8: routine Discord lines for an order sent and its fill."""
+
+    def test_sent_and_filled_lines_are_routine(self, tmp_path):
+        from scripts.run_portfolio import bind_portfolio_order_notices
+
+        posted: list[tuple[str, bool]] = []
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        bind_portfolio_order_notices(
+            coord, lambda msg, priority=False: posted.append((msg, priority)))
+        coord.start_all()
+
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        seq = coord._pending_order["seq"]
+        assert len(posted) == 1
+        assert "Order Sent" in posted[0][0] and "SELL 1" in posted[0][0]
+        assert seq in posted[0][0]
+
+        coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46))
+        assert "Fill Confirmed" in posted[-1][0] and "39,310" in posted[-1][0]
+        assert "deal" in posted[-1][0]
+
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        exit_seq = coord._pending_order["seq"]
+        assert coord.reconcile_account_net(0, now=_at(13, 43)) is True
+        assert "Fill Confirmed" in posted[-1][0] and "est." in posted[-1][0]
+        assert coord.note_late_deal(exit_seq, 38898, qty=1, now=_at(13, 44))
+        assert "38898" in posted[-1][0]
+        assert [p for _, p in posted] == [False] * len(posted)
+        assert len(posted) == 5
+
+    def test_paper_portfolio_posts_nothing(self, tmp_path):
+        posted: list[str] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",), mode="paper")
+        coord._order_notify = posted.append
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        assert coord.current_real_net_qty == 0
+        assert posted == []
+
+    def test_a_notice_failure_does_not_stop_the_order(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+
+        def _down(msg):
+            raise RuntimeError("discord down")
+
+        coord._order_notify = _down
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        assert coord._pending_order is not None
+        assert coord.note_seq_fill(coord._pending_order["seq"], 39310, qty=1, now=_at(9, 46))
+        assert coord.current_real_net_qty == -1

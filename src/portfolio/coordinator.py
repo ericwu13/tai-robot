@@ -296,6 +296,9 @@ class PortfolioCoordinator:
         self._restore_drawdown_state()
         self._restore_persisted_halt()
         self._discord_notify: Callable[[str], None] | None = None
+        # Routine (not priority) order notices: sent and filled, as the
+        # per-bot order_sent / fill_confirmed. Set by run_portfolio.
+        self._order_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
         if self.guard.halted and self.current_real_net_qty:
@@ -601,6 +604,24 @@ class PortfolioCoordinator:
             logger.warning("[PORTFOLIO] Discord alert failed", exc_info=True)
             return False
         return True
+
+    def _notify_routine(self, msg: str) -> None:
+        """One routine Discord line. A failure is logged, never raised."""
+        notify = self._order_notify
+        if not callable(notify):
+            return
+        try:
+            notify(msg)
+        except Exception:
+            logger.warning("[PORTFOLIO] order notice failed", exc_info=True)
+
+    def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
+        self._notify_routine(
+            f"[PORTFOLIO] 委託送出 Order Sent: {intent.buy_sell} {intent.qty} "
+            f"{intent.symbol} net {int(intent.current_net_qty):+d} -> "
+            f"{int(intent.target_net_qty):+d} @~{int(intent.price_hint or 0):,} "
+            f"seq={seq_no} | {intent.reason}"
+        )
 
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
         """Feed one broker loss reading into the guard.
@@ -1332,11 +1353,12 @@ class PortfolioCoordinator:
             seq, price=price, qty=take, fill_time=_deal_time_text(fill_dt, moment),
             booked=booked, correction=correction,
         )
-        self._emit(
-            "on_status",
-            f"[PORTFOLIO] late deal seq={seq} x{take} @{price} (booked @{booked:.0f}); "
-            f"realized {correction:+,.0f} NTD, avg {self._avg_real_entry_price:.1f}",
+        detail = (
+            f"late deal seq={seq} x{take} @{price} (booked @{booked:.0f}); "
+            f"realized {correction:+,.0f} NTD, avg {self._avg_real_entry_price:.1f}"
         )
+        self._emit("on_status", f"[PORTFOLIO] {detail}")
+        self._notify_routine(f"[PORTFOLIO] 成交價 Fill price: {detail}")
         self.persist_state(now=moment)
         return True
 
@@ -1509,6 +1531,7 @@ class PortfolioCoordinator:
                 return None
             seq_no = str(res_seq)
             self._attribute_order(intent, seq_no)
+            self._notify_order_sent(intent, seq_no)
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 return intent
@@ -1925,6 +1948,14 @@ class PortfolioCoordinator:
             intent, seq_no=seq_no, fill_price=int(price or 0), fill_qty=abs(delta),
             fill_time=_deal_time_text(fill_dt, moment), price_source=source,
         )
+        if self.execution_mode == "auto" and source != "paper":
+            side = "BUY" if delta > 0 else "SELL"
+            how = "deal" if source == "deal" else "est., OpenInterest/price hint"
+            self._notify_routine(
+                f"[PORTFOLIO] 成交確認 Fill Confirmed: {side} {abs(delta)} "
+                f"{intent.symbol} @{int(price or 0):,} ({how}) seq={seq_no} | "
+                f"net {int(self.current_real_net_qty):+d}"
+            )
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
 
@@ -2050,6 +2081,7 @@ class PortfolioCoordinator:
             if not res_seq:
                 return None
             seq_no = str(res_seq)
+            self._notify_order_sent(intent, seq_no)
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 book = False
