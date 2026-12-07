@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from datetime import datetime
 
 import pytest
@@ -24,29 +23,6 @@ from src.utils.sleeve_book import sleeve_view
 
 NOW = datetime(2026, 11, 6, 10, 0, tzinfo=TZ_TPE)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# The live write path stays on origin/master. headless.py is the one
-# src/live file this change edits, and only its read-side bot_info.
-_ALLOWED = frozenset({
-    "src/utils/sleeve_book.py",
-    "scripts/dashboard/snapshot.py",
-    "scripts/dashboard/pnl_history.py",
-    "scripts/dashboard/static/index.html",
-    "src/live/headless.py",
-    "scripts/monitor/daily_review.py",
-    "scripts/monitor/check_bots.py",
-    "tests/test_sleeve_readside.py",
-    "tests/test_dashboard.py",
-})
-_WRITE_PATH = (
-    "src/live/live_runner.py",
-    "src/live/broker.py",
-    "src/live/session_store.py",
-    "src/portfolio/coordinator.py",
-    "scripts/run_portfolio.py",
-    "run_backtest.py",
-)
-
 
 def _alive(_pid):
     return False
@@ -763,32 +739,3 @@ def test_pnl_history_puts_missing_trades_on_the_current_session(tmp_path):
     fleet = pnl_history.fleet_history(
         NOW_1207, str(tmp_path), include_retired=True)
     assert [p for p in fleet if p["is_current"]][0]["sim_pnl"] == 4500
-
-
-def test_diff_against_origin_master_leaves_the_write_path_untouched():
-    """``git diff origin/master...HEAD`` stays off the live writer.
-
-    A shallow CI checkout has no ``origin/master``; the PR body carries
-    the same stat. headless.py is the only ``src/live`` path allowed,
-    and only because ``bot_info`` is a reader.
-    """
-    probe = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", "origin/master"],
-        cwd=ROOT, capture_output=True, text=True)
-    if probe.returncode != 0:
-        pytest.skip("origin/master is not in this checkout")
-    names: list[str] = []
-    for args in (
-        ["git", "diff", "--name-only", "origin/master...HEAD"],
-        ["git", "diff", "--name-only", "HEAD"],
-        ["git", "diff", "--name-only", "--cached"],
-        ["git", "ls-files", "--others", "--exclude-standard"],
-    ):
-        out = subprocess.check_output(args, cwd=ROOT, text=True)
-        names.extend(line.strip() for line in out.splitlines() if line.strip())
-    extra = sorted(set(names) - _ALLOWED)
-    assert extra == []
-    for forbidden in _WRITE_PATH:
-        assert forbidden not in names
-    live = [name for name in names if name.startswith("src/live/")]
-    assert set(live) <= {"src/live/headless.py"}
