@@ -29,9 +29,11 @@ or a direct child of the live root's parent. The example layout is
 Zero matches or more than one match returns None, and the caller keeps
 the value it already had.
 
-One fleet snapshot shares one :class:`BookCache`, so N sleeves open the
-file once. ``bot_info`` and the daily-review line pass no cache and
-read once per call. The bytes are read with
+One fleet snapshot shares one :class:`BookCache`, so N sleeves stat the
+file once. Across snapshots and calls a parse is kept by the file's
+inode, mtime and size: the file is opened only when one of them
+changed, so a quiet 5 s dashboard poll does not hold it open while the
+coordinator replaces it. The bytes are read with
 ``FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE`` on Windows
 (the same mask as ``fileio.open_shared``) and the handle is closed
 before the function returns. Any failure — sharing violation,
@@ -112,13 +114,59 @@ class BookCache:
         if key in self._files:
             return self._files[key]
         try:
-            data = _parse_book(path)
+            data = _read_state(path)
         except Exception:
             data = None
         if not isinstance(data, dict):
             data = None
         self._files[key] = data
         return data
+
+
+# Across snapshots: path key -> ((st_ino, st_mtime_ns, st_size), parsed
+# object). Successful parses only, and only when the file did not change
+# during the read. Callers do not mutate the parsed object.
+_STAT_CACHE: dict[str, tuple[tuple[int, int, int], dict]] = {}
+
+
+def _stamp(st: os.stat_result) -> tuple[int, int, int]:
+    return (int(st.st_ino), int(st.st_mtime_ns), int(st.st_size))
+
+
+def _read_state(path: str) -> dict | None:
+    """The parsed file, opened only when its stat stamp changed.
+
+    A quiet poll stats the file and does not open it, so the coordinator's
+    ``os.replace`` rarely meets an open handle. ``st_ino`` changes with
+    every replace. A missing file drops the cached copy. A failed read is
+    None, as before, and is not cached: the next call opens it again.
+    """
+    key = os.path.normcase(os.path.abspath(path))
+    try:
+        st = os.stat(path)
+    except OSError:
+        _STAT_CACHE.pop(key, None)
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        _STAT_CACHE.pop(key, None)
+        return None
+    stamp = _stamp(st)
+    hit = _STAT_CACHE.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    data = _parse_book(path)
+    if data is None:
+        return None
+    try:
+        after = _stamp(os.stat(path))
+    except OSError:
+        after = None
+    if after == stamp:
+        _STAT_CACHE[key] = (stamp, data)
+    else:
+        # Replaced while being read: use this parse once, cache nothing.
+        _STAT_CACHE.pop(key, None)
+    return data
 
 
 def sleeve_view(

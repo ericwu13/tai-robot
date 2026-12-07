@@ -794,3 +794,60 @@ def test_production_layout_does_not_look_higher(tmp_path):
            net=-1, avg=44000)
     assert sleeve_view(str(short)) is None
 
+
+def test_unchanged_book_is_not_reopened(tmp_path, monkeypatch):
+    live, short, paper, state = _production(tmp_path)
+    opens: list[str] = []
+    real = sleeve_book._open_book
+
+    def counting(path, share):
+        opens.append(os.path.abspath(path))
+        return real(path, share)
+
+    monkeypatch.setattr(sleeve_book, "_open_book", counting)
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1).real_entry == 44000
+    assert len(opens) == 1
+    # Later polls of an unchanged file only stat it.
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1).real_entry == 44000
+    assert sleeve_view(str(paper)).mode == "paper"
+    snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)
+    hl.bot_info(str(live), "TMF00", "short_core")
+    assert len(opens) == 1
+
+    # The coordinator replaces the file: the next poll opens it once more.
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["avg_real_entry_price"] = 43000
+    nxt = state.with_name("portfolio_state.json.tmp.1")
+    nxt.write_text(json.dumps(raw), encoding="utf-8")
+    os.replace(nxt, state)
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1).real_entry == 43000
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1).real_entry == 43000
+    assert len(opens) == 2
+
+    # Gone: no stale copy.
+    state.unlink()
+    assert sleeve_view(str(short)) is None
+
+
+def test_a_failed_read_of_a_changed_book_is_not_cached(tmp_path, monkeypatch):
+    _live, short, _paper, state = _production(tmp_path)
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1).real_entry == 44000
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["avg_real_entry_price"] = 43000
+    nxt = state.with_name("portfolio_state.json.tmp.1")
+    nxt.write_text(json.dumps(raw), encoding="utf-8")
+    os.replace(nxt, state)
+
+    real = sleeve_book._open_book
+    calls = {"n": 0}
+
+    def busy_once(path, share):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(32, "sharing violation", path)
+        return real(path, share)
+
+    monkeypatch.setattr(sleeve_book, "_open_book", busy_once)
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1) is None
+    assert sleeve_view(str(short), session_side="SHORT", session_size=1).real_entry == 43000
+    assert calls["n"] == 2
