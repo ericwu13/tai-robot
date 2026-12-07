@@ -110,13 +110,17 @@ class _Monitor:
 
 
 class _Broker:
-    def __init__(self) -> None:
+    def __init__(self, codes: list[int] | None = None) -> None:
+        self._codes = None if codes is None else list(codes)
         self.oi = 0
+        self.oi_codes: list[int] = []
         self.rights = 0
 
     def get_open_interest(self, *_args):
         self.oi += 1
-        return 0
+        code = 0 if self._codes is None else self._codes.pop(0)
+        self.oi_codes.append(int(code))
+        return code
 
     def get_future_rights(self, *_args):
         self.rights += 1
@@ -142,8 +146,8 @@ class _PreStartApp:
         return None
 
 
-def _wire_broker(monkeypatch) -> _Broker:
-    broker = _Broker()
+def _wire_broker(monkeypatch, codes: list[int] | None = None) -> _Broker:
+    broker = _Broker(codes)
     monkeypatch.setattr(rb, "_broker", broker)
     monkeypatch.setattr(rb, "_log", lambda msg: None)
     monkeypatch.setattr(am, "_last_oi_query_mono", None)
@@ -204,6 +208,69 @@ def test_portfolio_pre_start_pumps_until_the_snapshot_and_start_proceeds(monkeyp
     assert started == [0]
     assert monitor2.oi_snapshot_received is True
     assert monitor2.pumps == _PUMP_AFTER
+    assert app2._portfolio_reconcile is True
+
+
+def test_live_1019_retry_snapshot_arrives_only_through_the_pump(monkeypatch):
+    """The live boots: 1019, one 5s gap, retry 0, snapshot only from the pump.
+
+    The gap is ``_oi_sleep`` (patched, not a wall-clock wait). The timeout
+    stays 15s. The snapshot is still false through both queries and the
+    rights call; only ``PumpEvents`` sets it.
+    """
+    assert rb.OI_SNAPSHOT_TIMEOUT_S == 15.0
+    clock = _Clock()
+    clock.install(monkeypatch)
+    box: dict = {}
+    _install_pump(monkeypatch, box)
+
+    def _case(codes: list[int]):
+        gaps: list[float] = []
+        monitor = _Monitor()
+
+        def _gap(seconds: float) -> None:
+            assert monitor.oi_snapshot_received is False
+            assert monitor.pumps == 0
+            gaps.append(float(seconds))
+
+        monkeypatch.setattr(am, "_oi_sleep", _gap)
+        broker = _wire_broker(monkeypatch, codes=list(codes))
+        real_oi = broker.get_open_interest
+        real_rights = broker.get_future_rights
+
+        def get_open_interest(*args):
+            assert monitor.oi_snapshot_received is False
+            assert monitor.pumps == 0
+            return real_oi(*args)
+
+        def get_future_rights(*args):
+            assert broker.oi_codes == [1019, 0]
+            assert monitor.oi_snapshot_received is False
+            assert monitor.pumps == 0
+            return real_rights(*args)
+
+        broker.get_open_interest = get_open_interest
+        broker.get_future_rights = get_future_rights
+        box["mon"] = monitor
+        return _PreStartApp(monitor), broker, gaps, monitor
+
+    app, broker, gaps, monitor = _case([1019, 0])
+    assert query_portfolio_open_interest(app) == ""
+    assert gaps == [am.OI_QUERY_MIN_INTERVAL_S]
+    assert broker.oi_codes == [1019, 0]
+    assert broker.oi == 2 and broker.rights == 1
+    assert monitor.pumps == _PUMP_AFTER
+    assert monitor.oi_snapshot_received is True
+    assert clock.sleeps == []
+
+    app2, broker2, gaps2, monitor2 = _case([1019, 0])
+    started: list[int] = []
+    start_auto_after_book(app2, "TMF00", refuse=pytest.fail, start=started.append)
+    assert started == [0]
+    assert gaps2 == [am.OI_QUERY_MIN_INTERVAL_S]
+    assert broker2.oi_codes == [1019, 0]
+    assert monitor2.pumps == _PUMP_AFTER
+    assert monitor2.oi_snapshot_received is True
     assert app2._portfolio_reconcile is True
 
 
