@@ -165,7 +165,11 @@ def _bot_one_liners(base_dir: str):
         leg = data.get("active_leg") or "-"
         strategy = data.get("strategy", "?")
         mode = data.get("trading_mode", "?")
-        view = sleeve_view(bot_dir)
+        view = sleeve_view(
+            bot_dir,
+            session_side=broker.get("position_side"),
+            session_size=broker.get("position_size"),
+        )
         if view is not None:
             mode = view.mode
         running.append(

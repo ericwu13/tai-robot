@@ -1112,7 +1112,7 @@ def control_server(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshot, "pid_alive", _alive)
     monkeypatch.setattr(snapshot, "pid_alive_strict", _alive)
     monkeypatch.setattr(snapshot.bot_summary, "__kwdefaults__",
-                        {"pid_alive_fn": _alive, "fresh": False})
+                        {"pid_alive_fn": _alive, "fresh": False, "book": None})
     # fleet() binds pid_alive_fn at definition. The page must use the
     # same fake liveness as control.handle, or mode_request looks unsupported.
     monkeypatch.setattr(snapshot.fleet, "__kwdefaults__",
