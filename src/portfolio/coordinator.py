@@ -1244,8 +1244,22 @@ class PortfolioCoordinator:
         self._commit_book(intent, seq_no, moment)
         return intent
 
+    def _save_sleeve(self, runner) -> None:
+        """Write one sleeve's ``session.json``. Never while its session was not restored."""
+        if self._sleeves_unrestored:
+            return
+        save = getattr(runner, "_auto_save_session", None)
+        if callable(save):
+            save()
+
     def _flatten_sleeve_sims(self, reason: str) -> None:
-        """Force-close every sleeve's simulated position. The real net is separate."""
+        """Force-close every sleeve's simulated position. The real net is separate.
+
+        ``force_close_position`` does not save, so each closed sleeve is
+        saved here, as the per-bot session-end close does
+        (``BacktestApp._check_session_end_close``). Otherwise a restart
+        restores the position from the last entry save (#432).
+        """
         for sid, runner in self.sleeves.items():
             if int(getattr(runner.broker, "position_size", 0) or 0) <= 0:
                 continue
@@ -1255,6 +1269,7 @@ class PortfolioCoordinator:
                 logger.warning(
                     "[PORTFOLIO] Sleeve %s session-end force close failed: %s", sid, exc,
                 )
+            self._save_sleeve(runner)
 
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Force-close sleeve sims once per session, then let rebalance send the net.
