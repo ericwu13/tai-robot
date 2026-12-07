@@ -50,6 +50,16 @@ from .overlay import (
     session_from_dt,
     update_drawdown_throttle,
 )
+from .sleeve_fills import (
+    LegBook,
+    OrderLegs,
+    apply_price,
+    clear_seq,
+    integer_weights,
+    plan_order_legs,
+    snapshot as leg_snapshot,
+    stamp_seq,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +108,15 @@ def _saved_avg_entry(raw: dict) -> float:
     except (TypeError, ValueError):
         return 0.0
     return price if price > 0 else 0.0
+
+
+def _deal_time_text(fill_dt: str, moment: datetime) -> str:
+    """``YYYY-MM-DD HH:MM:SS`` from a deal row's ``YYYYMMDD HH:MM:SS``, else ``moment``."""
+    text = str(fill_dt or "").strip()
+    try:
+        return datetime.strptime(text, "%Y%m%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return moment.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _is_risk_reducing(current_net: int, target_net: int) -> bool:
@@ -296,6 +315,9 @@ class PortfolioCoordinator:
             "on_net_order": [],
             "on_status": [],
         }
+        # Sleeve legs of recent real orders, by seq (#432). Memory only.
+        self._order_legs: dict[str, OrderLegs] = {}
+        self._leg_book: LegBook = self._fresh_leg_book()
 
     def _label_sleeve_modes(self) -> None:
         """``auto`` on the records of each enabled real sleeve of an auto
@@ -673,6 +695,7 @@ class PortfolioCoordinator:
         elif self.execution_mode == "paper":
             result = self.resume_paper_book(now=now)
         self._sleeves_unrestored = result == "halted"
+        self._leg_book = self._fresh_leg_book()
         # After the resume, so the restored sleeve trades are in the window.
         self.refresh_inv_vol_weights(now=now)
         return result
@@ -1238,6 +1261,8 @@ class PortfolioCoordinator:
 
         delta = plan.target_net_qty - self.current_real_net_qty
         if delta == 0:
+            if self._pending_order is None:
+                self._sync_leg_book(plan)
             self.persist_state(now=moment)
             return None
 
@@ -1325,11 +1350,120 @@ class PortfolioCoordinator:
                 self.persist_state(now=moment)
                 return None
             seq_no = str(res_seq)
+            self._attribute_order(intent, seq_no)
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 return intent
+        else:
+            self._attribute_order(intent, "")
         self._commit_book(intent, seq_no, moment)
         return intent
+
+    # ── Sleeve attribution of real fills (#432) ──
+
+    def _real_brokers(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for sid, runner in self.sleeves.items():
+            spec = self._spec_by_id.get(sid)
+            if spec is not None and spec.enabled and spec.execution_mode == "real":
+                out[sid] = runner.broker
+        return out
+
+    def _fresh_leg_book(self) -> LegBook:
+        """The book matches the sleeves only when both are flat; else unknown."""
+        brokers = self._real_brokers()
+        book = leg_snapshot(brokers, None)
+        if int(self.current_real_net_qty) == 0 and not any(book.positions.values()):
+            book.weights = {sid: 0 for sid in brokers}
+        return book
+
+    def _sync_leg_book(self, plan: NetAllocationPlan) -> None:
+        """The book equals this plan's target: align the legs to it."""
+        brokers = self._real_brokers()
+        weights = integer_weights(plan, brokers)
+        if weights is not None and sum(weights.values()) != int(self.current_real_net_qty):
+            weights = None
+        self._leg_book = leg_snapshot(brokers, weights)
+
+    def _attribute_order(self, intent: NetOrderIntent, seq_no: str) -> None:
+        """Stamp an accepted order's seq on the sleeve legs it moves.
+
+        Paper orders (no seq) only move the leg book.
+        """
+        brokers = self._real_brokers()
+        plan = self._last_plan
+        now_book = leg_snapshot(brokers, integer_weights(plan, brokers))
+        before = self._leg_book
+        legs, after = plan_order_legs(
+            brokers, before, now_book,
+            current_net=int(intent.current_net_qty),
+            target_net=int(intent.target_net_qty),
+            plan_target=int(plan.target_net_qty if plan is not None else intent.target_net_qty),
+        )
+        self._leg_book = after
+        seq = str(seq_no or "").strip()
+        if not seq:
+            return
+        stamped: list = []
+        for leg in legs:
+            runner = self.sleeves.get(leg.sleeve_id)
+            if runner is None:
+                continue
+            try:
+                ok = stamp_seq(runner.broker, leg, seq)
+            except Exception as exc:
+                logger.warning("[PORTFOLIO] seq stamp failed %s: %s", leg.sleeve_id, exc)
+                continue
+            if ok:
+                stamped.append(leg)
+                self._save_sleeve(runner)
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] seq={seq} {leg.action} -> sleeve {leg.sleeve_id} "
+                f"({'exact' if leg.exact else 'shared, no price'})"
+                + ("" if ok else " not stamped"),
+            )
+        self._order_legs[seq] = OrderLegs(seq, stamped, before)
+        while len(self._order_legs) > 32:
+            self._order_legs.pop(next(iter(self._order_legs)))
+
+    def _price_order_legs(self, seq: str, price: int, fill_dt: str, moment: datetime) -> None:
+        """The deal price goes on the order's exact leg. Shared legs keep only the seq."""
+        rec = self._order_legs.get(str(seq or "").strip())
+        if rec is None or rec.priced or int(price or 0) <= 0:
+            return
+        when = _deal_time_text(fill_dt, moment)
+        for leg in rec.legs:
+            if not leg.exact:
+                continue
+            runner = self.sleeves.get(leg.sleeve_id)
+            if runner is None:
+                continue
+            try:
+                ok = apply_price(runner.broker, leg, rec.seq, int(price), when)
+            except Exception as exc:
+                logger.warning("[PORTFOLIO] fill price failed %s: %s", leg.sleeve_id, exc)
+                continue
+            rec.priced = rec.priced or ok
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] real {leg.action} fill @{int(price)} seq={rec.seq} "
+                f"-> sleeve {leg.sleeve_id}" + ("" if ok else " not written"),
+            )
+            self._save_sleeve(runner)
+
+    def _unwind_order_legs(self, seq: str) -> None:
+        """An order that filled nothing: drop its stamps, restore the leg book."""
+        rec = self._order_legs.pop(str(seq or "").strip(), None)
+        if rec is None:
+            return
+        for leg in rec.legs:
+            runner = self.sleeves.get(leg.sleeve_id)
+            if runner is None:
+                continue
+            if clear_seq(runner.broker, leg, rec.seq):
+                self._save_sleeve(runner)
+        self._leg_book = rec.book_before
 
     def _save_sleeve(self, runner) -> None:
         """Write one sleeve's ``session.json``. Never while its session was not restored."""
@@ -1422,8 +1556,13 @@ class PortfolioCoordinator:
         qty: int | None = None,
         oi_gen: int | None = None,
         now: datetime | None = None,
+        fill_dt: str = "",
     ) -> bool:
-        """Book ``qty`` of the pending order. The unfilled remainder stays pending."""
+        """Book ``qty`` of the pending order. The unfilled remainder stays pending.
+
+        A deal price also goes on the sleeve trade the order was for, when
+        exactly one sleeve moved (#432).
+        """
         pending = self._pending_order
         seq = str(seq_no or "").strip()
         if pending is None or seq != pending["seq"]:
@@ -1447,6 +1586,7 @@ class PortfolioCoordinator:
             intent, seq, moment, fill_price=price,
             book_delta=sign * take, clear_pending=done,
         )
+        self._price_order_legs(seq, int(fill_price or 0), fill_dt, moment)
         if not done:
             pending["filled"] = filled + take
             self._pending_order = pending
@@ -1539,6 +1679,8 @@ class PortfolioCoordinator:
         if pending is None or seq != pending["seq"]:
             return False
         self._pending_order = None
+        if int(pending.get("filled") or 0) <= 0:
+            self._unwind_order_legs(seq)
         if int(pending.get("filled") or 0) > 0:
             self._pending_target_net = None
             self._finish_fill_guard(pending["action"])
