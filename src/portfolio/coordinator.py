@@ -1650,8 +1650,16 @@ class PortfolioCoordinator:
         return False
 
     def stop_all(self, *, keep_position: bool = False, now: datetime | None = None) -> PortfolioSnapshot:
-        """Stop sleeves and flatten the net book unless keep_position is set."""
+        """Stop sleeves and flatten the net book unless keep_position is set.
+
+        A keep-position stop suppresses the strategies first, as the per-bot
+        ``_stop_live`` does. ``LiveRunner.stop`` flushes the partial bar;
+        with the strategy live a multi-minute sleeve could fill and save an
+        entry no order was sent for, and the next start would send it.
+        """
         moment = _now_tpe(now)
+        if keep_position:
+            self.set_suppress_strategy(True)
 
         for runner in self.sleeves.values():
             try:
