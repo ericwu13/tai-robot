@@ -188,7 +188,15 @@ class PortfolioCoordinator:
         self.sleeves = dict(sleeves)
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.execution_mode = execution_mode if execution_mode in ("paper", "auto") else "paper"
+        # No confirm path. Any other mode must not collapse to unpaused paper.
+        if execution_mode == "semi_auto":
+            raise ValueError(
+                "execution_mode 'semi_auto' is refused; "
+                "PortfolioCoordinator is paper or auto"
+            )
+        if execution_mode not in ("paper", "auto"):
+            raise ValueError(f"unknown execution_mode {execution_mode!r}")
+        self.execution_mode = execution_mode
         self._executor = net_broker_executor
 
         self.guard = TradingGuard(daily_loss_limit=int(risk_config.daily_loss_limit_ntd))
@@ -354,11 +362,11 @@ class PortfolioCoordinator:
                 self._broker_loss_today = int(loss)
                 self._broker_loss_day_key = str(raw.get("broker_loss_day_key") or "")
                 self.guard._last_net_pnl = self._broker_loss_today
-                # Master pauses on a loss reading only for semi_auto/auto
-                # (run_backtest.py 13919-13937). Paper is roll_day only
-                # (13964-13969), so a restart must not come back paused.
+                # Auto pauses from the saved figure (run_backtest.py
+                # 13919-13937). Paper is roll_day only (13964-13969).
+                # semi_auto is refused at construction.
                 if (
-                    self.execution_mode in ("semi_auto", "auto")
+                    self.execution_mode == "auto"
                     and self.guard.daily_loss_limit > 0
                     and self._broker_loss_today < -self.guard.daily_loss_limit
                 ):
