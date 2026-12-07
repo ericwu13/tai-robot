@@ -198,6 +198,7 @@ class PortfolioCoordinator:
             raise ValueError(f"unknown execution_mode {execution_mode!r}")
         self.execution_mode = execution_mode
         self._executor = net_broker_executor
+        self._label_sleeve_modes()
 
         self.guard = TradingGuard(daily_loss_limit=int(risk_config.daily_loss_limit_ntd))
         self._halt_episode_open = False
@@ -295,6 +296,26 @@ class PortfolioCoordinator:
             "on_net_order": [],
             "on_status": [],
         }
+
+    def _label_sleeve_modes(self) -> None:
+        """``auto`` on the records of each enabled real sleeve of an auto
+        portfolio, ``paper`` on the rest (#432).
+
+        Only the label: every sleeve runner keeps ``trading_mode`` paper,
+        so a restored position still gets the paper protective stop. In
+        the portfolio that sim stop is the only stop.
+        """
+        for sid, runner in self.sleeves.items():
+            spec = self._spec_by_id.get(sid)
+            real = (
+                self.execution_mode == "auto"
+                and spec is not None
+                and spec.enabled
+                and spec.execution_mode == "real"
+            )
+            setter = getattr(runner, "set_session_mode_label", None)
+            if callable(setter):
+                setter("auto" if real else "paper")
 
     # ── Event hooks ──
 

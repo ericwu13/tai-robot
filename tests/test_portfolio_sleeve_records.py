@@ -386,3 +386,50 @@ class TestPollsDuringCatchup:
             flat = getattr(coord, poll)(now=_at(13, 43))
             assert flat is not None and flat.buy_sell == "SELL", name
             assert flat.reason.startswith("session_end"), name
+
+
+class TestSessionModeLabel:
+    """Item 5: real sleeves of an auto portfolio are labelled auto on disk."""
+
+    def test_real_sleeve_saves_auto_and_paper_sleeve_saves_paper(self, tmp_path):
+        coord = _coord(tmp_path, {"real": _ShortOnce(), "paper": _ShortOnce()},
+                       real=("real",), executor=_recorder([]))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        real, paper = coord.sleeves["real"], coord.sleeves["paper"]
+        assert _session(real)["trading_mode"] == "auto"
+        assert _session(paper)["trading_mode"] == "paper"
+        # Only the label: both runners still trade as paper runners.
+        assert real.trading_mode == "paper" and paper.trading_mode == "paper"
+        assert real.broker.trade_source == "real"
+        assert paper.broker.trade_source == "paper"
+
+    def test_paper_portfolio_labels_real_sleeves_paper(self, tmp_path):
+        coord = _coord(tmp_path, {"real": _ShortOnce()}, real=("real",), mode="paper")
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        assert _session(coord.sleeves["real"])["trading_mode"] == "paper"
+
+    def test_restored_real_sleeve_keeps_the_paper_protective_stop(self, tmp_path):
+        from src.live.live_runner import _LOSS_LIMIT_STOP_TAG
+
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=-1, rows={"short": -1})
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder([]))
+        assert coord.start_all(broker_net_qty=-1, oi_known=True, now=_at(15, 0)) == "resumed"
+        runner = coord.sleeves["short"]
+        assert runner.restored_without_stop is True
+        stops = [o.stop for o in runner.broker._pending_exits
+                 if o.tag == _LOSS_LIMIT_STOP_TAG]
+        assert stops == [39392 + runner.daily_loss_limit // 10]
+        assert runner.broker.trade_source == "real"
+        runner._auto_save_session()
+        assert _session(runner)["trading_mode"] == "auto"
+
+    def test_unlabelled_runner_still_saves_its_trading_mode(self, tmp_path):
+        runner = _runner(tmp_path, "perbot", _ShortOnce())
+        runner.trading_mode = "auto"
+        runner._auto_save_session()
+        assert _session(runner)["trading_mode"] == "auto"
+        assert runner.mode_label() == "auto"
