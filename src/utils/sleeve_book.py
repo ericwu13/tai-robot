@@ -15,11 +15,18 @@ layout is ``data/live/_portfolio/portfolio_state.json`` next to
 ``data/live/TMF00_<sleeve_id>/``). A missing, unreadable, or non-object
 file is ignored. Zero matches or more than one match returns None, and
 the caller keeps the value it already had.
+
+A parsed file is kept by mtime and size. A quiet fleet poll stats it
+and does not open it again; every sleeve in that poll shares the one
+parse. On Windows ``os.replace`` fails while any handle, including
+``open_shared``, is open, and the coordinator's persist does not retry,
+so the content open has to stay rare. A failed read is not cached.
 """
 
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 
 from src.utils import fileio
@@ -27,6 +34,9 @@ from src.utils import fileio
 # Same filename coordinator.STATE_FILENAME names. Not imported from there:
 # readers must not load the live coordinator.
 _STATE_NAME = "portfolio_state.json"
+
+# path -> (mtime_ns, size, parsed object). Successful reads only.
+_state_cache: dict[str, tuple[int, int, dict]] = {}
 
 
 @dataclass(frozen=True)
@@ -162,12 +172,43 @@ def _matches(bot_dir: str) -> list[tuple[dict, dict]]:
         if key in seen:
             continue
         seen.add(key)
-        if not os.path.isfile(path):
-            continue
-        data = fileio.read_json(path)
-        if isinstance(data, dict):
+        data = _read_state(path)
+        if data is not None:
             found.extend(_pairs(data, dir_name))
     return found
+
+
+def _read_state(path: str) -> dict | None:
+    """Parsed state, opened only when the file's mtime or size changed.
+
+    A missing file drops any cached copy. A read that fails or is not an
+    object leaves the previous stamp in place, so the next call tries
+    again instead of sticking on a sharing failure.
+    """
+    key = os.path.normcase(os.path.abspath(path))
+    try:
+        st = os.stat(path)
+    except OSError:
+        _state_cache.pop(key, None)
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        _state_cache.pop(key, None)
+        return None
+    hit = _state_cache.get(key)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    data = fileio.read_json(path)
+    if not isinstance(data, dict):
+        return hit[2] if hit is not None else None
+    try:
+        st2 = os.stat(path)
+    except OSError:
+        _state_cache.pop(key, None)
+        return data
+    if (st2.st_mtime_ns, st2.st_size) != (st.st_mtime_ns, st.st_size):
+        return data
+    _state_cache[key] = (st2.st_mtime_ns, st2.st_size, data)
+    return data
 
 
 def _pairs(data: dict, dir_name: str) -> list[tuple[dict, dict]]:
