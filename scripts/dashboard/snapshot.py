@@ -36,6 +36,7 @@ from src.live.headless import (
     stop_requested,
 )
 from src.utils.log_redact import scrub_ids
+from src.utils.sleeve_book import sleeve_view
 
 # A stopped bot with no file activity in this window is retired and is
 # hidden unless the viewer asks for it.
@@ -257,13 +258,16 @@ def read_decisions(bot_dir: str, n: int) -> list[dict]:
     return rows[-n:]
 
 
-def _position(broker: dict, point_value: int, last_close: int | None) -> dict | None:
+def _position(broker: dict, point_value: int, last_close: int | None,
+              real_entry: int | None = None) -> dict | None:
     size = _to_int(broker.get("position_size"))
     if size <= 0:
         return None
     side = str(broker.get("position_side") or "")
     sim = _to_int(broker.get("entry_price"))
-    real = _to_int(broker.get("real_entry_price"))
+    # A coordinator sleeve's session stores 0. The book average is used
+    # only when sleeve_view names one; otherwise the session price.
+    real = real_entry if real_entry else _to_int(broker.get("real_entry_price"))
     entry = real or sim
     unrealized = None
     if last_close and entry:
@@ -364,9 +368,12 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
               and exit_dt >= day_start]
     bar_dt, last_close = last_bar(bot_dir)
     wins = sum(1 for t in trades if _to_int(t.get("pnl")) > 0)
+    view = sleeve_view(bot_dir)
+    mode = view.mode if view is not None else str(sess.get("trading_mode") or "")
+    book_entry = view.real_entry if view is not None else None
     info.update({
         "strategy": _strategy_label(sess),
-        "trading_mode": str(sess.get("trading_mode") or ""),
+        "trading_mode": mode,
         "interval_s": _to_int(sess.get("target_interval")),
         "point_value": point_value,
         "trades": len(trades),
@@ -375,7 +382,7 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
         "pnl_today": sum(_to_int(t.get("pnl")) for t in todays),
         "trades_today": len(todays),
         "trading_day_start": day_start.strftime("%Y-%m-%d %H:%M"),
-        "position": _position(broker, point_value, last_close),
+        "position": _position(broker, point_value, last_close, book_entry),
         "last_price": last_close,
         "last_bar_dt": bar_dt.strftime("%Y-%m-%d %H:%M") if bar_dt else "",
         "saved_at": str(sess.get("saved_at") or ""),
