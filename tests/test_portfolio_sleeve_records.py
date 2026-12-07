@@ -8,6 +8,7 @@ and no real price or seq reached the sleeve trade.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -16,7 +17,11 @@ from src.backtest.strategy import BacktestStrategy
 from src.live.live_runner import LiveRunner
 from src.live.session_store import load_session
 from src.market_data.models import Bar
-from src.portfolio.coordinator import PortfolioCoordinator
+from src.portfolio.coordinator import (
+    STATE_FILENAME,
+    PortfolioCoordinator,
+    _atomic_write_json,
+)
 from src.portfolio.models import NetOrderIntent, PortfolioRiskConfig, SleeveSpec
 
 DAY = datetime(2026, 12, 7)
@@ -122,4 +127,139 @@ class TestSessionEndSaves:
         assert _session(runner)["broker"]["position_size"] == 1
         coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
         assert _session(runner)["broker"]["position_size"] == 0
+
+
+def _write_sleeve_session(tmp_path: Path, name: str, signed: int) -> None:
+    runner = _runner(tmp_path, name, _ShortOnce())
+    if signed:
+        broker = runner.broker
+        broker.position_size = abs(signed)
+        broker.position_side = OrderSide.SHORT if signed < 0 else OrderSide.LONG
+        broker.entry_price = 39392
+        broker.entry_tag = "ShortEntry"
+        broker.entry_bar_index = 5
+    runner._auto_save_session()
+
+
+def _write_state(tmp_path: Path, *, net: int, rows: dict) -> None:
+    _atomic_write_json(tmp_path / "portfolio" / STATE_FILENAME, {
+        "current_real_net_qty": net,
+        "avg_real_entry_price": 39310.0 if net else 0.0,
+        "sleeves": [
+            {"sleeve_id": sid, "virtual_position": vpos}
+            for sid, vpos in rows.items()
+        ],
+    })
+
+
+def _read_state(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
+
+
+class TestResumeCrossCheck:
+    """Item 2: a restored sleeve that disagrees with the state file halts."""
+
+    def _start(self, tmp_path, broker_net: int):
+        sent: list[NetOrderIntent] = []
+        alerts: list[tuple[str, bool]] = []
+        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
+                       executor=_recorder(sent))
+        coord._discord_notify = lambda msg, priority=False: alerts.append((msg, priority))
+        result = coord.start_all(broker_net_qty=broker_net, oi_known=True, now=_at(14, 10))
+        return coord, result, sent, alerts
+
+    def test_stale_short_session_halts_instead_of_selling(self, tmp_path):
+        # 12/07: session.json still SHORT 1, the state file 0, the account flat.
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=0, rows={"short": 0})
+
+        coord, result, sent, alerts = self._start(tmp_path, 0)
+
+        assert result == "halted"
+        assert coord.guard.halted is True
+        reason = coord.guard.halt_reason
+        assert "position_unknown" in reason
+        assert "short" in reason and "-1" in reason and "virtual_position 0" in reason
+        assert alerts and alerts[-1][1] is True
+        assert "short" in alerts[-1][0] and "-1" in alerts[-1][0]
+
+        coord.on_1m_bar(_bar(_at(15, 1)), now=_at(15, 1))
+        coord.on_tick(39390, now=_at(15, 1))
+        coord.rebalance(price_hint=39390, now=_at(15, 2))
+        assert sent == []
+
+        # Nothing is overwritten: not the session, not the state rows.
+        coord.stop_all(keep_position=True, now=_at(15, 3))
+        assert _session(coord.sleeves["short"])["broker"]["position_size"] == 1
+        state = _read_state(tmp_path)
+        assert state["current_real_net_qty"] == 0
+        assert [r["virtual_position"] for r in state["sleeves"]] == [0]
+        assert state["guard_halted"] is True
+
+    def test_missing_state_row_for_an_open_sleeve_halts(self, tmp_path):
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=0, rows={})
+        coord, result, sent, alerts = self._start(tmp_path, 0)
+        assert result == "halted"
+        assert "short" in coord.guard.halt_reason
+        assert "no state row" in coord.guard.halt_reason
+        assert sent == []
+        assert alerts
+
+    def test_unreadable_state_row_for_an_open_sleeve_halts(self, tmp_path):
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=0, rows={"short": "abc"})
+        coord, result, sent, _alerts = self._start(tmp_path, 0)
+        assert result == "halted"
+        assert "short" in coord.guard.halt_reason
+
+    def test_lost_session_with_a_state_position_halts(self, tmp_path):
+        _write_state(tmp_path, net=-1, rows={"short": -1})
+        coord, result, sent, _alerts = self._start(tmp_path, -1)
+        assert result == "halted"
+        assert "session 0" in coord.guard.halt_reason
+        assert "virtual_position -1" in coord.guard.halt_reason
+        coord.on_1m_bar(_bar(_at(15, 1)), now=_at(15, 1))
+        assert sent == []
+
+    def test_matching_rows_resume_and_send_nothing(self, tmp_path):
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=-1, rows={"short": -1})
+        coord, result, sent, alerts = self._start(tmp_path, -1)
+        assert result == "resumed"
+        assert coord.guard.halted is False
+        assert coord.sleeves["short"].broker.position_size == 1
+        coord.on_1m_bar(_bar(_at(15, 1)), now=_at(15, 1))
+        assert sent == []
+        assert alerts == []
+
+    def test_flat_sleeve_without_a_row_resumes(self, tmp_path):
+        _write_sleeve_session(tmp_path, "short", 0)
+        _write_state(tmp_path, net=0, rows={})
+        _coord_, result, _sent, _alerts = self._start(tmp_path, 0)
+        assert result == "resumed"
+
+    def test_halted_starts_keep_the_saved_rows_and_average(self, tmp_path):
+        _write_sleeve_session(tmp_path, "short", -1)
+        _write_state(tmp_path, net=-1, rows={"short": -1})
+
+        # OpenInterest says flat: the book itself halts.
+        coord, result, sent, _alerts = self._start(tmp_path, 0)
+        assert result == "halted"
+        coord.stop_all(keep_position=True, now=_at(14, 11))
+        state = _read_state(tmp_path)
+        assert [r["virtual_position"] for r in state["sleeves"]] == [-1]
+        assert state["current_real_net_qty"] == -1
+        assert state["avg_real_entry_price"] == 39310.0
+
+        # The next start is still halted. Its alert saves the file again.
+        again, result2, sent2, alerts2 = self._start(tmp_path, -1)
+        assert result2 == "halted"
+        assert alerts2 and "still halted" in alerts2[-1][0]
+        again.stop_all(keep_position=True, now=_at(14, 12))
+        state = _read_state(tmp_path)
+        assert [r["virtual_position"] for r in state["sleeves"]] == [-1]
+        assert state["avg_real_entry_price"] == 39310.0
+        assert _session(again.sleeves["short"])["broker"]["position_size"] == 1
+        assert sent == [] and sent2 == []
 

@@ -237,10 +237,17 @@ class PortfolioCoordinator:
         self._discord_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
+        if self.guard.halted and self.current_real_net_qty:
+            # A saved halt keeps the saved net, so it keeps its average too.
+            self._avg_real_entry_price = _saved_avg_entry(self._read_state_file() or {})
         self._last_plan: NetAllocationPlan | None = None
         self._last_trading_day: str = ""
         self._suppress_orders: bool = False
+        # True while the sleeve runners do not hold the saved sleeve state
+        # (a halted start). Their sessions and the saved state rows are
+        # then left as they are on disk.
         self._sleeves_unrestored: bool = False
+        self._saved_sleeve_rows: list[dict] | None = self._read_saved_sleeve_rows()
 
         # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
@@ -324,6 +331,13 @@ class PortfolioCoordinator:
         except (OSError, json.JSONDecodeError, UnicodeError, ValueError):
             return None
         return raw if isinstance(raw, dict) else None
+
+    def _read_saved_sleeve_rows(self) -> list[dict] | None:
+        raw = self._read_state_file()
+        rows = raw.get("sleeves") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return None
+        return [dict(row) for row in rows if isinstance(row, dict)]
 
     def _restore_drawdown_state(self) -> None:
         """Restore drawdown, the loss figure, and guard.to_dict across restarts."""
@@ -629,14 +643,15 @@ class PortfolioCoordinator:
             # stop() releases this lock. Acquire here so the two match.
             runner.acquire_lock()
         if self.guard.halted:
+            # A saved halt restores no session. Its alert's save keeps the rows.
+            self._sleeves_unrestored = bool(oi_known)
             self._flush_halt_alert(now)
         result = "started"
-        self._sleeves_unrestored = False
         if oi_known:
             result = self.resume_real_book(int(broker_net_qty or 0), now=now)
-            self._sleeves_unrestored = result == "halted"
         elif self.execution_mode == "paper":
             result = self.resume_paper_book(now=now)
+        self._sleeves_unrestored = result == "halted"
         # After the resume, so the restored sleeve trades are in the window.
         self.refresh_inv_vol_weights(now=now)
         return result
@@ -646,10 +661,13 @@ class PortfolioCoordinator:
 
         A halt restored from the state file stays halted: this does not clear
         it and does not resume trading. A mismatch sends no order, does not
-        flatten, and does not replace the saved net. Sleeve sessions and
-        exit levels are restored only on a match while not halted.
+        flatten, and does not replace the saved net, average or sleeve rows.
+        Sleeve sessions and exit levels are restored only on a match while
+        not halted, and each restored sleeve must then equal its saved
+        ``virtual_position`` (#432); any difference halts the same way.
         """
         if self.guard.halted:
+            self._sleeves_unrestored = True
             self._flush_halt_alert(now)
             return "halted"
         raw = self._read_state_file() or {}
@@ -669,14 +687,22 @@ class PortfolioCoordinator:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
         if broker_net not in acceptable:
-            self.current_real_net_qty = persisted
-            msg = (
+            return self._halt_unrestored(
+                raw, persisted,
                 f"position_unknown: broker OI {broker_net:+d} != "
-                f"persisted net {persisted:+d}"
+                f"persisted net {persisted:+d}",
+                now=now,
             )
-            self.guard.on_position_unknown(msg)
-            self.persist_state(now=now)
-            return "halted"
+        self._restore_sleeve_sessions()
+        mismatches = self._sleeve_row_mismatches(raw)
+        if mismatches:
+            return self._halt_unrestored(
+                raw, persisted,
+                "position_unknown: sleeve session.json disagrees with "
+                f"portfolio_state.json ({'; '.join(mismatches)}); no order "
+                "sent, make the files agree before the next start",
+                now=now,
+            )
         self.current_real_net_qty = broker_net
         # The saved average belongs to the saved net. A book that resumed
         # at the STOP target instead has no known average.
@@ -684,10 +710,49 @@ class PortfolioCoordinator:
             _saved_avg_entry(raw) if broker_net == persisted and broker_net != 0 else 0.0
         )
         self._pending_target_net = None
-        self._restore_sleeve_sessions()
         self._emit("on_status", f"[PORTFOLIO] resumed net {persisted:+d}")
         self.persist_state(now=now)
         return "resumed"
+
+    def _halt_unrestored(
+        self, raw: dict, persisted: int, reason: str, *, now: datetime | None,
+    ) -> str:
+        """Halt a real resume. The saved net, average and sleeve rows stay."""
+        self._sleeves_unrestored = True
+        self.current_real_net_qty = persisted
+        self._avg_real_entry_price = _saved_avg_entry(raw) if persisted else 0.0
+        self.guard.on_position_unknown(reason)
+        self.persist_state(now=now)
+        return "halted"
+
+    def _sleeve_row_mismatches(self, raw: dict) -> list[str]:
+        """Restored sleeves whose position differs from the saved state row.
+
+        A sleeve with a position and no readable row is a mismatch too. A
+        flat sleeve with no row (a new sleeve) is not.
+        """
+        rows: dict[str, Any] = {}
+        saved = raw.get("sleeves")
+        if isinstance(saved, list):
+            for row in saved:
+                if isinstance(row, dict) and row.get("sleeve_id"):
+                    rows[str(row["sleeve_id"])] = row
+        out: list[str] = []
+        for sid, runner in self.sleeves.items():
+            pos = _signed_runner_position(runner)
+            row = rows.get(sid)
+            value = row.get("virtual_position") if row is not None else None
+            if not isinstance(value, int) or isinstance(value, bool):
+                if pos != 0:
+                    why = "no state row" if row is None else f"unreadable state row {value!r}"
+                    out.append(f"sleeve {sid} session {pos} but {why}")
+                continue
+            if int(value) != pos:
+                out.append(
+                    f"sleeve {sid} session {pos} != portfolio_state "
+                    f"virtual_position {int(value)}"
+                )
+        return out
 
     def _restore_sleeve_sessions(self) -> int:
         """Put each sleeve's ``session.json`` back. Returns how many loaded."""
@@ -1683,6 +1748,9 @@ class PortfolioCoordinator:
                 regime_idle=bool(getattr(r, "regime_idle", False)),
             )
             sleeve_rows.append(snap.__dict__)
+        if self._sleeves_unrestored and self._saved_sleeve_rows is not None:
+            # The runners do not hold the saved sleeves. Keep the saved rows.
+            sleeve_rows = [dict(row) for row in self._saved_sleeve_rows]
 
         return PortfolioSnapshot(
             updated_at=moment.isoformat(timespec="seconds"),
