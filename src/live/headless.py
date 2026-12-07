@@ -18,10 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from .trading_guard import DEFAULT_DAILY_LOSS_LIMIT_NTD
+from src.utils.sleeve_book import sleeve_view
 
 from .deploy_request import DeployRequest
 from .session_store import load_session
+from .trading_guard import DEFAULT_DAILY_LOSS_LIMIT_NTD
 
 # Modes the CLI may deploy. semi_auto needs a human clicking the 10-second
 # order-confirm dialog — headless it would silently skip every real order,
@@ -807,6 +808,7 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
     info = BotInfo(symbol=symbol, bot_name=bot_name, bot_dir=bot_dir,
                    running=bool(locked), pid=int(pid or 0))
     sess = load_session(os.path.join(bot_dir, "session.json"))
+    view = sleeve_view(bot_dir)
     if sess:
         broker = sess.get("broker", {}) or {}
         trades = broker.get("trades", []) or []
@@ -816,15 +818,22 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
             info.strategy = (f"Regime L={sess.get('long_strategy', '')} "
                              f"S={sess.get('short_strategy', '')}")
         info.trading_mode = sess.get("trading_mode", "") or ""
+        if view is not None:
+            info.trading_mode = view.mode
         info.trades = len(trades)
         try:
             info.pnl = int(broker.get("_cumulative_pnl", 0) or 0)
         except (TypeError, ValueError):
             info.pnl = 0
         if broker.get("position_size", 0):
+            price = broker.get("entry_price", 0)
+            if view is not None and view.real_entry:
+                price = view.real_entry
             info.position = (f"{broker.get('position_side', '')} "
-                             f"@ {broker.get('entry_price', 0):,}")
+                             f"@ {price:,}")
         info.saved_at = sess.get("saved_at", "") or ""
+    elif view is not None:
+        info.trading_mode = view.mode
     info.log_age_min = _latest_debug_log_age_min(bot_dir)
     return info
 

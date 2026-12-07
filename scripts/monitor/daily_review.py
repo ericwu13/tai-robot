@@ -36,6 +36,7 @@ from scripts.monitor.common import (  # noqa: E402
     guard_stdout, load_settings, now_tpe, pid_alive, post_discord, read_json,
     read_lock_pid, redact, resolve_news_path, setting, verdict,
 )
+from src.utils.sleeve_book import sleeve_view  # noqa: E402
 
 HEALTH_URL = "http://localhost:5678/healthz"
 N8N_DB = os.path.join(os.path.expanduser("~"), ".n8n", "database.sqlite")
@@ -163,9 +164,13 @@ def _bot_one_liners(base_dir: str):
         broker = data.get("broker") or {}
         leg = data.get("active_leg") or "-"
         strategy = data.get("strategy", "?")
+        mode = data.get("trading_mode", "?")
+        view = sleeve_view(bot_dir)
+        if view is not None:
+            mode = view.mode
         running.append(
             f"• {bot_name(bot_dir)}: {leg}/{strategy} | "
-            f"{data.get('trading_mode', '?')} | pnl "
+            f"{mode} | pnl "
             f"{broker.get('_cumulative_pnl', 0):+} | lock pid {pid}")
     return running, idle
 
