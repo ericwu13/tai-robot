@@ -1017,7 +1017,9 @@ class TestMustFixes:
 
         Master pauses on a reading only for semi_auto/auto
         (``run_backtest.py`` 13919-13937). Paper is ``roll_day`` only
-        (13964-13969).
+        (13964-13969): a next-day reading still past the limit does not
+        re-pause, and a pause carried in from a real mode ends on the
+        new key.
         """
         from src.live.trading_guard import trading_day_key
 
@@ -1051,6 +1053,17 @@ class TestMustFixes:
             Bar("TMF00", when, 41000, 41010, 40990, 41005, 50, 60), now=when,
         )
         assert opened is not None and opened.buy_sell == "BUY"
+        nxt = trading_day_key(datetime(2026, 12, 3, 15, 0))
+        assert key == "2026-12-02" and nxt == "2026-12-03"
+        # Still past the limit. Master paper does not re-pause.
+        assert paper.note_broker_loss(-20_001, day_key=nxt) is False
+        assert paper.guard.paused is False
+        # A carried pause (real mode, then paper) ends on the new key.
+        # Dropping roll_day leaves it set. The figure does not start another.
+        assert paper.guard.update_pnl(-20_001, day_key=key) is True
+        assert paper.guard.paused is True
+        assert paper.note_broker_loss(-20_001, day_key=nxt) is False
+        assert paper.guard.paused is False
         auto = _make("auto", "auto")
         assert auto.guard.paused is True
         assert auto._broker_loss_today == -20_001
@@ -1061,6 +1074,25 @@ class TestMustFixes:
         ) is None
         paper.stop_all(keep_position=True)
         auto.stop_all(keep_position=True)
+
+    def _bare(self, tmp_path, mode: str) -> PortfolioCoordinator:
+        return PortfolioCoordinator(
+            risk_config=PortfolioRiskConfig(
+                symbol="TMF00", point_value=10, enable_regime_overlay=False,
+            ),
+            specs=[],
+            sleeves={},
+            state_dir=tmp_path / "portfolio",
+            execution_mode=mode,
+        )
+
+    def test_unknown_execution_mode_raises(self, tmp_path):
+        with pytest.raises(ValueError, match="unknown execution_mode"):
+            self._bare(tmp_path, "real")
+
+    def test_semi_auto_execution_mode_is_refused(self, tmp_path):
+        with pytest.raises(ValueError, match="semi_auto.*refused|refused.*semi_auto"):
+            self._bare(tmp_path, "semi_auto")
 
     def test_pending_target_net_survives_init(self, tmp_path):
         box: dict = {}
