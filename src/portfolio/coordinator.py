@@ -22,7 +22,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, NamedTuple
 
 from ..backtest.broker import OrderSide
 from ..evolution.family_roster import daily_pnl_series
@@ -50,6 +50,16 @@ from .overlay import (
     session_from_dt,
     update_drawdown_throttle,
 )
+from .sleeve_fills import (
+    LegBook,
+    OrderLegs,
+    apply_price,
+    clear_seq,
+    integer_weights,
+    plan_order_legs,
+    snapshot as leg_snapshot,
+    stamp_seq,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,13 +74,35 @@ def _now_tpe(now: datetime | None = None) -> datetime:
     return now.replace(tzinfo=_TZ_TPE) if now.tzinfo is None else now
 
 
+# Sleeps between os.replace attempts. On Windows a reader holding the
+# target open (the dashboard) fails the replace with WinError 5 for a
+# moment. At most 100 ms in all, short enough for the Tk loop.
+_REPLACE_RETRY_DELAYS_S = (0.02, 0.03, 0.05)
+
+
 def _atomic_write_json(path: str | os.PathLike, data: dict[str, Any]) -> None:
+    """Write via a temp file and ``os.replace``, retried a few times.
+
+    Raises the last ``OSError`` when every attempt fails; the temp file
+    is removed then.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = f"{target}.tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, target)
+    for delay in (*_REPLACE_RETRY_DELAYS_S, None):
+        try:
+            os.replace(tmp, target)
+            return
+        except OSError:
+            if delay is None:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(delay)
 
 
 def _signed_runner_position(runner: LiveRunner) -> int:
@@ -100,6 +132,56 @@ def _saved_avg_entry(raw: dict) -> float:
     return price if price > 0 else 0.0
 
 
+def _deal_time_text(fill_dt: str, moment: datetime) -> str:
+    """``YYYY-MM-DD HH:MM:SS`` from a deal row's ``YYYYMMDD HH:MM:SS``, else ``moment``."""
+    text = str(fill_dt or "").strip()
+    try:
+        return datetime.strptime(text, "%Y%m%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return moment.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _is_reduce_fill(cur: int, delta: int) -> bool:
+    return cur != 0 and ((cur > 0 and delta < 0) or (cur < 0 and delta > 0))
+
+
+def _net_fill(
+    cur: int, avg: float, delta: int, price: float, pv: int, cost_rt: float,
+) -> tuple[float, float | None]:
+    """Average-cost booking of one net fill: ``(new average, realized)``.
+
+    ``realized`` is 0.0 when the fill does not reduce the book, and None
+    when it reduces a book whose average is unknown (0.0): nothing is
+    realized then, as booking against 0 would add the whole contract
+    value as profit.
+    """
+    avg_known = avg > 0
+    reducing = _is_reduce_fill(cur, delta)
+    realized: float | None = 0.0
+    if reducing and not avg_known:
+        realized = None
+    elif reducing:
+        closed = min(abs(cur), abs(delta))
+        direction = 1 if cur > 0 else -1
+        realized = (price - avg) * direction * closed * pv - (cost_rt / 2.0 * 2 * closed)
+    new_net = cur + delta
+    new_avg = avg
+    if new_net == 0:
+        new_avg = 0.0
+    elif cur == 0 or (cur > 0 and new_net < 0) or (cur < 0 and new_net > 0):
+        new_avg = float(price)
+    elif abs(new_net) > abs(cur) and avg_known:
+        # Adding to same side: weighted average. An unknown average stays unknown.
+        added = abs(new_net) - abs(cur)
+        new_avg = (avg * abs(cur) + price * added) / abs(new_net)
+    return new_avg, realized
+
+
+def _new_fill_segment(net: int = 0, avg: float = 0.0) -> dict[str, Any]:
+    """Net fills since the book was last flat (or since a resume)."""
+    return {"start_net": int(net), "start_avg": float(avg), "fills": []}
+
+
 def _is_risk_reducing(current_net: int, target_net: int) -> bool:
     """True when moving from current_net -> target_net reduces or flattens exposure."""
     if target_net == 0:
@@ -108,6 +190,45 @@ def _is_risk_reducing(current_net: int, target_net: int) -> bool:
     if (current_net > 0 and target_net > 0) or (current_net < 0 and target_net < 0):
         return abs(target_net) < abs(current_net)
     return False
+
+
+class SleeveRowMismatch(NamedTuple):
+    sleeve_id: str
+    session_position: int
+    # The row's virtual_position; None when there is no row or it is unreadable.
+    saved_position: int | None
+    text: str
+
+
+def sleeve_row_mismatches(positions: Mapping[str, int], raw: dict) -> list[SleeveRowMismatch]:
+    """Sleeves whose position differs from their saved state row.
+
+    ``positions`` are signed sleeve positions by sleeve id: the restored
+    runners at a resume, or the session files for ``--clear-halt``. A
+    sleeve with a position and no readable row is a mismatch too. A flat
+    sleeve with no row (a new sleeve) is not.
+    """
+    rows: dict[str, Any] = {}
+    saved = raw.get("sleeves")
+    if isinstance(saved, list):
+        for row in saved:
+            if isinstance(row, dict) and row.get("sleeve_id"):
+                rows[str(row["sleeve_id"])] = row
+    out: list[SleeveRowMismatch] = []
+    for sid, pos in positions.items():
+        row = rows.get(sid)
+        value = row.get("virtual_position") if row is not None else None
+        if not isinstance(value, int) or isinstance(value, bool):
+            if pos != 0:
+                why = "no state row" if row is None else f"unreadable state row {value!r}"
+                out.append(SleeveRowMismatch(sid, pos, None, f"sleeve {sid} session {pos} but {why}"))
+            continue
+        if int(value) != pos:
+            out.append(SleeveRowMismatch(
+                sid, pos, int(value),
+                f"sleeve {sid} session {pos} != portfolio_state virtual_position {int(value)}",
+            ))
+    return out
 
 
 class PortfolioStartRefused(RuntimeError):
@@ -198,6 +319,7 @@ class PortfolioCoordinator:
             raise ValueError(f"unknown execution_mode {execution_mode!r}")
         self.execution_mode = execution_mode
         self._executor = net_broker_executor
+        self._label_sleeve_modes()
 
         self.guard = TradingGuard(daily_loss_limit=int(risk_config.daily_loss_limit_ntd))
         self._halt_episode_open = False
@@ -235,12 +357,22 @@ class PortfolioCoordinator:
         self._restore_drawdown_state()
         self._restore_persisted_halt()
         self._discord_notify: Callable[[str], None] | None = None
+        # Routine (not priority) order notices: sent and filled, as the
+        # per-bot order_sent / fill_confirmed. Set by run_portfolio.
+        self._order_notify: Callable[[str], None] | None = None
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
+        if self.guard.halted and self.current_real_net_qty:
+            # A saved halt keeps the saved net, so it keeps its average too.
+            self._avg_real_entry_price = _saved_avg_entry(self._read_state_file() or {})
         self._last_plan: NetAllocationPlan | None = None
         self._last_trading_day: str = ""
         self._suppress_orders: bool = False
+        # True while the sleeve runners do not hold the saved sleeve state
+        # (a halted start). Their sessions and the saved state rows are
+        # then left as they are on disk.
         self._sleeves_unrestored: bool = False
+        self._saved_sleeve_rows: list[dict] = self._read_saved_sleeve_rows()
 
         # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
@@ -288,6 +420,34 @@ class PortfolioCoordinator:
             "on_net_order": [],
             "on_status": [],
         }
+        # Sleeve legs of recent real orders, by seq (#432). Memory only.
+        self._order_legs: dict[str, OrderLegs] = {}
+        # Net fills since the book was last flat, and the last closed run,
+        # for a deal price that arrives after its booking. Memory only.
+        self._fill_segment: dict[str, Any] = _new_fill_segment(
+            self.current_real_net_qty, self._avg_real_entry_price)
+        self._closed_segment: dict[str, Any] | None = None
+        self._leg_book: LegBook = self._fresh_leg_book()
+
+    def _label_sleeve_modes(self) -> None:
+        """``auto`` on the records of each enabled real sleeve of an auto
+        portfolio, ``paper`` on the rest (#432).
+
+        Only the label: every sleeve runner keeps ``trading_mode`` paper,
+        so a restored position still gets the paper protective stop. In
+        the portfolio that sim stop is the only stop.
+        """
+        for sid, runner in self.sleeves.items():
+            spec = self._spec_by_id.get(sid)
+            real = (
+                self.execution_mode == "auto"
+                and spec is not None
+                and spec.enabled
+                and spec.execution_mode == "real"
+            )
+            setter = getattr(runner, "set_session_mode_label", None)
+            if callable(setter):
+                setter("auto" if real else "paper")
 
     # ── Event hooks ──
 
@@ -324,6 +484,19 @@ class PortfolioCoordinator:
         except (OSError, json.JSONDecodeError, UnicodeError, ValueError):
             return None
         return raw if isinstance(raw, dict) else None
+
+    def _read_saved_sleeve_rows(self) -> list[dict]:
+        """The saved sleeve rows. No file or no ``sleeves`` list: none.
+
+        Never None. A halted start must not save the runners' unverified
+        positions in place of missing rows: the next start would then
+        find them in agreement and trade them.
+        """
+        raw = self._read_state_file()
+        rows = raw.get("sleeves") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return []
+        return [dict(row) for row in rows if isinstance(row, dict)]
 
     def _restore_drawdown_state(self) -> None:
         """Restore drawdown, the loss figure, and guard.to_dict across restarts."""
@@ -499,6 +672,24 @@ class PortfolioCoordinator:
             return False
         return True
 
+    def _notify_routine(self, msg: str) -> None:
+        """One routine Discord line. A failure is logged, never raised."""
+        notify = self._order_notify
+        if not callable(notify):
+            return
+        try:
+            notify(msg)
+        except Exception:
+            logger.warning("[PORTFOLIO] order notice failed", exc_info=True)
+
+    def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
+        self._notify_routine(
+            f"[PORTFOLIO] 委託送出 Order Sent: {intent.buy_sell} {intent.qty} "
+            f"{intent.symbol} net {int(intent.current_net_qty):+d} -> "
+            f"{int(intent.target_net_qty):+d} @~{int(intent.price_hint or 0):,} "
+            f"seq={seq_no} | {intent.reason}"
+        )
+
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
         """Feed one broker loss reading into the guard.
 
@@ -629,14 +820,19 @@ class PortfolioCoordinator:
             # stop() releases this lock. Acquire here so the two match.
             runner.acquire_lock()
         if self.guard.halted:
+            # A saved halt restores no session. Its alert's save keeps the rows.
+            self._sleeves_unrestored = bool(oi_known)
             self._flush_halt_alert(now)
         result = "started"
-        self._sleeves_unrestored = False
         if oi_known:
             result = self.resume_real_book(int(broker_net_qty or 0), now=now)
-            self._sleeves_unrestored = result == "halted"
         elif self.execution_mode == "paper":
             result = self.resume_paper_book(now=now)
+        self._sleeves_unrestored = result == "halted"
+        self._leg_book = self._fresh_leg_book()
+        self._fill_segment = _new_fill_segment(
+            self.current_real_net_qty, self._avg_real_entry_price)
+        self._closed_segment = None
         # After the resume, so the restored sleeve trades are in the window.
         self.refresh_inv_vol_weights(now=now)
         return result
@@ -646,10 +842,13 @@ class PortfolioCoordinator:
 
         A halt restored from the state file stays halted: this does not clear
         it and does not resume trading. A mismatch sends no order, does not
-        flatten, and does not replace the saved net. Sleeve sessions and
-        exit levels are restored only on a match while not halted.
+        flatten, and does not replace the saved net, average or sleeve rows.
+        Sleeve sessions and exit levels are restored only on a match while
+        not halted, and each restored sleeve must then equal its saved
+        ``virtual_position`` (#432); any difference halts the same way.
         """
         if self.guard.halted:
+            self._sleeves_unrestored = True
             self._flush_halt_alert(now)
             return "halted"
         raw = self._read_state_file() or {}
@@ -669,14 +868,23 @@ class PortfolioCoordinator:
             self.guard.fill_pending = False
             self.guard.fill_pending_type = ""
         if broker_net not in acceptable:
-            self.current_real_net_qty = persisted
-            msg = (
+            return self._halt_unrestored(
+                raw, persisted,
                 f"position_unknown: broker OI {broker_net:+d} != "
-                f"persisted net {persisted:+d}"
+                f"persisted net {persisted:+d}",
+                now=now,
             )
-            self.guard.on_position_unknown(msg)
-            self.persist_state(now=now)
-            return "halted"
+        self._restore_sleeve_sessions()
+        mismatches = self._sleeve_row_mismatches(raw)
+        if mismatches:
+            return self._halt_unrestored(
+                raw, persisted,
+                "position_unknown: sleeve session.json disagrees with "
+                f"portfolio_state.json ({'; '.join(mismatches)}); no order "
+                "sent. --clear-halt alone does not fix this: make the files "
+                "agree (or see --adopt-sleeve-state) before the next start",
+                now=now,
+            )
         self.current_real_net_qty = broker_net
         # The saved average belongs to the saved net. A book that resumed
         # at the STOP target instead has no known average.
@@ -684,10 +892,25 @@ class PortfolioCoordinator:
             _saved_avg_entry(raw) if broker_net == persisted and broker_net != 0 else 0.0
         )
         self._pending_target_net = None
-        self._restore_sleeve_sessions()
         self._emit("on_status", f"[PORTFOLIO] resumed net {persisted:+d}")
         self.persist_state(now=now)
         return "resumed"
+
+    def _halt_unrestored(
+        self, raw: dict, persisted: int, reason: str, *, now: datetime | None,
+    ) -> str:
+        """Halt a real resume. The saved net, average and sleeve rows stay."""
+        self._sleeves_unrestored = True
+        self.current_real_net_qty = persisted
+        self._avg_real_entry_price = _saved_avg_entry(raw) if persisted else 0.0
+        self.guard.on_position_unknown(reason)
+        self.persist_state(now=now)
+        return "halted"
+
+    def _sleeve_row_mismatches(self, raw: dict) -> list[str]:
+        """Restored sleeves whose position differs from the saved state row."""
+        positions = {sid: _signed_runner_position(r) for sid, r in self.sleeves.items()}
+        return [m.text for m in sleeve_row_mismatches(positions, raw)]
 
     def _restore_sleeve_sessions(self) -> int:
         """Put each sleeve's ``session.json`` back. Returns how many loaded."""
@@ -955,7 +1178,8 @@ class PortfolioCoordinator:
 
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is not None:
             return self.maybe_session_end_flatten(now=moment)
-        if changed:
+        # History catchup or a STOP: the overlay change waits for a live bar.
+        if changed and not self._suppress_orders:
             return self.rebalance(price_hint=self._last_price, now=moment, trigger="streaming_poll")
         return None
 
@@ -1002,7 +1226,7 @@ class PortfolioCoordinator:
             if flat is not None:
                 return flat
             return None
-        if changed:
+        if changed and not self._suppress_orders:
             return self.rebalance(price_hint=self._last_price, now=moment, trigger="regime_poll")
         return None
 
@@ -1023,54 +1247,164 @@ class PortfolioCoordinator:
             strat_map[sid] = getattr(runner.strategy, "display_name", "") or runner.strategy.__class__.__name__
         return pos_map, strat_map
 
-    def _update_simulated_net_pnl(self, delta_qty: int, fill_price: int, now: datetime) -> None:
+    def _update_simulated_net_pnl(
+        self,
+        delta_qty: int,
+        fill_price: int,
+        now: datetime,
+        *,
+        seq: str = "",
+        estimated: bool = False,
+    ) -> None:
         """Track simulated net P&L for the drawdown throttle. Not the loss limit.
 
         An open book with no known average entry (0.0, e.g. a resume that
         could not restore it) realizes nothing. Booking against 0 would add
         the whole contract value as profit.
+
+        Every fill also goes into the current fill segment, so a deal price
+        that arrives after an estimated booking can re-price it
+        (:meth:`note_late_deal`).
         """
-        if fill_price <= 0 or delta_qty == 0:
+        if delta_qty == 0:
             return
         cur = self.current_real_net_qty
-        pv = int(self.risk_cfg.point_value)
-        cost_half = float(self.risk_cfg.cost_per_rt_twd) / 2.0
-        avg_known = self._avg_real_entry_price > 0
-
-        # Closing / reducing portion realizes PnL
-        reducing = cur != 0 and ((cur > 0 and delta_qty < 0) or (cur < 0 and delta_qty > 0))
-        if reducing and not avg_known:
+        self._record_segment_fill(cur, delta_qty, fill_price, seq=seq, estimated=estimated)
+        if fill_price <= 0:
+            return
+        new_avg, realized = _net_fill(
+            cur, self._avg_real_entry_price, delta_qty, fill_price,
+            int(self.risk_cfg.point_value), float(self.risk_cfg.cost_per_rt_twd),
+        )
+        if realized is None:
             logger.warning(
                 "[PORTFOLIO] avg entry unknown for book %+d; close at %d not realized",
                 cur, fill_price,
             )
-        elif reducing:
-            closed = min(abs(cur), abs(delta_qty))
-            direction = 1 if cur > 0 else -1
-            pnl = (fill_price - self._avg_real_entry_price) * direction * closed * pv - (cost_half * 2 * closed)
-            self._realized_net_pnl_twd += pnl
-            prev_thr = self.overlay.dd_throttle_mult
-            self.overlay.cumulative_realized_pnl_twd += pnl
-            new_thr = update_drawdown_throttle(self.overlay, self.risk_cfg)
-            if abs(new_thr - prev_thr) > 1e-6:
-                self._emit(
-                    "on_status",
-                    f"[PORTFOLIO DD THROTTLE] {prev_thr:.2f}x -> {new_thr:.2f}x "
-                    f"(dd={self.overlay.current_drawdown_twd:,.0f} NTD)",
-                )
+        elif _is_reduce_fill(cur, delta_qty):
+            self._book_realized(realized)
+        self._avg_real_entry_price = new_avg
 
-        new_net = cur + delta_qty
-        if new_net == 0:
-            self._avg_real_entry_price = 0.0
-        elif cur == 0 or (cur > 0 and new_net < 0) or (cur < 0 and new_net > 0):
-            self._avg_real_entry_price = float(fill_price)
-        elif abs(new_net) > abs(cur) and avg_known:
-            # Adding to same side: weighted average entry price. An unknown
-            # average stays unknown.
-            added = abs(new_net) - abs(cur)
-            self._avg_real_entry_price = (
-                (self._avg_real_entry_price * abs(cur) + fill_price * added) / abs(new_net)
+    def _book_realized(self, pnl: float) -> None:
+        self._realized_net_pnl_twd += pnl
+        prev_thr = self.overlay.dd_throttle_mult
+        self.overlay.cumulative_realized_pnl_twd += pnl
+        new_thr = update_drawdown_throttle(self.overlay, self.risk_cfg)
+        if abs(new_thr - prev_thr) > 1e-6:
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO DD THROTTLE] {prev_thr:.2f}x -> {new_thr:.2f}x "
+                f"(dd={self.overlay.current_drawdown_twd:,.0f} NTD)",
             )
+
+    def _record_segment_fill(
+        self, cur: int, delta: int, price: int, *, seq: str, estimated: bool,
+    ) -> None:
+        seg = self._fill_segment
+        seg["fills"].append({
+            "seq": str(seq or ""),
+            "delta": int(delta),
+            "price": float(price),
+            "booked": float(price),
+            "estimated": bool(estimated),
+            "priced_qty": 0,
+            "price_sum": 0.0,
+        })
+        if cur + delta == 0:
+            self._closed_segment = seg
+            self._fill_segment = _new_fill_segment()
+
+    def _replay_segment(self, seg: dict[str, Any]) -> tuple[float, float]:
+        """Realized P&L and final average of one segment, as booked."""
+        cur, avg = int(seg["start_net"]), float(seg["start_avg"])
+        pv = int(self.risk_cfg.point_value)
+        cost_rt = float(self.risk_cfg.cost_per_rt_twd)
+        total = 0.0
+        for fill in seg["fills"]:
+            delta = int(fill["delta"])
+            if fill["price"] > 0:
+                new_avg, realized = _net_fill(cur, avg, delta, fill["price"], pv, cost_rt)
+                if realized is not None and _is_reduce_fill(cur, delta):
+                    total += realized
+                avg = new_avg
+            cur += delta
+        return total, avg
+
+    def note_late_deal(
+        self,
+        seq_no: str,
+        fill_price: int,
+        *,
+        qty: int | None = None,
+        fill_dt: str = "",
+        now: datetime | None = None,
+    ) -> bool:
+        """A deal row for an order the book already took at an estimate.
+
+        A fresh OpenInterest read confirms a pending order at its price
+        hint, and the order's own deal row can come after it. Its price
+        then re-prices that booking: the average entry while the lots are
+        open, the realized P&L (and the drawdown throttle) once they were
+        closed, and the sleeve trade the order was for (#432). Returns
+        False when no estimated booking of this seq is known.
+        """
+        seq = str(seq_no or "").strip()
+        price = int(fill_price or 0)
+        if not seq or price <= 0:
+            return False
+        pending = self._pending_order
+        if pending is not None and pending["seq"] == seq:
+            return False
+        found = None
+        for seg in (self._fill_segment, self._closed_segment):
+            if seg is None:
+                continue
+            for fill in reversed(seg["fills"]):
+                if fill["seq"] == seq and fill["estimated"]:
+                    found = (seg, fill)
+                    break
+            if found is not None:
+                break
+        if found is None:
+            return False
+        seg, fill = found
+        total = abs(int(fill["delta"]))
+        left = total - int(fill["priced_qty"])
+        take = left if qty is None else min(left, max(0, int(qty)))
+        if take <= 0:
+            return False
+        moment = _now_tpe(now)
+        old_realized, _old_avg = self._replay_segment(seg)
+        fill["priced_qty"] = int(fill["priced_qty"]) + take
+        fill["price_sum"] = float(fill["price_sum"]) + price * take
+        unpriced = total - int(fill["priced_qty"])
+        booked = float(fill["booked"])
+        if unpriced > 0 and booked <= 0:
+            # No estimate for the rest: the deals seen so far price it all.
+            fill["price"] = fill["price_sum"] / int(fill["priced_qty"])
+        else:
+            fill["price"] = (fill["price_sum"] + booked * unpriced) / total
+        if unpriced <= 0:
+            fill["estimated"] = False
+        new_realized, new_avg = self._replay_segment(seg)
+        correction = new_realized - old_realized
+        if abs(correction) > 1e-9:
+            self._book_realized(correction)
+        if seg is self._fill_segment:
+            self._avg_real_entry_price = new_avg
+        self._guarded("sleeve fill price", self._price_order_legs, seq, price, fill_dt, moment)
+        self._append_late_fill_log(
+            seq, price=price, qty=take, fill_time=_deal_time_text(fill_dt, moment),
+            booked=booked, correction=correction,
+        )
+        detail = (
+            f"late deal seq={seq} x{take} @{price} (booked @{booked:.0f}); "
+            f"realized {correction:+,.0f} NTD, avg {self._avg_real_entry_price:.1f}"
+        )
+        self._emit("on_status", f"[PORTFOLIO] {detail}")
+        self._notify_routine(f"[PORTFOLIO] 成交價 Fill price: {detail}")
+        self.persist_state(now=moment)
+        return True
 
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
@@ -1151,6 +1485,8 @@ class PortfolioCoordinator:
 
         delta = plan.target_net_qty - self.current_real_net_qty
         if delta == 0:
+            if self._pending_order is None:
+                self._guarded("leg book sync", self._sync_leg_book, plan)
             self.persist_state(now=moment)
             return None
 
@@ -1239,13 +1575,152 @@ class PortfolioCoordinator:
                 return None
             seq_no = str(res_seq)
             if not simulate:
+                # The fill gate first: the order is out, so nothing after
+                # this may leave it ungated (a duplicate on the next bar).
                 self._arm_pending(seq_no, intent, moment)
+            self._guarded("sleeve attribution", self._attribute_order, intent, seq_no)
+            self._guarded("order notice", self._notify_order_sent, intent, seq_no)
+            if not simulate:
                 return intent
+        else:
+            self._guarded("sleeve attribution", self._attribute_order, intent, "")
         self._commit_book(intent, seq_no, moment)
         return intent
 
+    def _guarded(self, what: str, fn: Callable[..., Any], *args: Any) -> None:
+        """Sleeve records and notices: never raised into an order or fill path."""
+        try:
+            fn(*args)
+        except Exception:
+            logger.warning("[PORTFOLIO] %s failed", what, exc_info=True)
+            self._emit("on_status", f"[PORTFOLIO] WARNING {what} failed; see the log")
+
+    # ── Sleeve attribution of real fills (#432) ──
+
+    def _real_brokers(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for sid, runner in self.sleeves.items():
+            spec = self._spec_by_id.get(sid)
+            if spec is not None and spec.enabled and spec.execution_mode == "real":
+                out[sid] = runner.broker
+        return out
+
+    def _fresh_leg_book(self) -> LegBook:
+        """The book matches the sleeves only when both are flat; else unknown."""
+        try:
+            brokers = self._real_brokers()
+            book = leg_snapshot(brokers, None)
+        except Exception:
+            logger.warning("[PORTFOLIO] leg book reset failed", exc_info=True)
+            return LegBook({}, {}, None)
+        if int(self.current_real_net_qty) == 0 and not any(book.positions.values()):
+            book.weights = {sid: 0 for sid in brokers}
+        return book
+
+    def _sync_leg_book(self, plan: NetAllocationPlan) -> None:
+        """The book equals this plan's target: align the legs to it."""
+        brokers = self._real_brokers()
+        weights = integer_weights(plan, brokers)
+        if weights is not None and sum(weights.values()) != int(self.current_real_net_qty):
+            weights = None
+        self._leg_book = leg_snapshot(brokers, weights)
+
+    def _attribute_order(self, intent: NetOrderIntent, seq_no: str) -> None:
+        """Stamp an accepted order's seq on the sleeve legs it moves.
+
+        Paper orders (no seq) only move the leg book.
+        """
+        brokers = self._real_brokers()
+        plan = self._last_plan
+        now_book = leg_snapshot(brokers, integer_weights(plan, brokers))
+        before = self._leg_book
+        legs, after = plan_order_legs(
+            brokers, before, now_book,
+            current_net=int(intent.current_net_qty),
+            target_net=int(intent.target_net_qty),
+            plan_target=int(plan.target_net_qty if plan is not None else intent.target_net_qty),
+        )
+        self._leg_book = after
+        seq = str(seq_no or "").strip()
+        if not seq:
+            return
+        stamped: list = []
+        for leg in legs:
+            runner = self.sleeves.get(leg.sleeve_id)
+            if runner is None:
+                continue
+            try:
+                ok = stamp_seq(runner.broker, leg, seq)
+            except Exception as exc:
+                logger.warning("[PORTFOLIO] seq stamp failed %s: %s", leg.sleeve_id, exc)
+                continue
+            if ok:
+                stamped.append(leg)
+                self._save_sleeve(runner)
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] seq={seq} {leg.action} -> sleeve {leg.sleeve_id} "
+                f"({'exact' if leg.exact else 'shared, no price'})"
+                + ("" if ok else " not stamped"),
+            )
+        self._order_legs[seq] = OrderLegs(seq, stamped, before)
+        while len(self._order_legs) > 32:
+            self._order_legs.pop(next(iter(self._order_legs)))
+
+    def _price_order_legs(self, seq: str, price: int, fill_dt: str, moment: datetime) -> None:
+        """The deal price goes on the order's exact leg. Shared legs keep only the seq."""
+        rec = self._order_legs.get(str(seq or "").strip())
+        if rec is None or rec.priced or int(price or 0) <= 0:
+            return
+        when = _deal_time_text(fill_dt, moment)
+        for leg in rec.legs:
+            if not leg.exact:
+                continue
+            runner = self.sleeves.get(leg.sleeve_id)
+            if runner is None:
+                continue
+            try:
+                ok = apply_price(runner.broker, leg, rec.seq, int(price), when)
+            except Exception as exc:
+                logger.warning("[PORTFOLIO] fill price failed %s: %s", leg.sleeve_id, exc)
+                continue
+            rec.priced = rec.priced or ok
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] real {leg.action} fill @{int(price)} seq={rec.seq} "
+                f"-> sleeve {leg.sleeve_id}" + ("" if ok else " not written"),
+            )
+            self._save_sleeve(runner)
+
+    def _unwind_order_legs(self, seq: str) -> None:
+        """An order that filled nothing: drop its stamps, restore the leg book."""
+        rec = self._order_legs.pop(str(seq or "").strip(), None)
+        if rec is None:
+            return
+        for leg in rec.legs:
+            runner = self.sleeves.get(leg.sleeve_id)
+            if runner is None:
+                continue
+            if clear_seq(runner.broker, leg, rec.seq):
+                self._save_sleeve(runner)
+        self._leg_book = rec.book_before
+
+    def _save_sleeve(self, runner) -> None:
+        """Write one sleeve's ``session.json``. Never while its session was not restored."""
+        if self._sleeves_unrestored:
+            return
+        save = getattr(runner, "_auto_save_session", None)
+        if callable(save):
+            save()
+
     def _flatten_sleeve_sims(self, reason: str) -> None:
-        """Force-close every sleeve's simulated position. The real net is separate."""
+        """Force-close every sleeve's simulated position. The real net is separate.
+
+        ``force_close_position`` does not save, so each closed sleeve is
+        saved here, as the per-bot session-end close does
+        (``BacktestApp._check_session_end_close``). Otherwise a restart
+        restores the position from the last entry save (#432).
+        """
         for sid, runner in self.sleeves.items():
             if int(getattr(runner.broker, "position_size", 0) or 0) <= 0:
                 continue
@@ -1255,6 +1730,7 @@ class PortfolioCoordinator:
                 logger.warning(
                     "[PORTFOLIO] Sleeve %s session-end force close failed: %s", sid, exc,
                 )
+            self._save_sleeve(runner)
 
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Force-close sleeve sims once per session, then let rebalance send the net.
@@ -1320,8 +1796,13 @@ class PortfolioCoordinator:
         qty: int | None = None,
         oi_gen: int | None = None,
         now: datetime | None = None,
+        fill_dt: str = "",
     ) -> bool:
-        """Book ``qty`` of the pending order. The unfilled remainder stays pending."""
+        """Book ``qty`` of the pending order. The unfilled remainder stays pending.
+
+        A deal price also goes on the sleeve trade the order was for, when
+        exactly one sleeve moved (#432).
+        """
         pending = self._pending_order
         seq = str(seq_no or "").strip()
         if pending is None or seq != pending["seq"]:
@@ -1337,14 +1818,19 @@ class PortfolioCoordinator:
             return False
         sign = 1 if int(intent.delta_qty) > 0 else -1
         price = int(fill_price or 0)
+        source = "deal"
         if price <= 0:
             price = int(pending["price"] or 0)
+            source = "estimate"
         moment = _now_tpe(now)
         done = filled + take >= original
         self._commit_book(
             intent, seq, moment, fill_price=price,
             book_delta=sign * take, clear_pending=done,
+            price_source=source, fill_dt=fill_dt,
         )
+        self._guarded("sleeve fill price", self._price_order_legs,
+                      seq, int(fill_price or 0), fill_dt, moment)
         if not done:
             pending["filled"] = filled + take
             self._pending_order = pending
@@ -1437,6 +1923,8 @@ class PortfolioCoordinator:
         if pending is None or seq != pending["seq"]:
             return False
         self._pending_order = None
+        if int(pending.get("filled") or 0) <= 0:
+            self._guarded("sleeve seq unwind", self._unwind_order_legs, seq)
         if int(pending.get("filled") or 0) > 0:
             self._pending_target_net = None
             self._finish_fill_guard(pending["action"])
@@ -1491,10 +1979,18 @@ class PortfolioCoordinator:
         fill_price: int | None = None,
         book_delta: int | None = None,
         clear_pending: bool = True,
+        price_source: str = "",
+        fill_dt: str = "",
     ) -> None:
+        """Move the book. ``price_source``: ``deal`` (the order's deal row),
+        ``estimate`` (the price hint: an OpenInterest confirm or a simulated
+        accept) or ``paper``."""
         price = intent.price_hint if fill_price is None else int(fill_price)
         delta = int(intent.delta_qty if book_delta is None else book_delta)
-        self._update_simulated_net_pnl(delta, int(price or 0), moment)
+        source = price_source or ("paper" if self.execution_mode == "paper" else "estimate")
+        self._update_simulated_net_pnl(
+            delta, int(price or 0), moment, seq=seq_no, estimated=source == "estimate",
+        )
         if book_delta is None:
             self.current_real_net_qty = int(intent.target_net_qty)
         else:
@@ -1508,9 +2004,26 @@ class PortfolioCoordinator:
         self._stats["estimated_cost_saved_twd"] = round(
             (saved_legs / 2.0) * float(self.risk_cfg.cost_per_rt_twd), 2
         )
-        self._append_net_order_log(intent, seq_no=seq_no)
+        self._append_net_order_log(
+            intent, seq_no=seq_no, fill_price=int(price or 0), fill_qty=abs(delta),
+            fill_time=_deal_time_text(fill_dt, moment), price_source=source,
+        )
+        if self.execution_mode == "auto" and source != "paper":
+            self._guarded("fill notice", self._notify_fill_confirmed,
+                          intent, delta, int(price or 0), source, seq_no)
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
+
+    def _notify_fill_confirmed(
+        self, intent: NetOrderIntent, delta: int, price: int, source: str, seq_no: str,
+    ) -> None:
+        side = "BUY" if delta > 0 else "SELL"
+        how = "deal" if source == "deal" else "est., OpenInterest/price hint"
+        self._notify_routine(
+            f"[PORTFOLIO] 成交確認 Fill Confirmed: {side} {abs(delta)} "
+            f"{intent.symbol} @{price:,} ({how}) seq={seq_no} | "
+            f"net {int(self.current_real_net_qty):+d}"
+        )
 
     def reconcile_account_net(
         self,
@@ -1541,6 +2054,7 @@ class PortfolioCoordinator:
                 pending["intent"], pending["seq"], moment,
                 fill_price=int(pending["price"] or 0),
                 book_delta=remainder,
+                price_source="estimate",
             )
             self._finish_fill_guard(pending["action"])
             if reply_gen is not None:
@@ -1570,8 +2084,16 @@ class PortfolioCoordinator:
         return False
 
     def stop_all(self, *, keep_position: bool = False, now: datetime | None = None) -> PortfolioSnapshot:
-        """Stop sleeves and flatten the net book unless keep_position is set."""
+        """Stop sleeves and flatten the net book unless keep_position is set.
+
+        A keep-position stop suppresses the strategies first, as the per-bot
+        ``_stop_live`` does. ``LiveRunner.stop`` flushes the partial bar;
+        with the strategy live a multi-minute sleeve could fill and save an
+        entry no order was sent for, and the next start would send it.
+        """
         moment = _now_tpe(now)
+        if keep_position:
+            self.set_suppress_strategy(True)
 
         for runner in self.sleeves.values():
             try:
@@ -1628,17 +2150,55 @@ class PortfolioCoordinator:
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 book = False
+            self._guarded("order notice", self._notify_order_sent, intent, seq_no)
         if book:
             self._commit_book(intent, seq_no, moment)
         return intent
 
     # ── Persistence & Snapshot ──
 
-    def _append_net_order_log(self, intent: NetOrderIntent, *, seq_no: str = "") -> None:
+    def _append_net_order_log(
+        self,
+        intent: NetOrderIntent,
+        *,
+        seq_no: str = "",
+        fill_price: int = 0,
+        fill_qty: int = 0,
+        fill_time: str = "",
+        price_source: str = "",
+    ) -> None:
+        """One booking: ``fill_qty`` lots at ``fill_price`` (``price_source``)."""
         rec = intent.to_dict()
         rec["seq_no"] = seq_no
         rec["execution_mode"] = self.execution_mode
+        rec["fill_price"] = int(fill_price)
+        rec["fill_qty"] = int(fill_qty)
+        rec["fill_time"] = fill_time
+        rec["price_source"] = price_source
         rec["realized_net_pnl_twd"] = round(self._realized_net_pnl_twd, 2)
+        self._write_net_order_record(rec)
+
+    def _append_late_fill_log(
+        self, seq: str, *, price: int, qty: int, fill_time: str,
+        booked: float, correction: float,
+    ) -> None:
+        """A deal price for a booking already logged at an estimate."""
+        self._write_net_order_record({
+            "event": "late_fill",
+            "symbol": self.risk_cfg.symbol,
+            "seq_no": seq,
+            "execution_mode": self.execution_mode,
+            "fill_price": int(price),
+            "fill_qty": int(qty),
+            "fill_time": fill_time,
+            "price_source": "deal",
+            "booked_price": round(float(booked), 2),
+            "realized_correction_twd": round(float(correction), 2),
+            "realized_net_pnl_twd": round(self._realized_net_pnl_twd, 2),
+            "avg_real_entry_price": round(float(self._avg_real_entry_price), 2),
+        })
+
+    def _write_net_order_record(self, rec: dict[str, Any]) -> None:
         try:
             with open(self.state_dir / NET_ORDERS_FILENAME, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -1668,6 +2228,10 @@ class PortfolioCoordinator:
                 regime_idle=bool(getattr(r, "regime_idle", False)),
             )
             sleeve_rows.append(snap.__dict__)
+        if self._sleeves_unrestored:
+            # The runners do not hold verified sleeves. Keep the saved rows,
+            # or none when there were none: never the runners' positions.
+            sleeve_rows = [dict(row) for row in self._saved_sleeve_rows]
 
         return PortfolioSnapshot(
             updated_at=moment.isoformat(timespec="seconds"),
@@ -1699,6 +2263,11 @@ class PortfolioCoordinator:
         payload["avg_real_entry_price"] = float(self._avg_real_entry_price)
         try:
             _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
-        except OSError:
-            pass
+        except OSError as exc:
+            # Both: the module log, and on_status, which run_portfolio
+            # routes to rb._log (the process log).
+            msg = (f"[PORTFOLIO] WARNING {STATE_FILENAME} not saved ({exc}); "
+                   "the file on disk is the previous save")
+            logger.warning(msg)
+            self._emit("on_status", msg)
         return snap
