@@ -843,8 +843,11 @@ class DiscordNotifier:
             self._evolution_channel_id,
         )
 
-    def daily_report(self, report: dict) -> None:
+    def daily_report(self, report: dict, *, bot_name: str = "") -> None:
         """Send a compact daily summary to Discord.
+
+        ``bot_name`` names the bot in the title instead of this notifier's
+        own (the portfolio's one notifier posts each sleeve's report).
 
         Format:
           📊 {bot_name} · {date} · v{version}
@@ -866,7 +869,7 @@ class DiscordNotifier:
         total_trades = summary.get("total_trades", 0) or 0
         win_rate = summary.get("win_rate", 0) or 0
 
-        bot = self._bot_name or "?"
+        bot = bot_name or self._bot_name or "?"
         strat_name = strategy.get("name", "?")
         if regime_sw:
             leg = regime_sw.get("active_leg", "?")

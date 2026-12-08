@@ -26,7 +26,7 @@ from typing import Any, Callable, Mapping, NamedTuple
 
 from ..backtest.broker import OrderSide
 from ..evolution.family_roster import daily_pnl_series
-from ..live.live_runner import LiveRunner, LiveState
+from ..live.live_runner import LiveRunner, LiveState, should_defer_session_end_report
 from ..live.trading_guard import TradingGuard, trading_day_key
 from ..market_data.models import Bar
 from ..news.event_calendar import active_event, load_events
@@ -238,6 +238,9 @@ class PortfolioStartRefused(RuntimeError):
 # Same buffers as BacktestApp._check_session_end_close.
 _SESSION_END_CLOSE_MINUTES = 2
 _SETTLEMENT_END_CLOSE_MINUTES = 5
+# BacktestApp._SESSION_END_REPORT_MIN_MINUTES: a report waiting on its
+# session-end exit goes out anyway at this many minutes before the close.
+_SESSION_END_REPORT_MIN_MINUTES = 1
 
 
 def session_end_flatten_due(now: datetime, symbol: str) -> int | None:
@@ -346,6 +349,9 @@ class PortfolioCoordinator:
         self._broker_loss_today: int = 0
         self._broker_loss_day_key: str = ""
         self._session_end_flattened_key: str = ""
+        # Sleeves whose session-end close was a real trade: their report
+        # waits for the real exit price (BacktestApp._session_end_exit_pending).
+        self._session_end_report_pending: set[str] = set()
         self._halt_tick_noted: str | None = None
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
@@ -1731,6 +1737,57 @@ class PortfolioCoordinator:
                     "[PORTFOLIO] Sleeve %s session-end force close failed: %s", sid, exc,
                 )
             self._save_sleeve(runner)
+            trades = getattr(runner.broker, "trades", None) or []
+            if trades and getattr(trades[-1], "source", "") == "real":
+                self._session_end_report_pending.add(sid)
+            else:
+                self._session_end_report_pending.discard(sid)
+
+    def maybe_session_end_reports(self, *, now: datetime | None = None) -> None:
+        """Each sleeve's session-end daily report, as the per-bot
+        ``BacktestApp._check_session_end_report``. Never raises.
+
+        Due in the session-end close window. A sleeve whose session-end
+        close was real waits for its real exit price, and a sleeve still
+        holding a sim position waits for the flatten (here it can be held
+        by an order in flight or a halt; the per-bot close never is). Both
+        go out anyway at the final minute. ``_generate_daily_report`` keeps
+        the per-session debounce in ``session.json``. Nothing runs while
+        the sleeves do not hold their saved sessions: the report's save
+        would overwrite them.
+        """
+        if self._sleeves_unrestored:
+            return
+        moment = _now_tpe(now)
+        for sid, runner in self.sleeves.items():
+            self._guarded(f"sleeve {sid} session-end report",
+                          self._session_end_report, sid, runner, moment)
+
+    def _session_end_report(self, sid: str, runner, moment: datetime) -> None:
+        if runner.state != LiveState.RUNNING:
+            return
+        mins = session_end_flatten_due(moment, runner.symbol or self.risk_cfg.symbol)
+        if mins is None:
+            return
+        broker = runner.broker
+        holding = int(getattr(broker, "position_size", 0) or 0) > 0
+        trades = getattr(broker, "trades", None) or []
+        last = trades[-1] if trades else None
+        if should_defer_session_end_report(
+                exit_pending=holding or sid in self._session_end_report_pending,
+                real_exit_recorded=not holding and (
+                    last is None or last.real_exit_price != 0),
+                minutes_to_close=mins,
+                min_minutes_before_close=_SESSION_END_REPORT_MIN_MINUTES):
+            self._emit(
+                "on_status",
+                f"[PORTFOLIO] SESSION-END REPORT DEFERRED {sid}: "
+                + ("sleeve position not closed yet" if holding else "awaiting real exit fill")
+                + f" (mins_to_close={mins})",
+            )
+            return
+        self._session_end_report_pending.discard(sid)
+        runner._generate_daily_report(now=moment)
 
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Force-close sleeve sims once per session, then let rebalance send the net.
