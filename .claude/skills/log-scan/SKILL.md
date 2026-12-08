@@ -32,6 +32,10 @@ is `steven.install_dir` in `hosts.local.yaml`:
 Get-ChildItem <install_dir>\data\live\*\debug_*.log | Where-Object LastWriteTime -gt (Get-Date).AddDays(-7) | Select-String -Pattern '<pattern>'
 ```
 
+The portfolio (live since 2026-12-07) writes no `debug_*.log` in its sleeve
+dirs: scan `<root>\data\portfolio_state\debug_*.log` and
+`<root>\logs\portfolio_live_*.out.log` instead (root: `deploy` → Portfolio).
+
 `check_logs.py` on Steven is not supported (`scripts/monitor/check_logs.py`
 `main` takes no base-dir).
 

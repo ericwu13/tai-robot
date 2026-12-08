@@ -9,15 +9,17 @@ disable-model-invocation: true
 `run_bot_cli.py` runs the SAME live machinery as the workbench on a hidden
 Tk window, so a CLI bot behaves exactly like a GUI bot.
 
-**Where the fleet runs (since 2026-10-25): on Steven, not this PC.** All
-live bots are `tai_backtest.exe deploy …` processes from the release
-install `E:\tai_robot_v<ver>\tai_backtest\` on Steven (the version folder
-moves with every release — read it from `hosts.local.yaml`
-`steven.install_dir` or the dashboard task's `--base-dir`; see
-`start-here`). Deploy, stop and restart them there via `tailscale-ssh`.
-Do **not** deploy from this PC unless the owner asks for a local bot:
-this PC's main tree is behind origin/master, and a local bot is an extra
-login on the same account.
+**Where the fleet runs: on Steven, not this PC.** Since 2026-12-07 the live
+fleet is ONE PortfolioCoordinator run from source (see **Portfolio** below),
+not per-bot processes. From 2026-10-25 to 2026-12-07 every live bot was a
+`tai_backtest.exe deploy …` process from the release install
+`E:\tai_robot_v<ver>\tai_backtest\`; the per-bot steps below still apply
+to such a bot (a rollback, a test bot). The install folder moves with every
+release — read it from `hosts.local.yaml` `steven.install_dir` or the
+dashboard task's `--base-dir`; see `start-here`. Deploy, stop and restart
+there via `tailscale-ssh`. Do **not** deploy from this PC unless the owner
+asks for a local bot: this PC's main tree is behind origin/master, and a
+local bot is an extra login on the same account.
 
 Packaged install (the Steven fleet) — from the folder that contains
 `tai_backtest.exe`:
@@ -189,6 +191,30 @@ pattern (`--resume`); read its mode first (gate 1).
 - A launcher `TIMEOUT` is not proof of failure — confirm with `/api/fleet`
   or `status`, not the launcher alone.
 - Never stop processes by image name: `tai_backtest.exe` is every bot.
+
+## Portfolio (live since 2026-12-07)
+
+- Root `E:\tai_robot_pf_v<ver>`: `src\` (clone at the release tag, plus
+  untracked `libs\` and `settings.yaml`), `portfolio.yaml`, `settings.yaml`
+  (a copy of `src\settings.yaml`: the dashboard reads `<root>\settings.yaml`),
+  `data\live\TMF00_<sleeve>`, `data\portfolio_state` (state, `net_orders.jsonl`,
+  `debug_*.log`), `launch\`, `logs\` (stdout).
+- Start: an interactive one-shot task running
+  `launch\start_portfolio_v5.ps1 -Mode live -ExpectSha <sha> -Root <root>`
+  (never from the ssh session; `-Mode live` = real orders = the owner's yes).
+  Stop: a `STOP` file in `data\portfolio_state` (it flattens the book first).
+  Before every start run `launch\preflight.py <root>\portfolio.yaml` (CWD
+  `<root>\src`): flat, not halted, every sleeve session matches the state file.
+- Upgrade = a new root: copy `data\live` AND `data\portfolio_state` together,
+  plus the root `settings.yaml`; repoint the Dashboard task's `--base-dir`.
+- **Rollback (an older root or the per-bot bots): flat only.** STOP, wait for
+  the exit, and confirm net 0 by reading OpenInterest by hand. The per-bot
+  relaunch tasks pass `--allow-unknown-position` and the old builds never see
+  the position (#427), so beside an open position they start flat and can
+  stack a second real order. Their `session.json` files are stale since the
+  cutover: back them up and copy each sleeve's from the portfolio root first.
+  There is no DEPV2 relaunch task (deploy it by hand). Halted with the
+  position unknown or held: fix forward, never roll back.
 
 ## Gotchas
 
