@@ -692,6 +692,10 @@ class LiveRunner:
         # session.json so a restart can't re-send the same session's report.
         # Keyed by session so DAY+NIGHT bots fire separate reports.
         self._last_report_key: str | None = None
+        # Daily-report JSON dir. Empty = report_generator's default
+        # (``data/daily-reports`` under the working directory, the per-bot
+        # layout). The portfolio sets an absolute dir beside its log_dir.
+        self.reports_dir: str = ""
 
     # ── Lock file ──
 
@@ -2492,19 +2496,20 @@ class LiveRunner:
         from ..regime.switch_logic import session_slot
         return session_slot()
 
-    def _generate_daily_report(self) -> None:
+    def _generate_daily_report(self, now: datetime | None = None) -> None:
         """Generate a daily report after session stop (best-effort).
 
         Debounced by ``{open_date}_{session}`` key (persisted in
         session.json) using the session's OPEN date so that a night
         session crossing midnight produces one key, not two (issue #95).
+        ``now`` (TPE) picks the session; None = the wall clock.
         """
         try:
             from ..daily_report.report_generator import generate_session_report
             from ..regime.switch_logic import (
                 current_session, last_completed_session)
 
-            session = current_session()
+            session = current_session(now)
             if session:
                 session_date = session.open_date
                 session_type = session.slot
@@ -2514,7 +2519,7 @@ class LiveRunner:
                 # Gap/weekend/holiday. Key the session that closed most
                 # recently — session_slot()'s calendar date would latch
                 # tonight's NIGHT key (issue #284).
-                completed = last_completed_session()
+                completed = last_completed_session(now)
                 if completed is not None:
                     session_date = completed.open_date
                     session_type = completed.slot
@@ -2547,6 +2552,7 @@ class LiveRunner:
                 started_at=self._started_at,
                 session_open_dt=open_dt_str,
                 session_close_dt=close_dt_str,
+                reports_dir=getattr(self, "reports_dir", "") or None,
             )
             if report is None:
                 if getattr(self, "_report_skip_logged", None) != (report_key, "no_trades"):

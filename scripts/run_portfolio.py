@@ -107,6 +107,15 @@ def build_strategy_catalog(strategies_dir: str | os.PathLike = "") -> dict[str, 
     return catalog
 
 
+def portfolio_reports_dir(log_dir: str | os.PathLike) -> str:
+    """``<parent of log_dir>/daily-reports``, absolute.
+
+    The per-bot layout (``data/daily-reports`` beside ``data/live``),
+    whatever the working directory: the launcher's is the checkout.
+    """
+    return os.path.join(os.path.dirname(os.path.abspath(log_dir)), "daily-reports")
+
+
 def build_coordinator_from_config(
     config_path: str | os.PathLike,
     *,
@@ -139,6 +148,7 @@ def build_coordinator_from_config(
             bot_name=spec.sleeve_id,
             strategy_display_name=getattr(strat, "display_name", "") or cls.__name__,
         )
+        runner.reports_dir = portfolio_reports_dir(log_dir)
         sleeves[spec.sleeve_id] = runner
 
     coord = PortfolioCoordinator(
@@ -939,6 +949,57 @@ def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     discord.notify(msg, priority=priority)
 
 
+def post_portfolio_daily_report(runner, report: dict, *, notifier, log, stopping: bool) -> None:
+    """A sleeve's daily report: the log line and Discord post of the per-bot
+    ``_on_live_daily_report`` (not its evolution hook). Never raises.
+
+    A report from the STOP path (``stopping``) is written and logged but
+    not posted, as before the session-end reports existed.
+    """
+    try:
+        name = getattr(runner, "bot_name", "") or "?"
+        date = report.get("date", "?")
+        summary = report.get("summary") or {}
+        reports_dir = getattr(runner, "reports_dir", "") or os.path.join("data", "daily-reports")
+        log(f"[PORTFOLIO] 每日報告已產生 Daily report saved: "
+            f"{os.path.join(reports_dir, f'{date}_{name}.json')} "
+            f"({summary.get('total_trades', 0)} trades, "
+            f"P&L {summary.get('total_pnl', 0):+,})")
+        if stopping:
+            log(f"[PORTFOLIO] Discord daily report not posted for {name}: STOP in progress")
+        elif notifier is None:
+            log("Discord daily report skipped: notifier not initialized")
+        elif not getattr(notifier, "enabled", False):
+            log("Discord daily report skipped: notifier disabled "
+                "(missing token or channel_id)")
+        else:
+            notifier.daily_report(report, bot_name=name)
+    except Exception as exc:
+        log(f"[PORTFOLIO] Discord daily_report() failed: [{type(exc).__name__}] {exc}")
+
+
+def bind_portfolio_daily_reports(coord, *, notifier, log, stopping) -> None:
+    """Each sleeve's ``on_daily_report`` to ``post_portfolio_daily_report``.
+
+    ``notifier`` and ``stopping`` are called per report, so the current
+    process notifier and STOP state are read when the report fires.
+    """
+    for runner in coord.sleeves.values():
+        runner.on("on_daily_report", lambda report, _r=runner: post_portfolio_daily_report(
+            _r, report, notifier=notifier(), log=log, stopping=bool(stopping())))
+
+
+def portfolio_slow_tick(coord, *, stop_active: bool) -> None:
+    """The 30s poll, as the per-bot status poll: regime and session-end
+    close, then the session-end reports (also after a raise)."""
+    if stop_active:
+        return
+    try:
+        coord.on_regime_poll()
+    finally:
+        coord.maybe_session_end_reports()
+
+
 def bind_portfolio_order_notices(coord, alert) -> None:
     """Order sent / fill notices through the process notifier, not priority.
 
@@ -1615,6 +1676,9 @@ def _run_live_single_skcom(
 
     coord._discord_notify = _discord_alert
     bind_portfolio_order_notices(coord, _discord_alert)
+    bind_portfolio_daily_reports(
+        coord, notifier=lambda: getattr(rb, "_discord", None), log=rb._log,
+        stopping=lambda: getattr(app, "_portfolio_stopping", False))
 
     loop_errors = PortfolioLoopErrors(
         rb._log, rb._log_debug, lambda msg: _discord_alert(msg, priority=True))
@@ -1685,10 +1749,8 @@ def _run_live_single_skcom(
         coord.on_streaming_poll()
 
     def _slow_tick():
-        # No regime rebalance while a STOP flatten is in flight.
-        if stop_wait["active"]:
-            return
-        coord.on_regime_poll()
+        # No regime rebalance or report while a STOP flatten is in flight.
+        portfolio_slow_tick(coord, stop_active=stop_wait["active"])
 
     def _restart_tick():
         # Same 2s cadence as the headless STOP poll. A STOP flatten owns the exit.

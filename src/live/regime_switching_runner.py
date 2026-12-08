@@ -1012,7 +1012,7 @@ class RegimeSwitchingRunner(LiveRunner):
 
     # ── Daily report (override) ──
 
-    def _generate_daily_report(self) -> None:
+    def _generate_daily_report(self, now: datetime | None = None) -> None:
         """Inject regime status into the daily report.
 
         Dedup key uses the session OPEN date so a night session crossing
@@ -1024,7 +1024,7 @@ class RegimeSwitchingRunner(LiveRunner):
             from ..regime.switch_logic import (
                 current_session, last_completed_session)
 
-            session = current_session()
+            session = current_session(now)
             if session:
                 session_date = session.open_date
                 session_type = session.slot
@@ -1032,7 +1032,7 @@ class RegimeSwitchingRunner(LiveRunner):
                 close_dt_str = session.close_dt.strftime("%Y-%m-%d %H:%M")
             else:
                 # Same closed-gap key as LiveRunner (issue #284).
-                completed = last_completed_session()
+                completed = last_completed_session(now)
                 if completed is not None:
                     session_date = completed.open_date
                     session_type = completed.slot
@@ -1065,6 +1065,7 @@ class RegimeSwitchingRunner(LiveRunner):
                 started_at=self._started_at,
                 session_open_dt=open_dt_str,
                 session_close_dt=close_dt_str,
+                reports_dir=getattr(self, "reports_dir", "") or None,
             )
             if report is None:
                 if getattr(self, "_report_skip_logged", None) != (report_key, "no_trades"):
