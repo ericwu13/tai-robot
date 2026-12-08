@@ -44,8 +44,8 @@ git rev-list --count HEAD..origin/master   # >0 = this tree is stale
 
 | Thing | Where | How to reach |
 |---|---|---|
-| all live bots (12, headless `tai_backtest.exe deploy … --resume`) | **Steven** (2nd Windows PC) | `tailscale-ssh` skill |
-| bot data dirs (`session.json`, `bars_1m_*.csv`, `debug_*.log`, `.lock`) | Steven `E:\tai_robot_v<version>\tai_backtest\data\live\<SYMBOL>_<bot>` | dashboard API (§3). An ssh read needs permission per §7 |
+| the live fleet: one PortfolioCoordinator (13 sleeves, from source; `deploy` → Portfolio) since 2026-12-07; before that 12 headless `tai_backtest.exe` bots | **Steven** (2nd Windows PC) | `tailscale-ssh` skill |
+| bot data dirs (`session.json`, `bars_1m_*.csv`, `debug_*.log`, `.lock`) | Steven `E:\tai_robot_pf_v<version>\data\live\<SYMBOL>_<sleeve>` (portfolio; its logs and state in `data\portfolio_state`); per-bot installs `E:\tai_robot_v<version>\tai_backtest\data\live\<SYMBOL>_<bot>` | dashboard API (§3). An ssh read needs permission per §7 |
 | bot dashboard (read-only + opt-in controls) | Steven, port 8765, bound to loopback + Steven's tailnet IP | `http://<steven tailnet ip>:8765/` |
 | news bridges W1–W4 | Steven scheduled tasks `\TaiRobot\Bridge-W*` | `bridge-health` skill |
 | local n8n | stopped (Manual) since 2026-10-24 | only for history |
