@@ -66,6 +66,15 @@ def clock(monkeypatch):
     return _Clock
 
 
+class _Never(_ShortOnce):
+    """Never trades: a sleeve with no report."""
+
+    display_name = "Never"
+
+    def on_bar(self, bar, data_store, broker):
+        return None
+
+
 class _Discord:
     enabled = True
 
@@ -79,13 +88,13 @@ class _Discord:
         self.posts.append((bot_name, report))
 
 
-def _wire(coord, tmp_path: Path, discord=None, stopping=lambda: False) -> list[str]:
+def _wire(coord, tmp_path: Path, discord=None) -> list[str]:
     """The run_portfolio wiring: reports dir per sleeve, Discord per report."""
     logs: list[str] = []
     for runner in coord.sleeves.values():
         runner.reports_dir = portfolio_reports_dir(tmp_path / "live")
     bind_portfolio_daily_reports(
-        coord, notifier=lambda: discord, log=logs.append, stopping=stopping)
+        coord, notifier=lambda: discord, log=logs.append)
     return logs
 
 
@@ -196,6 +205,83 @@ class TestSessionEndReportPerSleeve:
         coord.maybe_session_end_reports(now=_at(13, 44))
         assert discord.posts == []
         assert Path(coord.sleeves["a"]._session_path).read_bytes() == before
+
+
+class TestSessionFromNow:
+    def test_key_follows_now_not_the_wall_clock(self, tmp_path, clock):
+        coord = _coord(tmp_path, {"a": _ShortOnce()}, mode="paper")
+        discord = _Discord()
+        _wire(coord, tmp_path, discord)
+        coord.start_all()
+        clock.now = _at(9, 45)
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        clock.now = _at(13, 43)
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        # The wall clock is already in the night session.
+        clock.now = _at(15, 1)
+        coord.maybe_session_end_reports(now=_at(13, 44, 30))
+        assert coord.sleeves["a"]._last_report_key == "2026-12-07_DAY"
+        assert [t["exit_price"] for t in discord.posts[0][1]["trades"]] == [38942]
+
+    def test_night_key_follows_now_past_midnight(self, tmp_path, clock):
+        coord = _coord(tmp_path, {"a": _ShortOnce()}, mode="paper")
+        discord = _Discord()
+        _wire(coord, tmp_path, discord)
+        coord.start_all()
+        clock.now = _at(21, 0)
+        coord.on_1m_bar(_bar(_at(21, 0)), now=_at(21, 0))
+        close = _at(4, 58, day=NIGHT_END)
+        clock.now = close
+        coord.on_1m_bar(_bar(close, 38900), now=close)
+        # Wall clock in the next day session.
+        clock.now = _at(9, 0, day=NIGHT_END)
+        coord.maybe_session_end_reports(now=_at(4, 59, 10, day=NIGHT_END))
+        assert coord.sleeves["a"]._last_report_key == "2026-12-07_NIGHT"
+
+    def test_settlement_day_reports_before_the_1330_close(self, tmp_path, clock):
+        settle = datetime(2026, 12, 16)  # third Wednesday
+        coord = _coord(tmp_path, {"a": _ShortOnce()}, mode="paper")
+        discord = _Discord()
+        _wire(coord, tmp_path, discord)
+        coord.start_all()
+        clock.now = _at(9, 45, day=settle)
+        coord.on_1m_bar(_bar(_at(9, 45, day=settle)), now=_at(9, 45, day=settle))
+
+        coord.maybe_session_end_reports(now=_at(13, 24, 30, day=settle))
+        assert discord.posts == []
+        clock.now = _at(13, 25, day=settle)
+        coord.on_1m_bar(_bar(_at(13, 25, day=settle), 38900), now=_at(13, 25, day=settle))
+        assert coord.sleeves["a"].broker.position_size == 0
+        coord.maybe_session_end_reports(now=_at(13, 25, 20, day=settle))
+        assert [name for name, _ in discord.posts] == ["a"]
+        assert coord.sleeves["a"]._last_report_key == "2026-12-16_DAY"
+
+
+    @pytest.mark.parametrize("cls_path", [
+        "src.live.live_runner.LiveRunner",
+        "src.live.regime_switching_runner.RegimeSwitchingRunner",
+    ])
+    def test_both_runners_pass_now_to_the_session_lookup(self, cls_path, monkeypatch):
+        import importlib
+
+        import src.daily_report.report_generator as rg
+
+        mod_name, cls_name = cls_path.rsplit(".", 1)
+        cls = getattr(importlib.import_module(mod_name), cls_name)
+        seen: list = []
+        monkeypatch.setattr(switch_logic_mod, "current_session",
+                            lambda now=None: seen.append(("current", now)))
+        monkeypatch.setattr(switch_logic_mod, "last_completed_session",
+                            lambda now=None: seen.append(("completed", now)))
+        monkeypatch.setattr(rg, "generate_session_report", lambda **_kw: None)
+        runner = object.__new__(cls)
+        runner.__dict__.update(
+            _last_report_key=None, broker=None, data_store=None,
+            strategy_display_name="S", strategy=None, point_value=10,
+            symbol="TMF00", bot_name="x", _started_at="", reports_dir="")
+        moment = _at(13, 44, 30)
+        runner._generate_daily_report(now=moment)
+        assert seen == [("current", moment), ("completed", moment)]
 
 
 class TestRealExitDefer:
@@ -341,27 +427,82 @@ class TestFailuresStayOffTheOrderPath:
 
 
 class TestStopAndPaths:
-    def test_stop_report_goes_to_the_reports_dir_and_not_to_discord(self, tmp_path, clock):
-        coord = _coord(tmp_path, {"a": _ShortOnce()}, mode="paper")
+    def test_stop_posts_once_and_the_restart_sends_nothing_more(self, tmp_path, clock):
+        from scripts.run_portfolio import begin_operator_stop, finish_operator_stop
+
+        class _App:
+            _live_tick_active = True
+            _portfolio_stopping = False
+
+        coord = _coord(tmp_path, {"a": _ShortOnce(), "idle": _Never()}, mode="paper")
         discord = _Discord()
-        stopping = {"on": False}
-        logs = _wire(coord, tmp_path, discord, stopping=lambda: stopping["on"])
+        _wire(coord, tmp_path, discord)
         coord.start_all()
         clock.now = _at(9, 45)
         coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
 
-        stopping["on"] = True
+        # STOP mid-session: the per-bot STOP posts the report too.
         clock.now = _at(11, 0)
-        coord.stop_all(keep_position=False, now=_at(11, 0))
-        assert discord.posts == []
+        begin_operator_stop(_App(), coord)
+        finish_operator_stop(coord)
+        assert [name for name, _ in discord.posts] == ["a"]
         assert _report_file(tmp_path, "2026-12-07", "a").exists()
-        assert any("STOP in progress" in line for line in logs)
+        assert load_session(coord.sleeves["a"]._session_path)["last_report_key"] == \
+            "2026-12-07_DAY"
+
+        # Restart in the same session: the latched key sends nothing more.
+        again = _coord(tmp_path, {"a": _ShortOnce(), "idle": _Never()}, mode="paper")
+        discord2 = _Discord()
+        _wire(again, tmp_path, discord2)
+        clock.now = _at(11, 5)
+        assert again.start_all(now=_at(11, 5)) == "resumed"
+        clock.now = _at(13, 43)
+        again.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        again.maybe_session_end_reports(now=_at(13, 43, 20))
+        again.maybe_session_end_reports(now=_at(13, 44, 20))
+        assert discord2.posts == []
+
+    def test_exit_flush_delivers_a_queued_report(self, monkeypatch):
+        import time
+
+        import run_backtest as rb
+        from scripts.run_portfolio import flush_portfolio_discord
+        from src.live.discord_notify import DiscordNotifier
+
+        delivered: list[str] = []
+
+        def _deliver(self, content, target):
+            time.sleep(0.1)
+            delivered.append(content)
+            return True
+
+        monkeypatch.setattr(DiscordNotifier, "_deliver", _deliver)
+        notifier = DiscordNotifier("tok", "123", bot_name="portfolio", symbol="TMF00")
+        monkeypatch.setattr(rb, "_discord", notifier)
+        for name in ("a", "b"):
+            runner = type("R", (), {"bot_name": name, "reports_dir": "X"})()
+            post_portfolio_daily_report(
+                runner, {"date": "2026-12-07", "strategy": {"name": "S"}, "summary": {}},
+                notifier=rb._discord, log=lambda _m: None)
+        assert flush_portfolio_discord() is True
+        assert len(delivered) == 2
+        assert "**a**" in delivered[0] and "**b**" in delivered[1]
+
+    def test_main_loop_exit_flushes_after_the_stop(self):
+        text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+        live = text[text.find("def _run_live_single_skcom"):]
+        fast = live[live.find("def _fast_tick"):live.find("def _slow_tick")]
+        assert fast.find("finish_operator_stop(coord)") < fast.find("driver.finish(EXIT_OK")
+        tail = live[live.find("root.mainloop()"):]
+        assert "finally:" in tail[:200]
+        assert tail.find("end_portfolio(coord, lifecycle)") < tail.find(
+            "flush_portfolio_discord()") < tail.find("code = int(driver.exit_code")
 
     def test_post_without_notifier_logs_only(self):
         runner = type("R", (), {"bot_name": "a", "reports_dir": "X"})()
         logs: list[str] = []
         post_portfolio_daily_report(runner, {"date": "2026-12-07", "summary": {}},
-                                    notifier=None, log=logs.append, stopping=False)
+                                    notifier=None, log=logs.append)
         assert any("notifier not initialized" in line for line in logs)
 
     def test_reports_dir_is_beside_log_dir_and_absolute(self, tmp_path):

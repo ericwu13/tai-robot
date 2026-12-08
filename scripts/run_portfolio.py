@@ -949,12 +949,13 @@ def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     discord.notify(msg, priority=priority)
 
 
-def post_portfolio_daily_report(runner, report: dict, *, notifier, log, stopping: bool) -> None:
+def post_portfolio_daily_report(runner, report: dict, *, notifier, log) -> None:
     """A sleeve's daily report: the log line and Discord post of the per-bot
     ``_on_live_daily_report`` (not its evolution hook). Never raises.
 
-    A report from the STOP path (``stopping``) is written and logged but
-    not posted, as before the session-end reports existed.
+    Session-end and STOP reports alike, as the per-bot bot posts both. A
+    STOP report is only queued here: the exit flushes the notifier
+    (``flush_portfolio_discord`` after the main loop) before the process ends.
     """
     try:
         name = getattr(runner, "bot_name", "") or "?"
@@ -965,9 +966,7 @@ def post_portfolio_daily_report(runner, report: dict, *, notifier, log, stopping
             f"{os.path.join(reports_dir, f'{date}_{name}.json')} "
             f"({summary.get('total_trades', 0)} trades, "
             f"P&L {summary.get('total_pnl', 0):+,})")
-        if stopping:
-            log(f"[PORTFOLIO] Discord daily report not posted for {name}: STOP in progress")
-        elif notifier is None:
+        if notifier is None:
             log("Discord daily report skipped: notifier not initialized")
         elif not getattr(notifier, "enabled", False):
             log("Discord daily report skipped: notifier disabled "
@@ -978,15 +977,15 @@ def post_portfolio_daily_report(runner, report: dict, *, notifier, log, stopping
         log(f"[PORTFOLIO] Discord daily_report() failed: [{type(exc).__name__}] {exc}")
 
 
-def bind_portfolio_daily_reports(coord, *, notifier, log, stopping) -> None:
+def bind_portfolio_daily_reports(coord, *, notifier, log) -> None:
     """Each sleeve's ``on_daily_report`` to ``post_portfolio_daily_report``.
 
-    ``notifier`` and ``stopping`` are called per report, so the current
-    process notifier and STOP state are read when the report fires.
+    ``notifier`` is called per report, so the current process notifier
+    is used when the report fires.
     """
     for runner in coord.sleeves.values():
         runner.on("on_daily_report", lambda report, _r=runner: post_portfolio_daily_report(
-            _r, report, notifier=notifier(), log=log, stopping=bool(stopping())))
+            _r, report, notifier=notifier(), log=log))
 
 
 def bind_portfolio_order_notices(coord, alert) -> None:
@@ -1666,8 +1665,7 @@ def _run_live_single_skcom(
     coord._discord_notify = _discord_alert
     bind_portfolio_order_notices(coord, _discord_alert)
     bind_portfolio_daily_reports(
-        coord, notifier=lambda: getattr(rb, "_discord", None), log=rb._log,
-        stopping=lambda: getattr(app, "_portfolio_stopping", False))
+        coord, notifier=lambda: getattr(rb, "_discord", None), log=rb._log)
 
     loop_errors = PortfolioLoopErrors(
         rb._log, rb._log_debug, lambda msg: _discord_alert(msg, priority=True))
