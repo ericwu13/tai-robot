@@ -57,7 +57,8 @@ git rev-list --count HEAD..origin/master   # >0 = this tree is stale
   your local `hosts.local.yaml` (see `tailscale-ssh`).
 - On Steven, **never move the HEAD of `C:\Users\Traderbot\tai-robot-src`**
   (the bridge tasks run from it) or `C:\Users\Traderbot\tai-robot-dashboard`
-  (the dashboard runs from it). Put other code in a new worktree of that clone.
+  (the dashboard and the W3 scorer run from it; it moves only with a
+  dashboard release). Put other code in a new worktree of that clone.
 - The tailnet IP, user and key path live only in gitignored
   `hosts.local.yaml` / `%USERPROFILE%\.ssh\tailscale-hosts.local.yaml`.
   Never write them into a committed file.
