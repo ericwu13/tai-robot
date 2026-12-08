@@ -223,9 +223,11 @@ pattern (`--resume`); read its mode first (gate 1).
   one root); preflight;
   repoint the Dashboard task's `--base-dir`; start.
 - **Rollback (an older root or the per-bot bots): flat only.** Flat means
-  all three: the old run exited on a STOP ("stopped by STOP file", which
-  saves every sleeve flat), OpenInterest read by hand shows no position,
-  and every `session.json` you will resume has `broker.position_size` 0.
+  all three: the old run exited on a STOP with no "STOP exit with the
+  broker position UNCONFIRMED" alert ("stopped by STOP file" alone is
+  logged on every STOP exit, halted ones too), OpenInterest read by hand
+  shows no position, and every `session.json` you will resume has
+  `broker.position_size` 0.
   After a crash (no STOP exit) the sleeves can hold opposite sim positions
   while the net is 0: restart the portfolio and STOP it, or fix forward.
   The per-bot relaunch tasks pass `--allow-unknown-position` and the old
