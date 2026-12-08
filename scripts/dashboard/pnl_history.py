@@ -126,10 +126,30 @@ def _point_value(bot_dir: str) -> int:
     return snapshot._to_int(sess.get("point_value") or broker.get("point_value"), 1)
 
 
+def _bot_sessions(now: datetime, bot_dir: str, session_of, book=None) -> dict[str, dict]:
+    """Per-session rows from session.json, plus a stale sleeve's missing trades.
+
+    A coordinator sleeve whose session.json missed an exit (#432) lacks
+    the trades its portfolio_state.json counts. Those go on the current
+    session's simulated figures under the same rule as the fleet row's
+    本交易日 (``snapshot.book_catchup``); their real fills are unknown.
+    """
+    trades = snapshot._session_trades(bot_dir)
+    per = _per_session(trades, _point_value(bot_dir), session_of)
+    sess = snapshot.read_session(bot_dir)
+    view = snapshot.session_sleeve_view(bot_dir, sess, book=book)
+    missing, today = snapshot.book_catchup(
+        view, trades, sess, snapshot.trading_day_start(now))
+    if missing and today:
+        row = per.setdefault(current_session(now), dict.fromkeys(_KEYS, 0))
+        row["trades"] += missing[0]
+        row["sim_pnl"] += missing[1]
+    return per
+
+
 def bot_history(now: datetime, bot_dir: str, session_of=None) -> list[dict]:
     session_of = session_of or _SessionOf()
-    per = _per_session(snapshot._session_trades(bot_dir), _point_value(bot_dir), session_of)
-    return _cumulate(per, current_session(now))
+    return _cumulate(_bot_sessions(now, bot_dir, session_of), current_session(now))
 
 
 def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False,
@@ -138,13 +158,14 @@ def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False
     are left out unless asked for, so the chart matches the fleet tiles."""
     session_of = _SessionOf()
     combined: dict[str, dict] = {}
+    book = snapshot.BookCache()
     for bot_dir in snapshot.discover_bot_dirs(base_dir):
         try:
             if not include_retired and not snapshot.bot_summary(
-                    now, bot_dir, pid_alive_fn=pid_alive_fn).get("active", True):
+                    now, bot_dir, pid_alive_fn=pid_alive_fn,
+                    book=book).get("active", True):
                 continue
-            _merge(combined, _per_session(snapshot._session_trades(bot_dir),
-                                          _point_value(bot_dir), session_of))
+            _merge(combined, _bot_sessions(now, bot_dir, session_of, book))
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
     return _cumulate(combined, current_session(now))

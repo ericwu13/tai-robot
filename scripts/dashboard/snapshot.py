@@ -36,6 +36,9 @@ from src.live.headless import (
     stop_requested,
 )
 from src.utils.log_redact import scrub_ids
+from src.utils.sleeve_book import (
+    BookCache, SleeveView, missing_trades, signed_position, sleeve_view,
+)
 
 # A stopped bot with no file activity in this window is retired and is
 # hidden unless the viewer asks for it.
@@ -257,21 +260,55 @@ def read_decisions(bot_dir: str, n: int) -> list[dict]:
     return rows[-n:]
 
 
-def _position(broker: dict, point_value: int, last_close: int | None) -> dict | None:
+def _position(broker: dict, point_value: int, last_close: int | None,
+              view: SleeveView | None = None) -> dict | None:
     size = _to_int(broker.get("position_size"))
-    if size <= 0:
-        return None
     side = str(broker.get("position_side") or "")
     sim = _to_int(broker.get("entry_price"))
     real = _to_int(broker.get("real_entry_price"))
+    entry_dt = broker.get("_entry_dt") or ""
+    source = "session"
+    if view is not None and "position" in view.stale:
+        # A coordinator sleeve whose session.json missed a fill or an
+        # exit (#432): side and size come from the book. The session's
+        # prices belong to another position, so the sim entry is unknown.
+        size = abs(view.position)
+        side = "LONG" if view.position > 0 else "SHORT"
+        sim, real, entry_dt, source = 0, 0, "", "book"
+    if size <= 0:
+        return None
+    # A sleeve's session stores real 0. The book average is used only
+    # when sleeve_view names one; otherwise the session price.
+    if view is not None and view.real_entry:
+        real = view.real_entry
     entry = real or sim
     unrealized = None
     if last_close and entry:
         sign = 1 if side.upper() == "LONG" else -1
         unrealized = (last_close - entry) * sign * size * point_value
     return {"side": side, "size": size, "entry_price": sim,
-            "real_entry_price": real, "entry_dt": broker.get("_entry_dt") or "",
-            "unrealized": unrealized}
+            "real_entry_price": real, "entry_dt": entry_dt,
+            "unrealized": unrealized, "source": source}
+
+
+def _sleeve_detail(view: SleeveView | None, broker: dict, trades: list,
+                   missing: tuple[int, int] | None, today: bool) -> dict | None:
+    """What the book said about a coordinator sleeve, for the page and API."""
+    if view is None:
+        return None
+    return {
+        "portfolio_mode": view.portfolio_mode,
+        "book_updated_at": view.updated_at,
+        "book_position": view.book_position,
+        "session_position": signed_position(
+            broker.get("position_side"), broker.get("position_size")),
+        "book_trades": view.book_trades,
+        "session_trades": len(trades),
+        "stale": list(view.stale),
+        "added_trades": missing[0] if missing else 0,
+        "added_pnl": missing[1] if missing else 0,
+        "added_today": bool(missing and today),
+    }
 
 
 _stat_cache: dict[str, tuple[int, int, object]] = {}
@@ -343,8 +380,44 @@ def trading_day_start(now: datetime) -> datetime:
     return now.astimezone(TZ_TPE).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def _session_parts(sess: dict) -> tuple[dict, list[dict]]:
+    broker = sess.get("broker") if isinstance(sess.get("broker"), dict) else {}
+    trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
+    return broker, [t for t in trades if isinstance(t, dict)]
+
+
+def session_sleeve_view(bot_dir: str, sess: dict, *,
+                        book: BookCache | None = None) -> SleeveView | None:
+    """``sleeve_view`` for this directory's parsed session.json."""
+    broker, trades = _session_parts(sess)
+    return sleeve_view(
+        bot_dir, book=book,
+        session_side=broker.get("position_side"),
+        session_size=broker.get("position_size"),
+        session_saved_at=sess.get("saved_at"),
+        session_trades=len(trades),
+    )
+
+
+def book_catchup(view: SleeveView | None, trades: list[dict], sess: dict,
+                 day_start: datetime) -> tuple[tuple[int, int] | None, bool]:
+    """``(missing, today)``: trades a stale sleeve session lacks.
+
+    ``missing`` is ``(count, pnl)`` from ``sleeve_book.missing_trades``.
+    They closed after ``saved_at``, so they belong to the trading day
+    starting at ``day_start`` only when the session was saved inside it
+    (``today``). Otherwise the day's figures stay as the session has
+    them and the API says so.
+    """
+    missing = missing_trades(view, trades)
+    if missing is None:
+        return None, False
+    saved = parse_tpe(sess.get("saved_at"))
+    return missing, saved is not None and saved >= day_start
+
+
 def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
-                fresh: bool = False) -> dict:
+                fresh: bool = False, book: BookCache | None = None) -> dict:
     name = os.path.basename(os.path.normpath(bot_dir))
     activity = last_activity_ts(bot_dir)
     info = {"id": name, "symbol": name.partition("_")[0],
@@ -354,9 +427,7 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
             **bot_state(now, bot_dir, pid_alive_fn=pid_alive_fn,
                         activity_ts=activity)}
     sess = read_session(bot_dir, fresh=fresh)
-    broker = sess.get("broker") if isinstance(sess.get("broker"), dict) else {}
-    trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
-    trades = [t for t in trades if isinstance(t, dict)]
+    broker, trades = _session_parts(sess)
     point_value = _to_int(sess.get("point_value") or broker.get("point_value"), 1)
     day_start = trading_day_start(now)
     todays = [t for t in trades
@@ -364,22 +435,29 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
               and exit_dt >= day_start]
     bar_dt, last_close = last_bar(bot_dir)
     wins = sum(1 for t in trades if _to_int(t.get("pnl")) > 0)
+    view = session_sleeve_view(bot_dir, sess, book=book)
+    mode = view.mode if view is not None else str(sess.get("trading_mode") or "")
+    missing, today = book_catchup(view, trades, sess, day_start)
+    added_n, added_pnl = missing or (0, 0)
     info.update({
         "strategy": _strategy_label(sess),
-        "trading_mode": str(sess.get("trading_mode") or ""),
+        "trading_mode": mode,
         "interval_s": _to_int(sess.get("target_interval")),
         "point_value": point_value,
-        "trades": len(trades),
+        "trades": len(trades) + added_n,
         "win_rate": round(wins / len(trades), 3) if trades else None,
-        "pnl_total": _to_int(broker.get("_cumulative_pnl")),
-        "pnl_today": sum(_to_int(t.get("pnl")) for t in todays),
-        "trades_today": len(todays),
+        "pnl_total": _to_int(broker.get("_cumulative_pnl")) + added_pnl,
+        "pnl_today": (sum(_to_int(t.get("pnl")) for t in todays)
+                      + (added_pnl if today else 0)),
+        "trades_today": len(todays) + (added_n if today else 0),
         "trading_day_start": day_start.strftime("%Y-%m-%d %H:%M"),
-        "position": _position(broker, point_value, last_close),
+        "position": _position(broker, point_value, last_close, view),
         "last_price": last_close,
         "last_bar_dt": bar_dt.strftime("%Y-%m-%d %H:%M") if bar_dt else "",
         "saved_at": str(sess.get("saved_at") or ""),
         "real": real_pnl.summarize(trades, point_value, day_start),
+        "session_stale": bool(view is not None and view.stale),
+        "sleeve": _sleeve_detail(view, broker, trades, missing, today),
     })
     decisions = read_decisions(bot_dir, 1)
     info["last_decision"] = decisions[-1] if decisions else None
@@ -520,7 +598,8 @@ def _broken_bot(bot_dir: str, exc: Exception) -> dict:
             "last_price": None, "last_bar_dt": "", "saved_at": "", "real": None,
             "last_decision": None, "regime": None, "loss": None,
             "pending": {"stop": False, "mode": None, "request": None, "result": None},
-            "supports_mode_request": False, "headless": False, "active": True}
+            "supports_mode_request": False, "headless": False, "active": True,
+            "session_stale": False, "sleeve": None}
 
 
 def market_state(now: datetime) -> dict:
@@ -539,9 +618,10 @@ def market_state(now: datetime) -> dict:
 def fleet(now: datetime, base_dir: str, *, host: str = "",
           pid_alive_fn=pid_alive) -> dict:
     bots = []
+    book = BookCache()
     for d in discover_bot_dirs(base_dir):
         try:
-            bots.append(bot_summary(now, d, pid_alive_fn=pid_alive_fn))
+            bots.append(bot_summary(now, d, pid_alive_fn=pid_alive_fn, book=book))
         except Exception as exc:  # noqa: BLE001 — isolate one bad bot dir
             bots.append(_broken_bot(d, exc))
     return {"host": host, "now": now.astimezone(TZ_TPE).strftime("%Y-%m-%d %H:%M:%S"),
@@ -1045,9 +1125,11 @@ def fleet_trades(now: datetime, base_dir: str, session: str | None = None,
     session_of = _SessionOf()
     label = session or current_session(now)
     rows: list[dict] = []
+    book = BookCache()
     for bot_dir in discover_bot_dirs(base_dir):
         try:
-            summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn)
+            summary = bot_summary(now, bot_dir, pid_alive_fn=pid_alive_fn,
+                                  book=book)
             if not include_retired and not summary.get("active", True):
                 continue
             fallback = str(summary.get("strategy") or "")
