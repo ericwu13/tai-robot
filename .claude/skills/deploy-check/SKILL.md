@@ -44,7 +44,9 @@ must be one of `long` / `short` / `idle`.
 ## Redeploy
 
 **Headless (paper / auto):** the `deploy` skill. Resume is automatic;
-`stop --wait 120` stops it.
+`stop --wait 120` stops it. That is for per-bot bots only: the live
+portfolio polls one STOP in its state dir, not in a sleeve dir
+(`deploy` → Portfolio).
 
 - Packaged install (no Python): from the EXE folder,
   `tai_backtest.exe deploy --symbol S --bot B [--strategy …] --mode paper --detach --wait-ready 240`.

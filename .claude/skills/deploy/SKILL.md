@@ -217,8 +217,10 @@ pattern (`--resume`); read its mode first (gate 1).
 - Upgrade = a new root, in this order: STOP the old root, confirm no
   `run_portfolio.py` process and a flat OpenInterest; clone `src\` at the
   release tag; copy `src\libs\`, `src\settings.yaml`, the root
-  `settings.yaml`, `strategies\`, `portfolio.yaml` (paths changed to the new
-  root), and `data\live` AND `data\portfolio_state` together; preflight;
+  `settings.yaml`, `strategies\`, `launch\`, `portfolio.yaml` (paths changed
+  to the new root), and `data\live` AND `data\portfolio_state` together
+  (plus `data\daily-reports` when present, so the report archive stays in
+  one root); preflight;
   repoint the Dashboard task's `--base-dir`; start.
 - **Rollback (an older root or the per-bot bots): flat only.** Flat means
   all three: the old run exited on a STOP ("stopped by STOP file", which
