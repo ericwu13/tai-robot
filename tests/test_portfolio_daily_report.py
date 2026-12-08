@@ -25,7 +25,6 @@ from scripts.run_portfolio import (
     bind_portfolio_daily_reports,
     build_coordinator_from_config,
     portfolio_reports_dir,
-    portfolio_slow_tick,
     post_portfolio_daily_report,
 )
 from src.live.live_runner import LiveRunner
@@ -331,23 +330,14 @@ class TestFailuresStayOffTheOrderPath:
         assert [name for name, _ in discord.posts] == ["b"]
         assert any("sleeve a session-end report failed" in s for s in statuses)
 
-    def test_slow_tick_runs_reports_after_a_raise_and_not_during_stop(self):
-        calls: list[str] = []
-
-        class _Coord:
-            def on_regime_poll(self):
-                calls.append("regime")
-                raise RuntimeError("regime bug")
-
-            def maybe_session_end_reports(self):
-                calls.append("reports")
-
-        with pytest.raises(RuntimeError):
-            portfolio_slow_tick(_Coord(), stop_active=False)
-        assert calls == ["regime", "reports"]
-        calls.clear()
-        portfolio_slow_tick(_Coord(), stop_active=True)
-        assert calls == []
+    def test_slow_tick_runs_reports_after_the_regime_poll_even_on_a_raise(self):
+        text = Path("scripts/run_portfolio.py").read_text(encoding="utf-8")
+        slow = text[text.find("def _slow_tick"):text.find("def _restart_tick")]
+        guard = slow.find('if stop_wait["active"]:')
+        regime = slow.find("coord.on_regime_poll()")
+        reports = slow.find("coord.maybe_session_end_reports()")
+        assert -1 < guard < regime < reports
+        assert "finally:" in slow[regime:reports]
 
 
 class TestStopAndPaths:

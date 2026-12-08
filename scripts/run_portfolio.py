@@ -989,17 +989,6 @@ def bind_portfolio_daily_reports(coord, *, notifier, log, stopping) -> None:
             _r, report, notifier=notifier(), log=log, stopping=bool(stopping())))
 
 
-def portfolio_slow_tick(coord, *, stop_active: bool) -> None:
-    """The 30s poll, as the per-bot status poll: regime and session-end
-    close, then the session-end reports (also after a raise)."""
-    if stop_active:
-        return
-    try:
-        coord.on_regime_poll()
-    finally:
-        coord.maybe_session_end_reports()
-
-
 def bind_portfolio_order_notices(coord, alert) -> None:
     """Order sent / fill notices through the process notifier, not priority.
 
@@ -1750,7 +1739,14 @@ def _run_live_single_skcom(
 
     def _slow_tick():
         # No regime rebalance or report while a STOP flatten is in flight.
-        portfolio_slow_tick(coord, stop_active=stop_wait["active"])
+        if stop_wait["active"]:
+            return
+        try:
+            coord.on_regime_poll()
+        finally:
+            # As the per-bot status poll: session-end close, then its
+            # report. Runs after a raise too; never raises itself.
+            coord.maybe_session_end_reports()
 
     def _restart_tick():
         # Same 2s cadence as the headless STOP poll. A STOP flatten owns the exit.
