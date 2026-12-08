@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Deploy, restart or stop a tai-robot live bot headlessly (run_bot_cli.py from source, tai_backtest.exe from a packaged install) — resolve the strategy name, gate real-order modes on the owner's explicit yes, launch detached and confirm tick subscription. Use for "deploy/start/restart/stop <bot>", "restart the bots on Steven", "redeploy after the release/upgrade", "move bots to the new install", "bring <bot> back" after a crash, or running a bot without the Tk workbench. Afterwards check wiring with deploy-check. The live fleet runs on Steven.
+description: Deploy, restart or stop a tai-robot live bot headlessly (run_bot_cli.py from source, tai_backtest.exe from a packaged install) — resolve the strategy name, gate real-order modes on the owner's explicit yes, launch detached and confirm tick subscription. Use for "deploy/start/restart/stop <bot>", "restart the bots on Steven", "redeploy after the release/upgrade", "move bots to the new install", "bring <bot> back" after a crash, or running a bot without the Tk workbench. Afterwards check wiring with deploy-check. The live fleet runs on Steven as one PortfolioCoordinator since 2026-12-07 (Portfolio section); the per-bot steps cover rollback and test bots.
 disable-model-invocation: true
 ---
 
@@ -21,7 +21,7 @@ there via `tailscale-ssh`. Do **not** deploy from this PC unless the owner
 asks for a local bot: this PC's main tree is behind origin/master, and a
 local bot is an extra login on the same account.
 
-Packaged install (the Steven fleet) — from the folder that contains
+Packaged install (the per-bot Steven fleet until 2026-12-07) — from the folder that contains
 `tai_backtest.exe`:
 
 ```
@@ -80,7 +80,7 @@ Deploy flags: `--strategy "<name or unique substring>"`, `--mode paper|auto`
    from the workbench (`deploy-check` has the recipe).
    **Before restarting any Steven bot, read its current mode** from the
    dashboard `/api/fleet` (`mode`; the page shows 實單 for real orders) or
-   `status --json`. At least one Steven bot runs `--mode auto`: restarting
+   `status --json`. If it runs `--mode auto`, restarting
    it without `--mode auto` silently demotes it to paper, and restarting
    it with `--mode auto` needs the owner's yes in THIS conversation.
 2. **Not already running.** `status` must show `running: false`. If it is
@@ -195,32 +195,53 @@ pattern (`--resume`); read its mode first (gate 1).
 ## Portfolio (live since 2026-12-07)
 
 - Root `E:\tai_robot_pf_v<ver>`: `src\` (clone at the release tag, plus
-  untracked `libs\` and `settings.yaml`), `portfolio.yaml`, `settings.yaml`
-  (a copy of `src\settings.yaml`: the dashboard reads `<root>\settings.yaml`),
-  `data\live\TMF00_<sleeve>`, `data\portfolio_state` (state, `net_orders.jsonl`,
-  `debug_*.log`), `launch\`, `logs\` (stdout).
+  untracked `libs\` and `settings.yaml`), `portfolio.yaml` (absolute paths
+  into this root), `settings.yaml` (a copy of `src\settings.yaml`: the
+  dashboard reads `<root>\settings.yaml`), `strategies\`,
+  `data\live\TMF00_<sleeve>`, `data\portfolio_state` (state,
+  `net_orders.jsonl`, `debug_*.log`, `STOP`), `launch\` (host-only, not in
+  the repo: `start_portfolio_v5.ps1`, `preflight.py`), `logs\` (stdout).
 - Start: an interactive one-shot task running
-  `launch\start_portfolio_v5.ps1 -Mode live -ExpectSha <sha> -Root <root>`
-  (never from the ssh session; `-Mode live` = real orders = the owner's yes).
-  Stop: a `STOP` file in `data\portfolio_state` (it flattens the book first).
-  Before every start run `launch\preflight.py <root>\portfolio.yaml` (CWD
-  `<root>\src`): flat, not halted, every sleeve session matches the state file.
-- Upgrade = a new root: copy `data\live` AND `data\portfolio_state` together,
-  plus the root `settings.yaml`; repoint the Dashboard task's `--base-dir`.
-- **Rollback (an older root or the per-bot bots): flat only.** STOP, wait for
-  the exit, and confirm net 0 by reading OpenInterest by hand. The per-bot
-  relaunch tasks pass `--allow-unknown-position` and the old builds never see
-  the position (#427), so beside an open position they start flat and can
-  stack a second real order. Their `session.json` files are stale since the
-  cutover: back them up and copy each sleeve's from the portfolio root first.
-  There is no DEPV2 relaunch task (deploy it by hand). Halted with the
-  position unknown or held: fix forward, never roll back.
+  `<root>\launch\start_portfolio_v5.ps1 -Mode live -ExpectSha <sha> -Root <root>`
+  (never from the ssh session; `-Mode live` = real orders = the owner's
+  yes). The coordinator resumes a held book itself and halts on any
+  sleeve/state mismatch (#432).
+- Stop: a `STOP` file in `data\portfolio_state`. It flattens the book
+  first, EXCEPT while halted (it sends nothing) or when the flatten is not
+  confirmed by the fill timeout: then it exits with the book open and a
+  priority alert. Always read OpenInterest after a STOP.
+- Before an upgrade or rollback start, run
+  `<root>\launch\preflight.py <root>\portfolio.yaml` with CWD `<root>\src`:
+  it passes only when flat, not halted, and every sleeve session matches
+  the state file.
+- Upgrade = a new root, in this order: STOP the old root, confirm no
+  `run_portfolio.py` process and a flat OpenInterest; clone `src\` at the
+  release tag; copy `src\libs\`, `src\settings.yaml`, the root
+  `settings.yaml`, `strategies\`, `portfolio.yaml` (paths changed to the new
+  root), and `data\live` AND `data\portfolio_state` together; preflight;
+  repoint the Dashboard task's `--base-dir`; start.
+- **Rollback (an older root or the per-bot bots): flat only.** Flat means
+  all three: the old run exited on a STOP ("stopped by STOP file", which
+  saves every sleeve flat), OpenInterest read by hand shows no position,
+  and every `session.json` you will resume has `broker.position_size` 0.
+  After a crash (no STOP exit) the sleeves can hold opposite sim positions
+  while the net is 0: restart the portfolio and STOP it, or fix forward.
+  The per-bot relaunch tasks pass `--allow-unknown-position` and the old
+  builds never see the position (#427): beside an open position they start
+  flat and can stack a second real order, and a resumed sim position the
+  broker does not hold turns its exit into a real opening order. Their
+  `session.json` files are stale since the cutover: back them up and copy
+  each sleeve's current one in (an older root likewise needs the current
+  `data\live` and `data\portfolio_state`). There is no DEPV2 relaunch task
+  (deploy it by hand). Halted with the position unknown or held: fix
+  forward, never roll back.
 
 ## Gotchas
 
 - Each bot process logs into the Capital API on its own — identical to
   one workbench window per bot, which is how the account already runs
-  several bots at once.
+  several bots at once. The portfolio is one process and one login for
+  all its sleeves.
 - Outside a session (13:46–14:59, 05:01–08:44 TPE, weekends, TAIFEX
   holidays) the bot still goes READY, then sits quiet until the next
   open; "no ticks" there is normal. Deploying mid-session replays
