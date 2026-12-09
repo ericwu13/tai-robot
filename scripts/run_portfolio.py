@@ -1310,6 +1310,10 @@ def portfolio_order_new_close(current_net_qty: int, target_net_qty: int) -> int:
     return 2
 
 
+# Longest order-failed detail sent to Discord (characters).
+_DECLINE_DETAIL_MAX = 300
+
+
 def place_portfolio_net_order(
     intent: NetOrderIntent,
     *,
@@ -1338,6 +1342,12 @@ def place_portfolio_net_order(
         if on_decline is None:
             return
         try:
+            # The detail goes to Discord: mask account-shaped IDs in the
+            # raw broker/exception text and keep it short.
+            from src.utils.log_redact import scrub_ids
+            detail = scrub_ids(str(detail))
+            if len(detail) > _DECLINE_DETAIL_MAX:
+                detail = detail[:_DECLINE_DETAIL_MAX - 1] + "…"
             on_decline(key, detail)
         except Exception as exc:
             rb._log(f"[PORTFOLIO] decline note failed: [{type(exc).__name__}] {exc}")
