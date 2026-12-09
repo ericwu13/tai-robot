@@ -341,9 +341,11 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     # Master's page.count("本交易日") == 14 included a copy of the phrase at
     # each call site. #403 keeps each phrase once in the zh table, so the
     # file now holds the substring 9 times (5 table values + these 3
-    # comments + sleeve.today_missing, #432). This reads that count; the
+    # comments + sleeve.today_missing, #432) plus the three 實單帳本
+    # labels (rb.loss, rb.none_today, rb.less). This reads that count; the
     # per-site checks above are the 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
-    assert page.count("本交易日") == 9
+    assert page.count("本交易日") == 12
+    assert all("本交易日" in zh[k] for k in ("rb.loss", "rb.none_today", "rb.less"))
     assert zh["sleeve.today_missing"].endswith("未計入本交易日")
     assert zh["col.day_real"] == "本交易日實單"
     assert 'data-i18n="col.day_real"' in page
