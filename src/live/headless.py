@@ -37,6 +37,7 @@ HEADLESS_MODES = ("paper", "auto")
 # in lockstep with build_parser's subparsers — tests assert equality.
 CLI_COMMANDS = frozenset({
     "deploy", "stop", "list", "status", "strategies", "backtest",
+    "evolve-portfolio",
 })
 
 STOP_FILENAME = "STOP"
@@ -1029,6 +1030,31 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--timeout", type=int, default=600,
                    help="seconds before giving up on data fetch (default 600)")
     b.add_argument("--login-timeout", type=int, default=90)
+
+    e = sub.add_parser(
+        "evolve-portfolio",
+        help="weekly evolution for every portfolio sleeve (offline: no COM, "
+             "no login; never writes data/live)",
+        epilog=("Runs only Saturday from 05:05 TPE, never while the market "
+                "is open, once per ISO week. Evolution state goes to "
+                "data/evolution/portfolio/<sleeve> beside data/live."),
+    )
+    e.add_argument("--config", required=True, help="portfolio.yaml")
+    e.add_argument("--dry-run", action="store_true",
+                   help="ignore the Saturday window and the weekly latches; "
+                        "state goes to <state-dir>/dryrun")
+    e.add_argument("--no-discord", action="store_true",
+                   help="post nothing to Discord")
+    e.add_argument("--sleeve", nargs="+", action="extend", default=[],
+                   metavar="ID", help="only these sleeve ids")
+    e.add_argument("--state-dir", default="",
+                   help="evolution state root (default: data/evolution/portfolio "
+                        "beside the config's log_dir)")
+    e.add_argument("--changelog", default="",
+                   help="changelog that seeds each sleeve's retire streak on the "
+                        "first run (default: data/changelog.json in the CWD)")
+    e.add_argument("--now", default="",
+                   help="with --dry-run: pretend TPE now is this ISO time")
     return p
 
 
