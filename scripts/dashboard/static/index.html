@@ -319,6 +319,16 @@ details.pnl[open] > summary::before { content: "▾"; }
 .pnl-opts { padding: 0 2px 6px; }
 .filter-chip { display: inline-flex; gap: 6px; align-items: center; padding: 1px 8px; border-radius: 6px;
   background: var(--ok-bg); color: var(--ok); font-size: 12px; font-weight: 700; cursor: pointer; }
+/* 實單帳本. 對沖 is information, not P&L or a fault: blue. */
+.rb-head { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; font-weight: 400; }
+.rb-head b { font-variant-numeric: tabular-nums; }
+.rb-hedge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; font-size: 12px;
+  font-weight: 700; color: var(--ok); background: var(--ok-bg); white-space: nowrap; cursor: help; }
+.rb-leg { display: block; white-space: nowrap; }
+.rb-leg a { color: var(--text); font-weight: 600; text-decoration: none; }
+.rb-leg a:hover { color: var(--ok); text-decoration: underline; }
+#rb-orders td.why { white-space: normal; min-width: 160px; max-width: 320px; }
+.rb-foot { padding: 6px 14px 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 [hidden] { display: none !important; }
 
 /* Phone: the fleet table becomes one card per bot, no sideways scroll. */
@@ -330,6 +340,12 @@ details.pnl[open] > summary::before { content: "▾"; }
   #fleet td { border: 0; padding: 3px 10px; white-space: normal; text-align: left; display: flex; justify-content: space-between; gap: 12px; }
   #fleet td::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
   #fleet td.first::before { content: none; }
+  #rb-orders thead { display: none; }
+  #rb-orders, #rb-orders tbody, #rb-orders tr, #rb-orders td { display: block; width: 100%; }
+  #rb-orders tr { border-bottom: 1px solid var(--line); padding: 8px 4px; }
+  #rb-orders td { border: 0; padding: 3px 10px; white-space: normal; text-align: left; display: flex; justify-content: space-between; gap: 12px; }
+  #rb-orders td::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
+  #rb-orders td.why { max-width: none; }
   #news thead { display: none; }
   #news, #news tbody, #news tr, #news td { display: block; width: 100%; }
   #news tr { border-bottom: 1px solid var(--line); padding: 8px 4px; }
@@ -361,6 +377,21 @@ details.pnl[open] > summary::before { content: "▾"; }
 
   <section id="fleet-view">
     <div class="tiles" id="tiles"></div>
+    <details class="panel pnl" id="rb-box" open hidden style="margin-bottom:16px">
+      <summary class="section-title"><span data-i18n="rb.title"></span>
+        <span class="rb-head" id="rb-head"></span></summary>
+      <div class="scroll-x">
+        <table id="rb-orders">
+          <thead><tr>
+            <th data-i18n="th.time"></th><th data-i18n="rb.side"></th><th class="num" data-i18n="rb.qty"></th><th data-i18n="rb.net"></th>
+            <th class="num" data-i18n="rb.price"></th><th data-i18n="rb.legs"></th><th data-i18n="rb.reason"></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="rb-foot"><button type="button" id="rb-more" hidden></button>
+        <span class="legend" id="rb-legend"></span></div>
+    </details>
     <details class="panel pnl" id="f-pnl-box" style="margin-bottom:16px">
       <summary class="section-title"><span data-i18n="fleet.pnl_title"></span>
         <span class="pnl-legend" id="f-pnl-legend"></span></summary>
@@ -596,6 +627,45 @@ function t(key, params) {
 }
 const I18N = {
   zh: {
+    "rb.title": "實單帳本（券商帳戶）",
+    "rb.mode": "帳本模式",
+    "rb.net_now": "帳戶淨部位",
+    "rb.avg": "均價",
+    "rb.guard_ok": "下單正常",
+    "rb.guard_paused": "達單日虧損上限・暫停新倉",
+    "rb.guard_halted": "已停止自動下單",
+    "rb.fill_pending": "等待成交確認",
+    "rb.pending": "委託中：目標 {p0}",
+    "rb.loss": "券商本交易日損益",
+    "rb.updated": "帳本更新 {p0}",
+    "rb.side": "買賣",
+    "rb.buy": "買進",
+    "rb.sell": "賣出",
+    "rb.qty": "口數",
+    "rb.net": "帳戶淨部位（前 → 後）",
+    "rb.price": "成交價",
+    "rb.legs": "對應 sleeve",
+    "rb.reason": "原因",
+    "rb.eff.open": "開倉",
+    "rb.eff.close": "平倉",
+    "rb.eff.flip": "反手",
+    "rb.est": "估",
+    "rb.est_title": "尚無成交回報價格，暫以估計價記帳",
+    "rb.paper_title": "模擬帳本，未送出券商委託",
+    "rb.entry": "進場",
+    "rb.exit": "出場",
+    "rb.open_pos": "持倉中",
+    "rb.hedge": "對沖",
+    "rb.hedge_close": "此 sleeve 進場，但這張單在券商端是平掉其他 sleeve 的部位（帳戶 {p0}）。部位在帳本內互相抵銷，屬正常。",
+    "rb.hedge_open": "此 sleeve 出場，但這張單在券商端是重新建立其他 sleeve 的部位（帳戶 {p0}）。部位在帳本內互相抵銷，屬正常。",
+    "rb.unmatched": "未對應",
+    "rb.unmatched_title": "沒有 sleeve 交易記錄這張單的序號（模擬帳本、停止時平倉，或交易已不在 session.json）",
+    "rb.none_today": "本交易日尚無券商委託",
+    "rb.no_log": "找不到 net_orders.jsonl，無法列出委託",
+    "rb.more": "顯示較早的 {p0} 筆",
+    "rb.less": "只顯示本交易日",
+    "rb.legend": "每列是一張送到券商的淨部位委託（最近 {p0} 筆記錄）。對沖：sleeve 的動作與這張單對帳戶的效果相反。",
+    "rb.ambiguous": "找到多個 portfolio_state.json，無法判斷哪個是實單帳本",
     "state.running": "運作中",
     "state.no_hb": "無心跳・無法確認",
     "state.lagging": "延遲",
@@ -1107,6 +1177,45 @@ const I18N = {
     "pnl.pct": "（{p0}%）",
   },
   en: {
+    "rb.title": "Real broker book (account)",
+    "rb.mode": "Book mode",
+    "rb.net_now": "Account net",
+    "rb.avg": "Avg",
+    "rb.guard_ok": "Orders normal",
+    "rb.guard_paused": "Daily loss limit hit · new entries paused",
+    "rb.guard_halted": "Automatic orders halted",
+    "rb.fill_pending": "Awaiting fill confirmation",
+    "rb.pending": "Order working: target {p0}",
+    "rb.loss": "Broker P&L, trading day",
+    "rb.updated": "Book updated {p0}",
+    "rb.side": "Side",
+    "rb.buy": "Buy",
+    "rb.sell": "Sell",
+    "rb.qty": "Lots",
+    "rb.net": "Account net (before → after)",
+    "rb.price": "Fill",
+    "rb.legs": "Sleeve legs",
+    "rb.reason": "Reason",
+    "rb.eff.open": "open",
+    "rb.eff.close": "close",
+    "rb.eff.flip": "flip",
+    "rb.est": "est.",
+    "rb.est_title": "No deal price reported yet; booked at an estimate",
+    "rb.paper_title": "Paper book; no broker order was sent",
+    "rb.entry": "entry",
+    "rb.exit": "exit",
+    "rb.open_pos": "open",
+    "rb.hedge": "Netted",
+    "rb.hedge_close": "This sleeve entered, but at the broker this order closed another sleeve's position (account {p0}). The positions net out inside the book; this is expected.",
+    "rb.hedge_open": "This sleeve exited, but at the broker this order re-opened another sleeve's position (account {p0}). The positions net out inside the book; this is expected.",
+    "rb.unmatched": "No sleeve",
+    "rb.unmatched_title": "No sleeve trade carries this order's seq (paper book, stop flatten, or the trade is no longer in session.json)",
+    "rb.none_today": "No broker orders this trading day",
+    "rb.no_log": "net_orders.jsonl not found; orders cannot be listed",
+    "rb.more": "Show {p0} earlier",
+    "rb.less": "Trading day only",
+    "rb.legend": "Each row is one net order sent to the broker (last {p0} log lines). Netted: the sleeve's action is the opposite of what the order did to the account.",
+    "rb.ambiguous": "More than one portfolio_state.json found; the real book cannot be chosen",
     "state.running": "Running",
     "state.no_hb": "No heartbeat · unconfirmed",
     "state.lagging": "Lagging",
@@ -1685,6 +1794,7 @@ const ACTION = {
 const EXIT_TAG = { force_close: "act.force", session_end: "exit.session", stop: "exit.stop", stop_loss: "exit.stop",
   take_profit: "exit.tp", limit: "exit.limit", manual: "exit.manual" };
 const SOURCE = { paper: "mode.paper", real: "src.real" };
+const EFFECT = { open: "rb.eff.open", close: "rb.eff.close", flip: "rb.eff.flip" };
 const REGIME = {
   "trending-up": ["regime.up", "up"], "trending-down": ["regime.down", "down"],
   "range-bound": ["regime.range", "range"], "transitional": ["regime.trans", "trans"],
@@ -2099,7 +2209,7 @@ const App = {
   equityChart: null, equity: null, band: null, iv: 60, fitNext: true,
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
-  pnlMkt: null, fleetPnlMkt: null, showMkt: true,
+  pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -2206,11 +2316,15 @@ const App = {
 
   async refreshFleet() {
     try {
-      this.fleet = await this.getJson("/api/fleet");
+      // The book is optional: a failed /api/portfolio must not raise the
+      // connection banner or blank the fleet.
+      const [fleet, book] = await Promise.all([this.getJson("/api/fleet"),
+        this.current ? Promise.resolve(this.book) : this.getJson("/api/portfolio").catch(() => null)]);
+      this.fleet = fleet; this.book = book;
       this.lastOk = Date.now();
       $("banner").classList.remove("show");
       this.renderHeader();
-      if (!this.current) this.renderFleet();
+      if (!this.current) { this.renderFleet(); this.renderBook(); }
     } catch (e) {
       $("banner").classList.add("show");
     }
@@ -2375,6 +2489,84 @@ const App = {
       );
       return tr;
     }));
+  },
+
+  // ── 實單帳本 ──
+  // The coordinator's one broker account: net, guard, and every net order
+  // joined to the sleeve legs it was attributed to. Hidden on a per-bot
+  // install (available: false).
+  renderBook() {
+    const box = $("rb-box"), b = this.book;
+    if (!b || (!b.available && b.status !== "ambiguous")) { box.hidden = true; return; }
+    box.hidden = false;
+    const body = $("rb-orders").tBodies[0];
+    const head = $("rb-head");
+    if (!b.available) {
+      head.replaceChildren(el("span", { class: "chip s-warn" }, t("rb.ambiguous")));
+      body.replaceChildren();
+      $("rb-more").hidden = true;
+      return;
+    }
+    const g = b.guard || {};
+    const guard = g.halted ? el("span", { class: "chip s-bad", title: g.reason || "" }, t("rb.guard_halted"))
+      : g.paused ? el("span", { class: "chip loss-paused", title: g.reason || "" }, t("rb.guard_paused"))
+      : el("span", { class: "chip s-ok" }, t("rb.guard_ok"));
+    const net = b.net_qty;
+    head.replaceChildren(
+      modeBadge(b.execution_mode),
+      el("span", null, t("rb.net_now") + " ", el("b", { class: net > 0 ? "up" : net < 0 ? "down" : "" }, signedLots(net))),
+      net && b.avg_entry ? el("span", null, t("rb.avg") + " ", el("b", null, fmtInt(b.avg_entry))) : null,
+      guard,
+      g.fill_pending ? el("span", { class: "chip s-warn" }, t("rb.fill_pending")) : null,
+      b.pending_target_net !== null && b.pending_target_net !== undefined
+        ? el("span", { class: "chip s-warn" }, t("rb.pending", {p0: signedLots(b.pending_target_net)})) : null,
+      b.broker_loss_current ? el("span", null, t("rb.loss") + " ", money(b.broker_loss_today)) : null,
+      b.updated_at ? el("span", { class: "sub" }, t("rb.updated", {p0: b.updated_at.slice(5, 16)})) : null,
+    );
+    $("rb-legend").textContent = t("rb.legend", {p0: b.tail_lines});
+    const today = b.orders.filter((o) => o.today);
+    const older = b.orders.length - today.length;
+    const rows = this.bookAll ? b.orders : today;
+    const more = $("rb-more");
+    more.hidden = !older;
+    more.textContent = this.bookAll ? t("rb.less") : t("rb.more", {p0: older});
+    more.onclick = () => { this.bookAll = !this.bookAll; this.renderBook(); };
+    if (!rows.length) {
+      body.replaceChildren(el("tr", null, el("td", { colspan: "7", class: "empty" },
+        b.orders_file ? t("rb.none_today") : t("rb.no_log"))));
+      return;
+    }
+    body.replaceChildren(...rows.map((o) => this.bookRow(o)));
+  },
+
+  bookRow(o) {
+    const move = `${signedLots(o.net_from)} → ${signedLots(o.net_to)}`;
+    const legs = o.legs.length ? o.legs.map((rb) => {
+      const name = rb.strategy || rb.sleeve;
+      const link = el("a", { href: "#bot=" + encodeURIComponent(rb.bot_id), title: rb.bot_id,
+        onclick: (e) => { e.preventDefault(); this.open(rb.bot_id); } }, name);
+      const what = `${rb.action === "entry" ? t("rb.entry") : t("rb.exit")} ${mapLabel(SIDE, rb.side) || rb.side}`;
+      return el("span", { class: "rb-leg" }, link, " ", what,
+        rb.real_price ? el("span", { class: "sub" }, " @" + fmtInt(rb.real_price)) : null,
+        rb.open ? el("span", { class: "sub" }, " · " + t("rb.open_pos")) : null,
+        rb.hedge ? el("span", { class: "rb-hedge",
+          title: t(rb.action === "entry" ? "rb.hedge_close" : "rb.hedge_open", {p0: move}) }, t("rb.hedge")) : null);
+    }) : [el("span", { class: "muted", title: t("rb.unmatched_title") }, t("rb.unmatched"))];
+    const price = o.price ? el("span", { title: o.price_source === "paper" ? t("rb.paper_title")
+      : o.estimated ? t("rb.est_title") : "" }, fmtInt(o.price),
+      o.estimated ? el("span", { class: "sub" }, " " + t("rb.est")) : null)
+      : el("span", { class: "muted" }, "—");
+    const eff = o.effect ? mapLabel(EFFECT, o.effect) : "";
+    return el("tr", null,
+      td(t("th.time"), o.today ? o.time.slice(11, 19) : o.time.slice(5, 16)),
+      td(t("rb.side"), el("span", { class: o.side === "BUY" ? "up" : o.side === "SELL" ? "down" : "" },
+        o.side === "BUY" ? t("rb.buy") : o.side === "SELL" ? t("rb.sell") : "—")),
+      td(t("rb.qty"), o.filled && o.filled !== o.qty ? `${o.filled}/${o.qty}` : String(o.qty), "num"),
+      td(t("rb.net"), el("span", null, move, eff ? el("span", { class: "sub" }, " " + eff) : null)),
+      td(t("rb.price"), price, "num"),
+      td(t("rb.legs"), el("div", null, ...legs)),
+      td(t("rb.reason"), el("span", { class: "sub" }, o.reason || "—"), "why"),
+    );
   },
 
   // ── 新聞訊號 ──
@@ -3126,7 +3318,7 @@ const App = {
       this.refreshDetail().then(() => this.loadBars("initial"));
       this.refreshPnl();
     }
-    else if (this.fleet) { this.renderFleet(); this.refreshFleetPnl(); }
+    else if (this.fleet) { this.renderFleet(); this.renderBook(); this.refreshFleetPnl(); }
     window.scrollTo(0, 0);
   },
 
@@ -3641,6 +3833,7 @@ const App = {
       if (this.pnl) this.drawPnl();
     } else if (this.fleet) {
       this.renderFleet();
+      this.renderBook();
       if (this.fleetPnl) this.drawFleetPnl();
     }
     // Server labels are in the payloads. Refetch so the switch is not

@@ -6,6 +6,9 @@
 Serves one page plus two JSON endpoints built from ``snapshot``:
 
     GET /api/fleet               every bot under data/live
+    GET /api/portfolio           實單帳本: the coordinator's account net, guard
+                                 and broker orders joined to sleeve legs
+                                 (available: false on a per-bot install)
     GET /api/bot?id=<dir>        one bot: trades, decisions, log, regime
     GET /api/bars?id=<dir>[&before=YYYYMMDD|&after=YYYYMMDD][&days=N]
                                  stitched 1-min candles + trade markers
@@ -71,7 +74,7 @@ if _REPO not in sys.path:
 
 from scripts.dashboard import (  # noqa: E402
     chips_trend, control, news_feed, news_pulse, news_trend, pnl_history, position_log_view,
-    snapshot, workflows)
+    real_book, snapshot, workflows)
 from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
@@ -287,6 +290,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 body = self.cache.get("fleet", lambda: _json({
                     **snapshot.fleet(now_tpe(), self.base_dir, host=self.host_label),
                     "control_enabled": self.control_enabled}))
+                self._send(200, body, "application/json; charset=utf-8")
+            elif url.path == "/api/portfolio":
+                body = self.cache.get("portfolio", lambda: _json(
+                    real_book.real_book(now_tpe(), self.base_dir)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/bot":
                 bot_id = (query.get("id") or [""])[0]
