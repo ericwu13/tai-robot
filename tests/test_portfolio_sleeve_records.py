@@ -940,9 +940,10 @@ class TestLateDealAfterOpenInterest:
 
 
 class TestOrderNotices:
-    """Item 8: routine Discord lines for an order sent and its fill."""
+    """Item 8: Discord posts for an order sent and its fill, per-bot layout
+    and priority (owner option A, #436)."""
 
-    def test_sent_and_filled_lines_are_routine(self, tmp_path):
+    def test_sent_and_filled_posts_are_per_bot_priority(self, tmp_path):
         from scripts.run_portfolio import bind_portfolio_order_notices
 
         posted: list[tuple[str, bool]] = []
@@ -956,20 +957,29 @@ class TestOrderNotices:
         coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
         seq = coord._pending_order["seq"]
         assert len(posted) == 1
-        assert "Order Sent" in posted[0][0] and "SELL 1" in posted[0][0]
-        assert seq in posted[0][0]
+        text = posted[0][0]
+        assert text.startswith("📤 **委託送出 Order Sent**")
+        assert "策略 Strategy: `short` (_ShortOnce) 進場 entry" in text
+        assert "方向: **SELL**" in text and "數量 Qty: 1" in text
+        assert "淨部位 Net: +0 → -1" in text and f"委託編號: `{seq}`" in text
 
         coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46))
-        assert "Fill Confirmed" in posted[-1][0] and "39,310" in posted[-1][0]
-        assert "deal" in posted[-1][0]
+        text = posted[-1][0]
+        assert text.startswith("✅ **成交確認 Fill Confirmed** (entry) @**39,310**\n")
+        assert "(est.)" not in text and "`short` (_ShortOnce) 進場 entry" in text
 
         coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
         exit_seq = coord._pending_order["seq"]
+        assert "`short` (_ShortOnce) 出場 exit" in posted[-1][0]
         assert coord.reconcile_account_net(0, now=_at(13, 43)) is True
-        assert "Fill Confirmed" in posted[-1][0] and "est." in posted[-1][0]
+        assert posted[-1][0].startswith(
+            "✅ **成交確認 Fill Confirmed** (exit) @**38,942** (est.)")
         assert coord.note_late_deal(exit_seq, 38898, qty=1, now=_at(13, 44))
-        assert "38898" in posted[-1][0]
-        assert [p for _, p in posted] == [False] * len(posted)
+        text = posted[-1][0]
+        assert text.startswith("🔁 **成交價更正 Fill Price Correction** (exit) "
+                               "@**38,898** (原估 est. was 38,942)")
+        assert "`short` (_ShortOnce) 出場 exit" in text and exit_seq in text
+        assert [p for _, p in posted] == [True] * len(posted)
         assert len(posted) == 5
 
     def test_paper_portfolio_posts_nothing(self, tmp_path):

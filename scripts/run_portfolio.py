@@ -301,7 +301,8 @@ def portfolio_driver(app):
                 try:
                     portfolio_discord_alert(
                         getattr(rb, "_discord", None),
-                        f"[PORTFOLIO] EXIT {code}: {message or 'no reason given'}",
+                        f"[PORTFOLIO] EXIT {code}: {message or 'no reason given'} | "
+                        "🛑 程式異常結束，請檢查投資組合 abnormal exit",
                         priority=True,
                     )
                 except Exception as exc:
@@ -418,7 +419,8 @@ def finish_operator_stop(coord) -> None:
     msg = (
         "[PORTFOLIO] STOP exit with the broker position UNCONFIRMED ("
         + "; ".join(parts)
-        + "). Check the account and close by hand if needed."
+        + "). Check the account and close by hand if needed. | "
+        "⚠️ 停止時券商部位未確認，請檢查帳戶，必要時手動平倉。"
     )
     rb._log(msg)
     notify = getattr(coord, "_notify_priority", None)
@@ -989,12 +991,76 @@ def bind_portfolio_daily_reports(coord, *, notifier, log) -> None:
 
 
 def bind_portfolio_order_notices(coord, alert) -> None:
-    """Order sent / fill notices through the process notifier, not priority.
+    """Order notices through the process notifier, in the per-bot layout.
 
-    The per-bot ``order_sent`` / ``fill_confirmed`` equivalents. Halt and
-    hang alerts keep the priority path.
+    The coordinator passes a payload per broker net order (sent, filled,
+    late price, failed); ``format_order_notice`` builds the per-bot
+    ``order_sent`` / ``fill_confirmed`` / ``fill_price_correction`` /
+    ``order_failed`` text, priority like per-bot. A raise reaches the
+    coordinator, which logs it and keeps the order path going.
     """
-    coord._order_notify = lambda msg: alert(msg, priority=False)
+    from src.portfolio.notices import format_order_notice
+
+    def _post(payload) -> None:
+        text, priority = format_order_notice(payload)
+        alert(text, priority=priority)
+
+    coord._order_notify = _post
+
+
+def post_portfolio_deployed(coord, *, mode: str, alert, version: str | None = None) -> None:
+    """The start line: version, mode, real sleeves by name, paper count, book."""
+    from src.portfolio.notices import format_deployed
+
+    if version is None:
+        from version import APP_VERSION
+        version = APP_VERSION
+    real = coord.real_sleeve_ids()
+    guard = getattr(coord, "guard", None)
+    alert(format_deployed(
+        version=str(version), mode=str(mode), real=real,
+        paper_count=len(coord.sleeves) - len(real),
+        book=int(coord.current_real_net_qty),
+        halt_reason=(getattr(guard, "halt_reason", "") or "?")
+        if getattr(guard, "halted", False) else "",
+    ))
+
+
+def post_portfolio_stopped(coord, driver, app, lifecycle: dict, *, alert, log) -> bool:
+    """Queue the clean-stop notice (the per-bot ``bot_stopped``). Never raises.
+
+    Only for a started portfolio that exits ``EXIT_OK`` with no restart
+    queued: a STOP file or signal. A degraded restart, a crash and every
+    non-OK exit keep their own alerts. An unconfirmed book on STOP already
+    has its priority alert (``finish_operator_stop``); this notice only
+    reports the book beside the sleeve totals.
+    """
+    from src.live.headless import EXIT_OK
+    from src.portfolio.notices import format_stopped
+
+    try:
+        if getattr(driver, "exit_code", None) != EXIT_OK:
+            return False
+        if getattr(app, "_pending_restart_cmd", None) or not lifecycle.get("started"):
+            return False
+        alert(format_stopped(coord.stop_summary()))
+        return True
+    except Exception as exc:
+        log(f"[PORTFOLIO] stop notice failed: [{type(exc).__name__}] {exc}")
+        return False
+
+
+def portfolio_margin_sync(app, log) -> None:
+    """The per-bot 30 s status poll's TAIFEX margin sync. Never raises.
+
+    ``BacktestApp._check_margin_sync`` reads only settings and module
+    state (no ``_live_runner``); it keeps ``data/taifex_margin.json``
+    fresh for the entry margin gate and posts margin-change notices.
+    """
+    try:
+        app._check_margin_sync()
+    except Exception as exc:
+        log(f"[PORTFOLIO] margin sync failed: [{type(exc).__name__}] {exc}")
 
 
 def open_portfolio_discord(symbol: str):
@@ -1244,6 +1310,10 @@ def portfolio_order_new_close(current_net_qty: int, target_net_qty: int) -> int:
     return 2
 
 
+# Longest order-failed detail sent to Discord (characters).
+_DECLINE_DETAIL_MAX = 300
+
+
 def place_portfolio_net_order(
     intent: NetOrderIntent,
     *,
@@ -1256,17 +1326,35 @@ def place_portfolio_net_order(
     account_monitor=None,
     tracker=None,
     poller=None,
+    on_decline=None,
 ) -> str | None:
     """Send one net order. ``resolve_order_symbol`` is not inside the COM try.
 
     A missing symbol helper propagates. A broker/COM failure returns None
-    so the coordinator does not treat it as an accept.
+    so the coordinator does not treat it as an accept. Each None first
+    calls ``on_decline(key, detail)`` (the coordinator's order-failed
+    notice); a raise there is logged and does not change the result.
     """
     import run_backtest as rb
     from src.live.trading_guard import TradingGuard
 
+    def _decline(key: str, detail: str) -> None:
+        if on_decline is None:
+            return
+        try:
+            # The detail goes to Discord: mask account-shaped IDs in the
+            # raw broker/exception text and keep it short.
+            from src.utils.log_redact import scrub_ids
+            detail = scrub_ids(str(detail))
+            if len(detail) > _DECLINE_DETAIL_MAX:
+                detail = detail[:_DECLINE_DETAIL_MAX - 1] + "…"
+            on_decline(key, detail)
+        except Exception as exc:
+            rb._log(f"[PORTFOLIO] decline note failed: [{type(exc).__name__}] {exc}")
+
     if not com_available or broker is None or not futures_account:
         rb._log("[PORTFOLIO] Order skipped: COM or futures account unavailable")
+        _decline("no_com", "COM 或期貨帳號不可用 COM or futures account unavailable")
         return None
     order_symbol = rb.resolve_order_symbol(intent.symbol)
     rights = getattr(account_monitor, "rights", None) if account_monitor is not None else None
@@ -1282,6 +1370,7 @@ def place_portfolio_net_order(
             allowed, reason = TradingGuard.check_margin(available, req_one * intent.qty)
             if not allowed:
                 rb._log(f"[PORTFOLIO] Margin block ({margin_src}): {reason}")
+                _decline("margin", f"保證金不足 Margin block ({margin_src}): {reason}")
                 return None
         except (ValueError, TypeError):
             pass
@@ -1304,12 +1393,21 @@ def place_portfolio_net_order(
             f"code={code} msg={msg}"
         )
         if code != 0:
+            try:
+                err = rb._return_code_text(code)
+            except Exception:
+                err = ""
+            _decline(f"code:{code}",
+                     f"錯誤碼 code {code}" + (f" {err}" if err else "") + f" | {msg}")
             return None
         seq = str(msg).strip()
     except Exception as exc:
         rb._log(f"[PORTFOLIO] Order exception: [{type(exc).__name__}] {exc}")
+        _decline(f"exception:{type(exc).__name__}",
+                 f"委託例外 Order exception: [{type(exc).__name__}] {exc}")
         return None
     if not seq:
+        _decline("no_seq", "券商未回傳委託編號 broker returned no order seq")
         return None
     action = "exit" if intent.is_risk_reducing else "entry"
     if tracker is not None:
@@ -1458,6 +1556,7 @@ def _run_live_single_skcom(
                 account_monitor=self._account_monitor,
                 tracker=self._portfolio_fill_tracker,
                 poller=self._portfolio_fill_poller,
+                on_decline=getattr(self._portfolio_coord, "note_executor_decline", None),
             )
             coord = self._portfolio_coord
             if seq and coord is not None:
@@ -1643,7 +1742,8 @@ def _run_live_single_skcom(
         try:
             portfolio_discord_alert(
                 getattr(rb, "_discord", None),
-                f"[PORTFOLIO] EXIT: config failed: [{type(exc).__name__}] {exc}",
+                f"[PORTFOLIO] EXIT: config failed: [{type(exc).__name__}] {exc} | "
+                "🛑 設定檔錯誤，程式結束 config error, exiting",
                 priority=True,
             )
         except Exception:
@@ -1742,9 +1842,13 @@ def _run_live_single_skcom(
         try:
             coord.on_regime_poll()
         finally:
-            # As the per-bot status poll: session-end close, then its
-            # report. Runs after a raise too; never raises itself.
-            coord.maybe_session_end_reports()
+            try:
+                # As the per-bot status poll: session-end close, then its
+                # report. Runs after a raise too; never raises itself.
+                coord.maybe_session_end_reports()
+            finally:
+                # Then the TAIFEX margin cache, as the per-bot poll does.
+                portfolio_margin_sync(app, rb._log)
 
     def _restart_tick():
         # Same 2s cadence as the headless STOP poll. A STOP flatten owns the exit.
@@ -1812,12 +1916,9 @@ def _run_live_single_skcom(
             alive=_running, on_error=loop_errors,
         ))
         try:
-            portfolio_discord_alert(
-                getattr(rb, "_discord", None),
-                f"[PORTFOLIO] started mode={mode_override} sleeves={len(coord.sleeves)} "
-                f"book {int(coord.current_real_net_qty):+d}"
-                + (f" HALTED: {coord.guard.halt_reason}" if coord.guard.halted else ""),
-            )
+            post_portfolio_deployed(
+                coord, mode=mode_override,
+                alert=lambda msg: portfolio_discord_alert(getattr(rb, "_discord", None), msg))
         except Exception as exc:
             rb._log(f"[PORTFOLIO] Discord start line failed: [{type(exc).__name__}] {exc}")
         root.after(250, fast_loop)
@@ -1866,6 +1967,9 @@ def _run_live_single_skcom(
             release = getattr(app, "_release_relogin_slot", None)
             if callable(release):
                 release()
+            post_portfolio_stopped(
+                coord, driver, app, lifecycle, log=rb._log,
+                alert=lambda msg: portfolio_discord_alert(getattr(rb, "_discord", None), msg))
             rb._close_debug_log()
             flush_portfolio_discord()
     code = int(driver.exit_code or 0)
