@@ -1821,3 +1821,61 @@ def test_per_bot_row_carries_no_sleeve_fields(tmp_path):
     assert row["position"]["source"] == "session"
     broken = snapshot._broken_bot(str(d), ValueError("x"))
     assert broken["session_stale"] is False and broken["sleeve"] is None
+
+
+def _netted_book(tmp_path, *, session_real, paper_pos=0):
+    """12/09: ShortOnly's own entry filled 38,531; netting left the book
+    average at 38,530 (DEPV2's 10:46 exit order). DEPV2 is flat now."""
+    from tests.test_sleeve_readside import _book, _session, _sleeve
+    bot = _session(tmp_path / "TMF00_ShortOnly", side="SHORT", sim=38535,
+                   real=session_real, bot_name="ShortOnly")
+    _session(tmp_path / "TMF00_DEPV2", size=0, bot_name="DEPV2")
+    _book(tmp_path, [
+        _sleeve("ShortOnly", "real", -1),
+        _sleeve("DEPV2", "real", 0),
+        _sleeve("PaperShadow", "paper", paper_pos),
+    ], net=-1, avg=38530)
+    return bot
+
+
+def _sleeve_entry(tmp_path, bot):
+    from src.live import headless as hl
+    pos = snapshot.bot_summary(NOW, str(bot), pid_alive_fn=_alive)["position"]
+    listed = hl.bot_info(str(tmp_path), "TMF00", "ShortOnly").position
+    return pos["real_entry_price"], pos["unrealized"], listed
+
+
+def test_sleeve_own_real_entry_beats_the_netted_book_average(tmp_path):
+    bot = _netted_book(tmp_path, session_real=38531)
+    real, unrealized, listed = _sleeve_entry(tmp_path, bot)
+    assert real == 38531
+    # last close in the fixture bars is 45,000
+    assert unrealized == (45000 - 38531) * -1 * 10
+    assert listed == "SHORT @ 38,531"
+
+
+def test_sleeve_without_a_real_entry_falls_back_to_the_book_average(tmp_path):
+    bot = _netted_book(tmp_path, session_real=0)
+    real, _unrealized, listed = _sleeve_entry(tmp_path, bot)
+    assert real == 38530
+    assert listed == "SHORT @ 38,530"
+
+
+@pytest.mark.parametrize("session_real,expected", [(38531, 38531), (0, 38530)])
+@pytest.mark.parametrize("paper_pos", [-1, 1])
+def test_a_paper_sleeve_position_does_not_change_the_entry(
+        tmp_path, session_real, expected, paper_pos):
+    bot = _netted_book(tmp_path, session_real=session_real, paper_pos=paper_pos)
+    assert _sleeve_entry(tmp_path, bot)[0] == expected
+
+
+def test_two_real_holders_keep_the_session_entry(tmp_path):
+    # The account average belongs to both real sleeves: never shown as
+    # either one's entry.
+    from tests.test_sleeve_readside import _book, _session, _sleeve
+    bot = _session(tmp_path / "TMF00_ShortOnly", side="SHORT", sim=38535,
+                   real=0, bot_name="ShortOnly")
+    _book(tmp_path, [_sleeve("ShortOnly", "real", -1),
+                     _sleeve("Other", "real", -1)], net=-2, avg=38530)
+    pos = snapshot.bot_summary(NOW, str(bot), pid_alive_fn=_alive)["position"]
+    assert pos["real_entry_price"] == 0

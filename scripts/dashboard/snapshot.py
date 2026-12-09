@@ -277,9 +277,10 @@ def _position(broker: dict, point_value: int, last_close: int | None,
         sim, real, entry_dt, source = 0, 0, "", "book"
     if size <= 0:
         return None
-    # A sleeve's session stores real 0. The book average is used only
-    # when sleeve_view names one; otherwise the session price.
-    if view is not None and view.real_entry:
+    # A sleeve's session price is the fill attributed to it (#432). After
+    # netting, the book average can be another order's price, so it is
+    # used only when the session has no real price.
+    if real <= 0 and view is not None and view.real_entry:
         real = view.real_entry
     entry = real or sim
     unrealized = None

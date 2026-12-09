@@ -1,7 +1,9 @@
 """Read-only coordinator sleeve labels for fleet readers.
 
 A sleeve's ``session.json`` is written by its paper ``LiveRunner``, so
-``trading_mode`` stays ``paper`` and ``broker.real_entry_price`` stays 0.
+``trading_mode`` stays ``paper``. ``broker.real_entry_price`` is set
+only when a net order's fill was attributed to that sleeve alone (#432);
+otherwise it stays 0 and readers may show the book average instead.
 It can also be stale: a portfolio-driven exit did not save it (issue
 #432). The book is ``portfolio_state.json``
 (``PortfolioCoordinator.persist_state``, written on every rebalance):
@@ -83,8 +85,10 @@ class SleeveView:
     that book: ``position`` and/or ``trades``.
 
     ``real_entry`` is the book's average, as an int, only when
-    ``position`` is set, this sleeve is the sole nonzero sim position, and
-    that signed quantity equals ``current_real_net_qty``. Otherwise None.
+    ``position`` is set, this sleeve is the sole nonzero sim position
+    among the sleeves that are not paper, and that signed quantity equals
+    ``current_real_net_qty``. Otherwise None. Readers use it only when
+    the session has no real entry price of its own.
     """
 
     mode: str
@@ -308,9 +312,12 @@ def _real_entry(data: dict, sleeve: dict, mode: str, shown: int) -> int | None:
 
     ``shown`` is the signed position the reader displays. A paper sleeve
     keeps the caller's existing entry. Any sleeve row without an integer
-    ``virtual_position``, more than one nonzero sim position, a signed
-    quantity other than ``current_real_net_qty`` or ``shown``, or an
-    average that is not a positive price, keeps it too.
+    ``virtual_position``, more than one nonzero sim position among rows
+    that are not paper, a signed quantity other than
+    ``current_real_net_qty`` or ``shown``, or an average that is not a
+    positive price, keeps it too. Paper rows are not holders: the
+    coordinator sends no order for them, so they are not in the real net
+    (a row whose mode is missing or unknown still counts, to stay safe).
     """
     if mode != "auto":
         return None
@@ -324,7 +331,7 @@ def _real_entry(data: dict, sleeve: dict, mode: str, shown: int) -> int | None:
         qty = _qty(row.get("virtual_position"))
         if qty is None:
             return None
-        if qty != 0:
+        if qty != 0 and not _is_paper_row(row):
             holders.append((row, qty))
     if len(holders) != 1 or holders[0][0] is not sleeve:
         return None
@@ -332,6 +339,11 @@ def _real_entry(data: dict, sleeve: dict, mode: str, shown: int) -> int | None:
     if net is None or holders[0][1] != net or shown != net:
         return None
     return _shown_avg(data)
+
+
+def _is_paper_row(row: dict) -> bool:
+    raw = row.get("execution_mode")
+    return isinstance(raw, str) and raw.strip().lower() == "paper"
 
 
 def _qty(value) -> int | None:
