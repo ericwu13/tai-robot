@@ -198,16 +198,29 @@ def test_book_size_replaces_the_session_size_without_inventing_an_entry(tmp_path
     assert (pos["entry_price"], pos["real_entry_price"], pos["unrealized"]) == (0, 0, None)
 
 
-def test_overlapping_holders_keep_the_session_entry(tmp_path):
+def test_overlapping_real_holders_keep_the_session_entry(tmp_path):
+    bot = _session(tmp_path / "TMF00_short_core")
+    _book(tmp_path, [
+        _sleeve("short_core", "real", -1),
+        _sleeve("other", "real", -1),
+    ], net=-1, avg=44000)
+    got = _summary(bot)
+    assert got["trading_mode"] == "auto"
+    assert got["position"]["real_entry_price"] == 0
+    assert hl.bot_info(str(tmp_path), "TMF00", "short_core").position == "SHORT @ 45,100"
+
+
+def test_a_paper_holder_is_not_in_the_real_book(tmp_path):
+    # The coordinator sends no order for a paper sleeve, so its sim
+    # position is not part of current_real_net_qty.
     bot = _session(tmp_path / "TMF00_short_core")
     _book(tmp_path, [
         _sleeve("short_core", "real", -1),
         _sleeve("other", "paper", -1),
     ], net=-1, avg=44000)
     got = _summary(bot)
-    assert got["trading_mode"] == "auto"
-    assert got["position"]["real_entry_price"] == 0
-    assert hl.bot_info(str(tmp_path), "TMF00", "short_core").position == "SHORT @ 45,100"
+    assert got["position"]["real_entry_price"] == 44000
+    assert hl.bot_info(str(tmp_path), "TMF00", "short_core").position == "SHORT @ 44,000"
 
 
 def test_avg_zero_keeps_the_session_entry(tmp_path):

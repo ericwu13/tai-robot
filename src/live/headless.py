@@ -848,8 +848,14 @@ def bot_info(base_dir: str, symbol: str, bot_name: str) -> BotInfo:
                 info.position = "Flat"
         elif broker.get("position_size", 0):
             price = broker.get("entry_price", 0)
-            if view is not None and view.real_entry:
-                price = view.real_entry
+            if view is not None:
+                # Same rule as the dashboard: the sleeve's own real fill,
+                # else the book average.
+                real = broker.get("real_entry_price", 0)
+                if isinstance(real, (int, float)) and not isinstance(real, bool) and real > 0:
+                    price = int(real)
+                elif view.real_entry:
+                    price = view.real_entry
             info.position = (f"{broker.get('position_side', '')} "
                              f"@ {price:,}")
         if view is not None and view.stale:
