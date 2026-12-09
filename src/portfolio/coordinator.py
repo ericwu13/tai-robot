@@ -363,9 +363,18 @@ class PortfolioCoordinator:
         self._restore_drawdown_state()
         self._restore_persisted_halt()
         self._discord_notify: Callable[[str], None] | None = None
-        # Routine (not priority) order notices: sent and filled, as the
-        # per-bot order_sent / fill_confirmed. Set by run_portfolio.
-        self._order_notify: Callable[[str], None] | None = None
+        # Order notices (sent, filled, late price, failed) as structured
+        # payloads (dicts); run_portfolio formats and posts them the way
+        # the per-bot order_sent / fill_confirmed / order_failed do.
+        self._order_notify: Callable[[dict[str, Any]], None] | None = None
+        # Set by the executor when it returns no seq: (key, detail). Read
+        # and cleared around each executor call, like _accept_as_fill.
+        self._executor_decline: tuple[str, str] | None = None
+        # Key of the last order-failed notice; "" after an accepted order.
+        self._decline_notified: str = ""
+        # Per seq: the sleeve legs and account action of a sent order, for
+        # its sent / fill / late-price notices. Memory only, bounded.
+        self._order_notices: dict[str, dict[str, Any]] = {}
         self._realized_net_pnl_twd: float = 0.0
         self._avg_real_entry_price: float = 0.0
         if self.guard.halted and self.current_real_net_qty:
@@ -444,16 +453,9 @@ class PortfolioCoordinator:
         the portfolio that sim stop is the only stop.
         """
         for sid, runner in self.sleeves.items():
-            spec = self._spec_by_id.get(sid)
-            real = (
-                self.execution_mode == "auto"
-                and spec is not None
-                and spec.enabled
-                and spec.execution_mode == "real"
-            )
             setter = getattr(runner, "set_session_mode_label", None)
             if callable(setter):
-                setter("auto" if real else "paper")
+                setter("auto" if self.is_real_sleeve(sid) else "paper")
 
     # ── Event hooks ──
 
@@ -646,13 +648,15 @@ class PortfolioCoordinator:
             msg = (
                 "[PORTFOLIO] HALT: still halted. broker position is UNCONFIRMED "
                 f"(book {net:+d}). {self.guard.halt_reason}. "
-                "Check the account and close by hand if needed."
+                "Check the account and close by hand if needed. | "
+                "🛑 仍停止交易：券商部位未確認，請檢查帳戶，必要時手動平倉。"
             )
         else:
             msg = (
                 "[PORTFOLIO] HALT: broker position is UNCONFIRMED "
                 f"(book {net:+d}). {self.guard.halt_reason}. "
-                "Check the account and close by hand if needed."
+                "Check the account and close by hand if needed. | "
+                "🛑 停止交易：券商部位未確認，請檢查帳戶，必要時手動平倉。"
             )
         if not self._notify_priority(msg):
             return
@@ -678,23 +682,127 @@ class PortfolioCoordinator:
             return False
         return True
 
-    def _notify_routine(self, msg: str) -> None:
-        """One routine Discord line. A failure is logged, never raised."""
+    def _notify_order_event(self, payload: dict[str, Any]) -> bool:
+        """One order notice payload. A failure is logged, never raised.
+
+        False only when the callback raised.
+        """
         notify = self._order_notify
         if not callable(notify):
-            return
+            return True
         try:
-            notify(msg)
+            notify(payload)
         except Exception:
             logger.warning("[PORTFOLIO] order notice failed", exc_info=True)
+            return False
+        return True
+
+    def is_real_sleeve(self, sleeve_id: str) -> bool:
+        """An enabled real sleeve of an auto portfolio: its trades are orders."""
+        spec = self._spec_by_id.get(sleeve_id)
+        return (
+            self.execution_mode == "auto"
+            and spec is not None
+            and spec.enabled
+            and spec.execution_mode == "real"
+        )
+
+    def real_sleeve_ids(self) -> list[str]:
+        return [sid for sid in self.sleeves if self.is_real_sleeve(sid)]
+
+    def _leg_notes(self, intent: NetOrderIntent, legs) -> list[dict[str, Any]]:
+        """Notice rows for sleeve legs. ``netted``: the leg's own action is the
+        opposite of what the order did to the account (a sleeve entry on an
+        order that reduced it, or an exit on one that grew it)."""
+        cur = abs(int(intent.current_net_qty))
+        tgt = abs(int(intent.target_net_qty))
+        out: list[dict[str, Any]] = []
+        for leg in legs:
+            spec = self._spec_by_id.get(leg.sleeve_id)
+            action = str(leg.action)
+            out.append({
+                "sleeve": leg.sleeve_id,
+                "strategy": spec.strategy_name if spec is not None else "",
+                "action": action,
+                "netted": (action == "entry" and tgt < cur)
+                or (action == "exit" and tgt > cur),
+            })
+        return out
+
+    def _order_payload(self, kind: str, intent: NetOrderIntent, seq: str) -> dict[str, Any]:
+        seq = str(seq or "").strip()
+        note = self._order_notices.get(seq) if seq else None
+        return {
+            "kind": kind,
+            "seq": seq,
+            "side": intent.buy_sell,
+            "qty": int(intent.qty),
+            "symbol": intent.symbol,
+            "from_net": int(intent.current_net_qty),
+            "to_net": int(intent.target_net_qty),
+            "price_hint": int(intent.price_hint or 0),
+            "action": "exit" if intent.is_risk_reducing else "entry",
+            "reason": str(intent.reason or ""),
+            "legs": list(note["legs"]) if note else [],
+        }
+
+    def _remember_order_notice(self, seq: str, intent: NetOrderIntent, legs) -> None:
+        seq = str(seq or "").strip()
+        if not seq:
+            return
+        self._order_notices[seq] = {
+            "legs": self._leg_notes(intent, legs),
+            "action": "exit" if intent.is_risk_reducing else "entry",
+        }
+        while len(self._order_notices) > 32:
+            self._order_notices.pop(next(iter(self._order_notices)))
 
     def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
-        self._notify_routine(
-            f"[PORTFOLIO] 委託送出 Order Sent: {intent.buy_sell} {intent.qty} "
-            f"{intent.symbol} net {int(intent.current_net_qty):+d} -> "
-            f"{int(intent.target_net_qty):+d} @~{int(intent.price_hint or 0):,} "
-            f"seq={seq_no} | {intent.reason}"
-        )
+        self._notify_order_event(self._order_payload("order_sent", intent, seq_no))
+
+    def note_executor_decline(self, key: str, detail: str) -> None:
+        """The executor's reason for returning no seq (the order-failed notice).
+
+        ``key`` groups repeats (``margin``, ``code:<n>``, ...); ``detail``
+        is the text shown.
+        """
+        self._executor_decline = (str(key or "declined"), str(detail or ""))
+
+    def _send_to_executor(self, intent: NetOrderIntent) -> tuple[str, bool]:
+        """Call the executor once. ``(seq or "", simulate)``.
+
+        No seq posts one order-failed notice per distinct reason until an
+        order is accepted again: the rebalance retries every bar.
+        """
+        self._accept_as_fill = False
+        self._executor_decline = None
+        res_seq = self._executor(intent)
+        simulate = self._accept_as_fill
+        decline = self._executor_decline
+        self._accept_as_fill = False
+        self._executor_decline = None
+        if res_seq:
+            self._decline_notified = ""
+            return str(res_seq), simulate
+        self._guarded("order failed notice", self._notify_order_failed, intent, decline)
+        return "", simulate
+
+    def _notify_order_failed(
+        self, intent: NetOrderIntent, decline: tuple[str, str] | None,
+    ) -> None:
+        key, detail = decline or ("declined", "executor returned no order seq")
+        if key == self._decline_notified:
+            return
+        payload = self._order_payload("order_failed", intent, "")
+        payload["failure"] = detail
+        legs: list = []
+        try:
+            legs = self._plan_legs(intent)[0]
+        except Exception:
+            logger.warning("[PORTFOLIO] order-failed leg preview failed", exc_info=True)
+        payload["legs"] = self._leg_notes(intent, legs)
+        if self._notify_order_event(payload):
+            self._decline_notified = key
 
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
         """Feed one broker loss reading into the guard.
@@ -1408,9 +1516,28 @@ class PortfolioCoordinator:
             f"realized {correction:+,.0f} NTD, avg {self._avg_real_entry_price:.1f}"
         )
         self._emit("on_status", f"[PORTFOLIO] {detail}")
-        self._notify_routine(f"[PORTFOLIO] 成交價 Fill price: {detail}")
+        self._guarded("fill price notice", self._notify_late_deal,
+                      seq, int(fill["delta"]), price, booked, take, correction)
         self.persist_state(now=moment)
         return True
+
+    def _notify_late_deal(
+        self, seq: str, delta: int, price: int, booked: float, qty: int,
+        correction: float,
+    ) -> None:
+        note = self._order_notices.get(seq) or {}
+        self._notify_order_event({
+            "kind": "fill_price_correction",
+            "seq": seq,
+            "side": "BUY" if delta > 0 else "SELL",
+            "qty": int(qty),
+            "symbol": self.risk_cfg.symbol,
+            "action": note.get("action", ""),
+            "legs": list(note.get("legs") or []),
+            "price": int(price),
+            "est_price": int(round(booked)),
+            "correction": float(correction),
+        })
 
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
@@ -1567,10 +1694,7 @@ class PortfolioCoordinator:
         """Send one net order. An accept is not a fill unless the executor says so."""
         seq_no = ""
         if self.execution_mode == "auto" and self._executor is not None:
-            self._accept_as_fill = False
-            res_seq = self._executor(intent)
-            simulate = self._accept_as_fill
-            self._accept_as_fill = False
+            res_seq, simulate = self._send_to_executor(intent)
             if not res_seq:
                 self._stats["blocked_orders"] += 1
                 self._emit(
@@ -1579,7 +1703,7 @@ class PortfolioCoordinator:
                 )
                 self.persist_state(now=moment)
                 return None
-            seq_no = str(res_seq)
+            seq_no = res_seq
             if not simulate:
                 # The fill gate first: the order is out, so nothing after
                 # this may leave it ungated (a duplicate on the next bar).
@@ -1631,25 +1755,30 @@ class PortfolioCoordinator:
             weights = None
         self._leg_book = leg_snapshot(brokers, weights)
 
+    def _plan_legs(self, intent: NetOrderIntent):
+        """``(legs, leg book after)`` for this order. Changes nothing."""
+        brokers = self._real_brokers()
+        plan = self._last_plan
+        now_book = leg_snapshot(brokers, integer_weights(plan, brokers))
+        return plan_order_legs(
+            brokers, self._leg_book, now_book,
+            current_net=int(intent.current_net_qty),
+            target_net=int(intent.target_net_qty),
+            plan_target=int(plan.target_net_qty if plan is not None else intent.target_net_qty),
+        )
+
     def _attribute_order(self, intent: NetOrderIntent, seq_no: str) -> None:
         """Stamp an accepted order's seq on the sleeve legs it moves.
 
         Paper orders (no seq) only move the leg book.
         """
-        brokers = self._real_brokers()
-        plan = self._last_plan
-        now_book = leg_snapshot(brokers, integer_weights(plan, brokers))
         before = self._leg_book
-        legs, after = plan_order_legs(
-            brokers, before, now_book,
-            current_net=int(intent.current_net_qty),
-            target_net=int(intent.target_net_qty),
-            plan_target=int(plan.target_net_qty if plan is not None else intent.target_net_qty),
-        )
+        legs, after = self._plan_legs(intent)
         self._leg_book = after
         seq = str(seq_no or "").strip()
         if not seq:
             return
+        self._guarded("order notice legs", self._remember_order_notice, seq, intent, legs)
         stamped: list = []
         for leg in legs:
             runner = self.sleeves.get(leg.sleeve_id)
@@ -2074,13 +2203,15 @@ class PortfolioCoordinator:
     def _notify_fill_confirmed(
         self, intent: NetOrderIntent, delta: int, price: int, source: str, seq_no: str,
     ) -> None:
-        side = "BUY" if delta > 0 else "SELL"
-        how = "deal" if source == "deal" else "est., OpenInterest/price hint"
-        self._notify_routine(
-            f"[PORTFOLIO] 成交確認 Fill Confirmed: {side} {abs(delta)} "
-            f"{intent.symbol} @{price:,} ({how}) seq={seq_no} | "
-            f"net {int(self.current_real_net_qty):+d}"
-        )
+        payload = self._order_payload("fill_confirmed", intent, seq_no)
+        payload.update({
+            "side": "BUY" if delta > 0 else "SELL",
+            "fill_qty": abs(int(delta)),
+            "price": int(price),
+            "estimated": source != "deal",
+            "net_after": int(self.current_real_net_qty),
+        })
+        self._notify_order_event(payload)
 
     def reconcile_account_net(
         self,
@@ -2172,6 +2303,37 @@ class PortfolioCoordinator:
 
         return self.persist_state(now=moment)
 
+    def stop_summary(self) -> dict[str, Any]:
+        """Mode, book, each real sleeve's trades and sim P&L, paper sleeves summed.
+
+        The numbers the per-bot ``bot_stopped`` notice posts (its
+        ``LiveRunner`` summary), for the portfolio's clean-stop notice.
+        """
+        real: list[dict[str, Any]] = []
+        paper = {"sleeves": 0, "trades": 0, "pnl": 0}
+        for sid, runner in self.sleeves.items():
+            trades = list(getattr(runner.broker, "trades", []) or [])
+            pnl = int(round(sum(float(t.pnl or 0) for t in trades)))
+            if self.is_real_sleeve(sid):
+                spec = self._spec_by_id.get(sid)
+                real.append({
+                    "sleeve": sid,
+                    "strategy": spec.strategy_name if spec is not None else "",
+                    "trades": len(trades),
+                    "real_trades": sum(1 for t in trades if getattr(t, "source", "") == "real"),
+                    "pnl": pnl,
+                })
+            else:
+                paper["sleeves"] += 1
+                paper["trades"] += len(trades)
+                paper["pnl"] += pnl
+        return {
+            "mode": self.execution_mode,
+            "book": int(self.current_real_net_qty),
+            "real": real,
+            "paper": paper,
+        }
+
     def flatten_for_operator_stop(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Flatten the net book for an operator STOP.
 
@@ -2197,13 +2359,10 @@ class PortfolioCoordinator:
         book = True
         seq_no = "stop"
         if self.execution_mode == "auto" and self._executor is not None:
-            self._accept_as_fill = False
-            res_seq = self._executor(intent)
-            simulate = self._accept_as_fill
-            self._accept_as_fill = False
+            res_seq, simulate = self._send_to_executor(intent)
             if not res_seq:
                 return None
-            seq_no = str(res_seq)
+            seq_no = res_seq
             if not simulate:
                 self._arm_pending(seq_no, intent, moment)
                 book = False

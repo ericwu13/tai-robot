@@ -2619,7 +2619,10 @@ def test_every_non_ok_exit_sends_one_priority_alert(monkeypatch):
         note.events.clear()
         driver = portfolio_driver(_LoginApp())
         driver.finish(EXIT_DEPLOY_REFUSED, reason)
-        assert note.events == [("sent", f"[PORTFOLIO] EXIT 4: {reason}", True)]
+        assert note.events == [(
+            "sent",
+            f"[PORTFOLIO] EXIT 4: {reason} | 🛑 程式異常結束，請檢查投資組合 abnormal exit",
+            True)]
 
     note.events.clear()
     driver = portfolio_driver(_LoginApp())

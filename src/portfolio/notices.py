@@ -1,0 +1,164 @@
+"""Discord text for portfolio notices, in the per-bot layout.
+
+The coordinator stays notifier-agnostic: it passes structured payloads
+through its order-notify callback (``PortfolioCoordinator._order_payload``
+and friends) and ``scripts/run_portfolio.py`` posts the text built here
+through ``DiscordNotifier.notify``, which adds the usual header line.
+Pure functions; nothing here raises on a missing field.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+_ACTION = {"entry": "進場 entry", "exit": "出場 exit"}
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _net(value: Any) -> str:
+    return f"{_int(value):+d}"
+
+
+def _legs_line(payload: dict) -> str:
+    """``策略 Strategy:`` with each attributed sleeve leg.
+
+    A leg marked ``netted`` did the opposite of what the order did to the
+    account (12/09 10:01: DEPV2's long entry was the BUY that closed
+    ShortOnly's short), so it reads ``對沖 netted``.
+    """
+    parts = []
+    for leg in payload.get("legs") or []:
+        if not isinstance(leg, dict):
+            continue
+        sleeve = str(leg.get("sleeve") or "?")
+        strategy = str(leg.get("strategy") or "")
+        text = f"`{sleeve}`"
+        if strategy and strategy != sleeve:
+            text += f" ({strategy})"
+        action = _ACTION.get(str(leg.get("action") or ""), "")
+        if action:
+            text += f" {action}"
+        if leg.get("netted"):
+            text += " 對沖 netted"
+        parts.append(text)
+    if not parts:
+        reason = str(payload.get("reason") or "").strip()
+        return "策略 Strategy: — 無單一策略歸屬 no sleeve leg" + (
+            f" ({reason})" if reason else "")
+    return "策略 Strategy: " + " · ".join(parts)
+
+
+def _order_line(payload: dict, qty_key: str = "qty") -> str:
+    return (
+        f"方向: **{payload.get('side', '?')}** | 商品: `{payload.get('symbol', '?')}` | "
+        f"數量 Qty: {_int(payload.get(qty_key))}"
+    )
+
+
+def format_order_notice(payload: Any) -> tuple[str, bool]:
+    """``(text, priority)`` for one coordinator order payload.
+
+    Sent, filled, late price and failed are priority, as per-bot. A plain
+    string (an older caller) is passed through as a routine line.
+    """
+    if not isinstance(payload, dict):
+        return str(payload), False
+    kind = payload.get("kind")
+    seq = str(payload.get("seq") or "")
+    net = f"淨部位 Net: {_net(payload.get('from_net'))} → {_net(payload.get('to_net'))}"
+    if kind == "order_sent":
+        return (
+            "📤 **委託送出 Order Sent**\n"
+            f"{_legs_line(payload)}\n"
+            f"{_order_line(payload)} | 價格: MKT | "
+            f"模擬價: {_int(payload.get('price_hint')):,}\n"
+            f"{net} | 委託編號: `{seq or '?'}`",
+            True,
+        )
+    if kind == "fill_confirmed":
+        est = " (est.)" if payload.get("estimated") else ""
+        after = _int(payload.get("net_after"))
+        filled = _int(payload.get("fill_qty")) * (1 if payload.get("side") == "BUY" else -1)
+        return (
+            f"✅ **成交確認 Fill Confirmed** ({payload.get('action', '?')}) "
+            f"@**{_int(payload.get('price')):,}**{est}\n"
+            f"{_legs_line(payload)}\n"
+            f"{_order_line(payload, 'fill_qty')} | "
+            f"淨部位 Net: {after - filled:+d} → {after:+d} | 委託編號: `{seq or '?'}`",
+            True,
+        )
+    if kind == "fill_price_correction":
+        action = payload.get("action") or ""
+        try:
+            correction = float(payload.get("correction") or 0.0)
+        except (TypeError, ValueError):
+            correction = 0.0
+        return (
+            "🔁 **成交價更正 Fill Price Correction**"
+            + (f" ({action})" if action else "")
+            + f" @**{_int(payload.get('price')):,}** "
+            f"(原估 est. was {_int(payload.get('est_price')):,})\n"
+            f"{_legs_line(payload)}\n"
+            f"{_order_line(payload)} | 已實現修正 Realized correction: "
+            f"{correction:+,.0f} NTD | 委託編號: `{seq or '?'}`",
+            True,
+        )
+    if kind == "order_failed":
+        return (
+            "❌ **委託失敗 Order Failed**\n"
+            f"{_legs_line(payload)}\n"
+            f"{_order_line(payload)} | {net}\n"
+            f"原因 Reason: {payload.get('failure') or '?'}\n"
+            "同一原因不再重複通知，直到下一筆委託成功 "
+            "The same reason is not posted again until an order is accepted.",
+            True,
+        )
+    return str(payload), False
+
+
+def format_deployed(*, version: str, mode: str, real: list[str], paper_count: int,
+                    book: int, halt_reason: str = "") -> str:
+    """The start line: version, mode, real sleeves by name, paper count, book."""
+    ver = f" v{version}" if version else ""
+    names = ", ".join(f"`{sid}`" for sid in real) if real else "—"
+    text = (
+        f"🚀 **投資組合啟動 Portfolio Deployed**{ver}\n"
+        f"模式 Mode: {mode} | 實單 Real ({len(real)}): {names} | "
+        f"紙上 Paper: {int(paper_count)} | 部位 Book: {int(book):+d}"
+    )
+    if halt_reason:
+        text += f"\n⛔ 停止交易中 HALTED: {halt_reason}"
+    return text
+
+
+def format_stopped(summary: dict) -> str:
+    """The clean-stop notice from ``PortfolioCoordinator.stop_summary``."""
+    lines = [
+        "🛑 **機器人停止 Bot Stopped** (portfolio)",
+        f"模式 Mode: {summary.get('mode', '?')} | 部位 Book: {_net(summary.get('book'))}",
+    ]
+    real = [r for r in summary.get("real") or [] if isinstance(r, dict)]
+    if real:
+        lines.append("實單 Real:")
+        for row in real:
+            name = f"`{row.get('sleeve', '?')}`"
+            strategy = str(row.get("strategy") or "")
+            if strategy and strategy != row.get("sleeve"):
+                name += f" ({strategy})"
+            lines.append(
+                f"• {name}: 交易 {_int(row.get('trades'))} 筆 "
+                f"(實單 real {_int(row.get('real_trades'))}) | "
+                f"P&L: {_int(row.get('pnl')):+,}")
+    else:
+        lines.append("實單 Real: —")
+    paper = summary.get("paper") or {}
+    lines.append(
+        f"紙上 Paper ({_int(paper.get('sleeves'))} sleeves, 模擬 sim): "
+        f"交易 {_int(paper.get('trades'))} 筆 | P&L: {_int(paper.get('pnl')):+,}")
+    return "\n".join(lines)
