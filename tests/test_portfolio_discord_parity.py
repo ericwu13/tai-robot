@@ -205,6 +205,18 @@ class TestExecutorDeclineReasons:
         assert seq is None and notes == [
             ("exception:OSError", "委託例外 Order exception: [OSError] com gone")]
 
+    def test_broker_text_is_scrubbed_and_capped(self):
+        long_msg = "rejected for F1234567890 " + "x" * 1000
+
+        class _Rejecting:
+            def place_order(self, user, order, flag):
+                return long_msg, 1001
+
+        seq, notes = self._send(self._intent(), broker=_Rejecting())
+        detail = notes[0][1]
+        assert seq is None and "F1234567890" not in detail and "F***7890" in detail
+        assert len(detail) <= 300 and detail.endswith("…")
+
     def test_a_raising_decline_callback_does_not_change_the_result(self):
         def _boom(key, detail):
             raise RuntimeError("note failed")
