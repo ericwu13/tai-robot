@@ -102,6 +102,7 @@ def generate_daily_report(
     bot_name: str = "",
     started_at: str = "",
     save: bool = True,
+    reports_dir: str | Path | None = None,
 ) -> dict:
     """Generate a structured daily report for the given date.
 
@@ -118,6 +119,8 @@ def generate_daily_report(
     bot_name : live bot session identifier (folder suffix), empty for backtests
     started_at : ISO timestamp of when the live session started
     save : whether to write the report to disk
+    reports_dir : where to write it; empty means ``_REPORTS_DIR`` (relative
+        to the working directory, the per-bot layout)
 
     Returns
     -------
@@ -189,9 +192,10 @@ def generate_daily_report(
     }
 
     if save:
-        _REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        out_dir = Path(reports_dir) if reports_dir else _REPORTS_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
         suffix = f"_{bot_name}" if bot_name else ""
-        path = _REPORTS_DIR / f"{date}{suffix}.json"
+        path = out_dir / f"{date}{suffix}.json"
         path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     return report
@@ -278,6 +282,7 @@ def generate_session_report(
     started_at: str = "",
     session_open_dt: str = "",
     session_close_dt: str = "",
+    reports_dir: str | Path | None = None,
 ) -> dict | None:
     """Generate a daily report from a live session's broker and data store.
 
@@ -291,6 +296,7 @@ def generate_session_report(
         trading session window. When provided, "today" trades are filtered
         by exit_dt within [open, close] instead of by calendar date. This
         correctly handles night sessions that cross midnight (issue #95).
+    reports_dir : passed to generate_daily_report(); empty = the default.
 
     Returns the report dict, or None if there are no completed trades.
     """
@@ -327,6 +333,7 @@ def generate_session_report(
         bot_name=bot_name,
         started_at=started_at,
         save=True,
+        reports_dir=reports_dir,
     )
 
     # Enrich the summary with today vs cumulative stats for the compact
