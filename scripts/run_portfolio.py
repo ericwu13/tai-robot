@@ -46,65 +46,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from src.ai.code_sandbox import load_strategy_from_source
 from src.backtest.data_loader import load_bars_from_csv
 from src.live.live_runner import LiveRunner
+from src.portfolio.catalog import build_strategy_catalog  # noqa: F401  (re-export)
 from src.portfolio.config_loader import load_portfolio_config
 from src.portfolio.coordinator import STATE_FILENAME, PortfolioCoordinator
 from src.portfolio.models import NetOrderIntent
 
 logger = logging.getLogger("tai_robot.run_portfolio")
-
-
-def build_strategy_catalog(strategies_dir: str | os.PathLike = "") -> dict[str, type]:
-    """Build class-name & display-name catalog from built-ins + strategies/*.py."""
-    import importlib
-    from src.backtest.engine import BacktestStrategy
-
-    catalog: dict[str, type] = {}
-
-    def _register(cls: type) -> None:
-        catalog[cls.__name__] = cls
-        dn = getattr(cls, "display_name", "")
-        if dn:
-            catalog[dn] = cls
-
-    # 1. Built-in DEPV2
-    try:
-        from dynamic_exit_pullback_strategy_v2 import DynamicExitPullbackStrategyV2
-        _register(DynamicExitPullbackStrategyV2)
-    except Exception:
-        pass
-
-    # 2. Built-in BacktestStrategy examples (src/strategy/examples/*.py)
-    examples_dir = _REPO_ROOT / "src" / "strategy" / "examples"
-    if examples_dir.is_dir():
-        for p in sorted(examples_dir.glob("*.py")):
-            if p.name.startswith("_"):
-                continue
-            try:
-                mod = importlib.import_module(f"src.strategy.examples.{p.stem}")
-                for obj in vars(mod).values():
-                    if (
-                        isinstance(obj, type)
-                        and issubclass(obj, BacktestStrategy)
-                        and obj is not BacktestStrategy
-                    ):
-                        _register(obj)
-            except Exception:
-                continue
-
-    # 3. External strategies/*.py directory
-    if strategies_dir and os.path.isdir(strategies_dir):
-        for p in sorted(Path(strategies_dir).glob("*.py")):
-            if p.name.startswith("_"):
-                continue
-            try:
-                cls = load_strategy_from_source(p.read_text(encoding="utf-8"))
-                _register(cls)
-            except Exception:
-                continue
-    return catalog
 
 
 def portfolio_reports_dir(log_dir: str | os.PathLike) -> str:

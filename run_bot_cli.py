@@ -13,6 +13,7 @@ Examples (source / oreopie):
   python run_bot_cli.py list
   python run_bot_cli.py status --symbol TMF00 --bot night1 --json
   python run_bot_cli.py backtest --symbol TX00 --strategy "1m SMA" --start 20260101 --end 20260301
+  python run_bot_cli.py evolve-portfolio --config ../portfolio.yaml --dry-run --no-discord
 
 Packaged EXE (no Python on PATH), from the install folder:
   tai_backtest.exe list
@@ -166,6 +167,12 @@ def launch_detached(args) -> int:
     return EXIT_TIMEOUT
 
 
+def cmd_evolve_portfolio(args) -> int:
+    # Offline: imports neither COM nor a Tk root, and never logs in.
+    from src.evolution.portfolio_job import main as evolve_main
+    return evolve_main(args)
+
+
 def cmd_backtest(args) -> int:
     parse_yyyymmdd(args.start)
     parse_yyyymmdd(args.end)
@@ -180,6 +187,7 @@ COMMANDS = {
     "status": cmd_status,
     "strategies": cmd_strategies,
     "backtest": cmd_backtest,
+    "evolve-portfolio": cmd_evolve_portfolio,
 }
 
 

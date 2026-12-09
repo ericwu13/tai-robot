@@ -6,10 +6,28 @@ Stored as ``data/changelog.json`` — a JSON array of change entries.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 _CHANGELOG_PATH = Path("data/changelog.json")
+
+
+@contextmanager
+def changelog_redirected(path):
+    """Read and write ``path`` instead for the block, then restore.
+
+    The offline portfolio evolution job keeps one changelog per sleeve
+    (``src/evolution/portfolio_job.py``) and runs its sleeves one at a
+    time, so the swap never races another writer in that process.
+    """
+    global _CHANGELOG_PATH
+    previous = _CHANGELOG_PATH
+    _CHANGELOG_PATH = Path(path)
+    try:
+        yield
+    finally:
+        _CHANGELOG_PATH = previous
 
 
 def _load_raw() -> list[dict]:
