@@ -5,8 +5,9 @@ description: Something broke and the cause is unknown — scan tai-robot bot deb
 
 # Log Scan
 
-> **Where the data is (since 2026-10-24/25):** the live fleet (12 headless
-> `tai_backtest.exe` bots), the bot dashboard and the W1–W4 bridge tasks
+> **Where the data is:** the live fleet (one PortfolioCoordinator, 13
+> sleeves, since 2026-12-07; 12 headless `tai_backtest.exe` bots from
+> 2026-10-25 to 12-07), the bot dashboard and the W1–W4 bridge tasks
 > run on **Steven**, not this PC. This PC's `data\live` holds only
 > retired/test bots and its n8n is stopped. Read live state from the
 > dashboard API (`http://<Steven tailnet IP>:8765/api/fleet`,
@@ -31,6 +32,10 @@ is `steven.install_dir` in `hosts.local.yaml`:
 ```powershell
 Get-ChildItem <install_dir>\data\live\*\debug_*.log | Where-Object LastWriteTime -gt (Get-Date).AddDays(-7) | Select-String -Pattern '<pattern>'
 ```
+
+The portfolio (live since 2026-12-07) writes no `debug_*.log` in its sleeve
+dirs: scan `<root>\data\portfolio_state\debug_*.log` and
+`<root>\logs\portfolio_live_*.out.log` instead (root: `deploy` → Portfolio).
 
 `check_logs.py` on Steven is not supported (`scripts/monitor/check_logs.py`
 `main` takes no base-dir).

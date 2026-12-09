@@ -5,8 +5,9 @@ description: A regime-switching bot is alive but not trading as expected — sit
 
 # Regime Health
 
-> **Where the data is (since 2026-10-24/25):** the live fleet (12 headless
-> `tai_backtest.exe` bots), the bot dashboard and the W1–W4 bridge tasks
+> **Where the data is:** the live fleet (one PortfolioCoordinator, 13
+> sleeves, since 2026-12-07; 12 headless `tai_backtest.exe` bots from
+> 2026-10-25 to 12-07), the bot dashboard and the W1–W4 bridge tasks
 > run on **Steven**, not this PC. This PC's `data\live` holds only
 > retired/test bots and its n8n is stopped. Read live state from the
 > dashboard API (`http://<Steven tailnet IP>:8765/api/fleet`,
