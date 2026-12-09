@@ -210,6 +210,10 @@ def stub_validation(monkeypatch):
     monkeypatch.setattr(rb, "_discord", None)
     monkeypatch.setattr(rb, "_init_com", _no_com)
     monkeypatch.setattr(rb, "register_com_events", _no_com)
+    # An aborted run keeps its changelog redirect alive: undo it per test.
+    from src.daily_report import changelog as cl
+    monkeypatch.setattr(cl, "_CHANGELOG_PATH", cl._CHANGELOG_PATH)
+    monkeypatch.setattr(pj, "_KEPT_REDIRECTS", [])
     rb._evolution_guard_clear()
     yield seen
     rb._evolution_guard_clear()
@@ -222,7 +226,11 @@ def _no_com(*_a, **_k):
 def run(install, *, now=SAT, clock=None, chat_factory=chat_ok, rec=None,
         dry_run=False, discord=True, sleeves=(), cfg=None,
         real_notifier=False, **kw):
-    """Run the job. Discord goes to a Recorder unless ``real_notifier``."""
+    """Run the job. Discord goes to a Recorder unless ``real_notifier``.
+
+    The real clock stays at ``now`` unless ``real_clock`` is given;
+    ``clock`` moves only the job's own (``--now``) clock.
+    """
     logs: list[str] = []
     if rec is None and not real_notifier:
         rec = Recorder()
@@ -232,6 +240,7 @@ def run(install, *, now=SAT, clock=None, chat_factory=chat_ok, rec=None,
         changelog=str(install["root"] / "data" / "changelog.json"))
     code = pj.run_job(
         opts, now_fn=clock or (lambda: now),
+        real_clock=kw.pop("real_clock", lambda: now),
         settings=cfg or settings(_ledger(install)),
         chat_factory=chat_factory,
         notifier_factory=(rec.factory if rec else None),
@@ -513,7 +522,7 @@ def test_weekly_latch_survives_a_restart(tmp_path, stub_validation):
     code, logs = run(install, now=SAT + timedelta(hours=3))
     assert code == pj.EXIT_OK, logs
     assert len(rows(install, "alpha")) == 1
-    assert any("alpha [absolute (real)]: already run" in x for x in logs), logs
+    assert any("alpha [absolute (real)]: already done" in x for x in logs), logs
     # Next ISO week runs again.
     code, logs = run(install, now=SAT + timedelta(days=7))
     assert code == pj.EXIT_OK, logs
@@ -533,6 +542,136 @@ def test_live_other_job_refuses(tmp_path):
         str(tmp_path), "2026-W50", pid_alive=lambda pid: True)
     assert pj.job_latch_refusal(
         str(tmp_path), "2026-W50", pid_alive=lambda pid: False) == ""
+
+
+def test_sleeve_filtered_run_leaves_the_week_partial(tmp_path, stub_validation):
+    install = make_install(tmp_path)
+    code, logs = run(install, sleeves=["alpha"])
+    assert code == pj.EXIT_OK, logs
+    latch = pj.read_job_latch(str(install["state"]))
+    assert (latch["state"], latch["pending"]) == ("partial", ["beta"])
+    # The scheduled full run later the same week still runs beta.
+    code, logs = run(install, now=SAT + timedelta(hours=1))
+    assert code == pj.EXIT_OK, logs
+    assert len(rows(install, "alpha")) == 1
+    assert len(rows(install, "beta")) == 1
+    assert pj.read_job_latch(str(install["state"]))["state"] == "done"
+
+
+def test_dry_run_now_never_overrides_the_real_market_clock(
+        tmp_path, stub_validation, monkeypatch):
+    """``--now`` = a Saturday while the real clock is a weekday 10:00."""
+    install = make_install(tmp_path)
+    monkeypatch.setattr(rb, "_taipei_now",
+                        lambda: datetime(2026, 12, 9, 10, 0, tzinfo=TPE))
+    monkeypatch.setattr(rb, "_load_settings", lambda: settings(_ledger(install)))
+    args = types.SimpleNamespace(
+        config=str(install["config"]), dry_run=True, no_discord=True,
+        sleeve=[], state_dir="", changelog="",
+        now="2026-12-12T06:00:00+08:00")
+    assert pj.main(args) == pj.EXIT_REFUSED
+    assert not (install["state"] / "dryrun" / "alpha").exists()
+    assert stub_validation["gates"] == []
+
+
+def test_running_job_aborts_when_the_real_clock_nears_the_open(
+        tmp_path, stub_validation):
+    """Job clock frozen on Saturday; the real clock runs into 14:45 Tue."""
+    install = make_install(tmp_path)
+    release = threading.Event()
+    entered = threading.Event()
+
+    def slow_chat(_sid):
+        chat = chat_ok()
+
+        def _send(*a, **k):
+            entered.set()
+            release.wait(10)
+            return PLAN
+        chat.send_message.side_effect = _send
+        return chat
+
+    def real_clock():
+        if entered.is_set():
+            return datetime(2026, 12, 8, 14, 50, tzinfo=TPE)
+        return datetime(2026, 12, 8, 14, 0, tzinfo=TPE)
+
+    code, logs = run(install, dry_run=True, chat_factory=slow_chat,
+                     real_clock=real_clock, grace_s=0.1)
+    try:
+        assert code == pj.EXIT_ABORTED, logs
+        assert any("aborted" in line and "real clock" in line for line in logs), logs
+        assert rows(install, "beta", dry_run=True) == []
+    finally:
+        release.set()
+        deadline = time.monotonic() + 10
+        while rb._evolution_running(rb._evolution_run_key(
+                None, str(install["state"] / "dryrun" / "alpha"))) \
+                and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
+def test_changelog_stays_redirected_while_an_aborted_worker_lives(
+        tmp_path, stub_validation, monkeypatch):
+    from src.daily_report import changelog as cl
+    install = make_install(tmp_path)
+    release = threading.Event()
+    entered = threading.Event()
+
+    def slow_chat(_sid):
+        chat = chat_ok()
+
+        def _send(*a, **k):
+            entered.set()
+            release.wait(10)
+            return PLAN
+        chat.send_message.side_effect = _send
+        return chat
+
+    def now_fn():
+        return datetime(2026, 12, 14, 7, 0, tzinfo=TPE) if entered.is_set() else SAT
+
+    code, logs = run(install, clock=now_fn, chat_factory=slow_chat, grace_s=0.1)
+    try:
+        assert code == pj.EXIT_ABORTED, logs
+        assert cl._CHANGELOG_PATH == (
+            install["state"] / "alpha" / pj.CHANGELOG_FILENAME)
+    finally:
+        release.set()
+        deadline = time.monotonic() + 10
+        while rb._evolution_running(rb._evolution_run_key(
+                None, str(install["state"] / "alpha"))) \
+                and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
+def test_sleeve_dir_is_where_the_coordinator_writes(tmp_path):
+    spec = types.SimpleNamespace(
+        sleeve_id="alpha", strategy_name="X", symbol="TMF00", enabled=True,
+        long_strategy="", short_strategy="", execution_mode="real",
+        strategy_kwargs={}, bot_dir=str(tmp_path / "elsewhere"))
+    plan = pj.plan_sleeves([spec], {"log_dir": str(tmp_path / "live")},
+                           str(tmp_path / "state"))[0]
+    assert plan.sleeve_dir == str(tmp_path / "live" / "TMF00_alpha")
+
+
+def test_missing_changelog_is_seeded_by_a_later_run(tmp_path):
+    install = make_install(tmp_path, sleeves=(("alpha", "paper"),))
+    plan = pj.plan_sleeves(*_specs(install), str(install["state"]))[0]
+    missing = tmp_path / "data" / "changelog.json"
+    pj.seed_state_dir(plan, changelog_src=str(missing),
+                      display_name="FixtureFifteen", now=SAT)
+    state = install["state"] / "alpha"
+    assert not (state / "changelog.json").exists()
+    marker = json.loads((state / pj.SEED_MARKER_FILENAME).read_text("utf-8"))
+    assert not [c for c in marker["copied"] if c.startswith("changelog")]
+    missing.parent.mkdir(parents=True, exist_ok=True)
+    missing.write_text(json.dumps([{"strategy": "FixtureFifteen", "n": 1}]), "utf-8")
+    copied = pj.seed_state_dir(plan, changelog_src=str(missing),
+                               display_name="FixtureFifteen", now=SAT)
+    assert copied == ["changelog.json (1 rows)"]
+    assert json.loads((state / "changelog.json").read_text("utf-8")) == [
+        {"strategy": "FixtureFifteen", "n": 1}]
 
 
 # ── model errors and Discord ─────────────────────────────────────────
@@ -557,13 +696,23 @@ def test_llm_429_is_recorded_posted_and_the_next_sleeve_runs(tmp_path, stub_vali
     assert any(m[0] == "evolution" and "EVO ERROR" in m[1] and "429" in m[1]
                for m in rec.sent["alpha"])
     assert [x["reason_kind"] for x in rows(install, "beta")] == ["validation"]
-    # A retryable error keeps alpha's slot open for a later retry.
+    # A retryable error keeps alpha's slot "started" and the job latch
+    # "partial", so a later run this week retries alpha only.
     slot = json.loads((install["state"] / "alpha" /
                        "evolution_weekly_slot.json").read_text("utf-8"))
     assert slot["state"] == "started"
+    latch = pj.read_job_latch(str(install["state"]))
+    assert (latch["state"], latch["pending"]) == ("partial", ["alpha"])
     summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
     assert "alpha [absolute (real)]: fail/pipeline_error" in summary
     assert "beta [paper]: pass/validation" in summary
+    code, logs = run(install, now=SAT + timedelta(minutes=30))
+    assert code == pj.EXIT_OK, logs
+    assert [x["reason_kind"] for x in rows(install, "alpha")] == [
+        "pipeline_error", "validation"]
+    assert len(rows(install, "beta")) == 1
+    assert any("beta [paper]: already done" in x for x in logs), logs
+    assert pj.read_job_latch(str(install["state"]))["state"] == "done"
 
 
 def test_discord_posts_name_the_sleeve_on_the_evolution_channel(
@@ -648,6 +797,9 @@ def _boom(*a, **k):
     raise SystemExit("COM init attempted")
 rb._init_com = _boom
 rb.register_com_events = _boom
+from datetime import datetime, timedelta, timezone
+rb._taipei_now = lambda: datetime(2026, 12, 12, 6, 0,
+                                  tzinfo=timezone(timedelta(hours=8)))
 rb._load_settings = lambda: {{"evolution_auto_pipeline": True,
                              "evolution_min_design_trades": 0,
                              "evolution_validation": "simple",
