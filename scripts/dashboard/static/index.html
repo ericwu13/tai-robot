@@ -2317,9 +2317,9 @@ const App = {
   async refreshFleet() {
     try {
       // The book is optional: a failed /api/portfolio must not raise the
-      // connection banner or blank the fleet.
+      // connection banner or blank the fleet; a failed poll keeps the last book.
       const [fleet, book] = await Promise.all([this.getJson("/api/fleet"),
-        this.current ? Promise.resolve(this.book) : this.getJson("/api/portfolio").catch(() => null)]);
+        this.current ? Promise.resolve(this.book) : this.getJson("/api/portfolio").catch(() => this.book)]);
       this.fleet = fleet; this.book = book;
       this.lastOk = Date.now();
       $("banner").classList.remove("show");
