@@ -5,8 +5,9 @@ description: Audit a bot's deployment wiring without starting or stopping anythi
 
 # Deploy Check
 
-> **Where the data is (since 2026-10-24/25):** the live fleet (12 headless
-> `tai_backtest.exe` bots), the bot dashboard and the W1–W4 bridge tasks
+> **Where the data is:** the live fleet (one PortfolioCoordinator, 13
+> sleeves, since 2026-12-07; 12 headless `tai_backtest.exe` bots from
+> 2026-10-25 to 12-07), the bot dashboard and the W1–W4 bridge tasks
 > run on **Steven**, not this PC. This PC's `data\live` holds only
 > retired/test bots and its n8n is stopped. Read live state from the
 > dashboard API (`http://<Steven tailnet IP>:8765/api/fleet`,
@@ -43,7 +44,9 @@ must be one of `long` / `short` / `idle`.
 ## Redeploy
 
 **Headless (paper / auto):** the `deploy` skill. Resume is automatic;
-`stop --wait 120` stops it.
+`stop --wait 120` stops it. That is for per-bot bots only: the live
+portfolio polls one STOP in its state dir, not in a sleeve dir
+(`deploy` → Portfolio).
 
 - Packaged install (no Python): from the EXE folder,
   `tai_backtest.exe deploy --symbol S --bot B [--strategy …] --mode paper --detach --wait-ready 240`.
