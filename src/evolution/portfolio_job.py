@@ -33,13 +33,16 @@ the SAME pipeline (``BacktestApp._bot_evolution`` →
 Window: start only in ``is_post_close_evolution_window`` (Saturday from
 05:05 TPE) unless ``--dry-run``, never while the market is open, no new
 sleeve after Sunday 20:00 TPE, abort by Monday 07:00 TPE (both earlier if
-the next session opens sooner). A job latch per ISO week
-(``portfolio_job.json``) plus each sleeve's existing weekly slot keep a
-restart from re-running finished work.
+the next session opens sooner). The market checks always read the real
+clock; ``--now`` (dry run) moves only the window, the ISO week and the
+stamps. A job latch per ISO week (``portfolio_job.json``: ``done`` only
+when an unfiltered run leaves every sleeve's slot done, else ``partial``)
+plus each sleeve's weekly slot keep a rerun to the unfinished sleeves.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -150,19 +153,20 @@ def plan_sleeves(specs, opts: dict, state_root: str,
                  only: list[str] | None = None) -> list[SleevePlan]:
     """One plan per configured sleeve, in config order.
 
-    The sleeve dir is resolved exactly as the coordinator does
-    (``spec.bot_dir`` or ``<log_dir>/<symbol>_<sleeve_id>``). Disabled and
+    The sleeve dir is the one the coordinator's LiveRunner writes,
+    ``LiveRunner.bot_dir_for(log_dir, symbol, sleeve_id)`` (it ignores
+    ``spec.bot_dir``). Disabled and
     regime-leg sleeves get a ``skip`` reason (the per-bot pipeline never
     ran on regime bots).
     """
+    from src.live.live_runner import LiveRunner
     log_dir = opts.get("log_dir") or os.path.join("data", "live")
     wanted = set(only or [])
     out: list[SleevePlan] = []
     for spec in specs:
         if wanted and spec.sleeve_id not in wanted:
             continue
-        sleeve_dir = spec.bot_dir or os.path.join(
-            log_dir, f"{spec.symbol}_{spec.sleeve_id}")
+        sleeve_dir = LiveRunner.bot_dir_for(log_dir, spec.symbol, spec.sleeve_id)
         skip = ""
         if not spec.enabled:
             skip = "sleeve disabled in the config"
@@ -211,12 +215,38 @@ def job_deadlines(start: datetime) -> tuple[datetime, datetime]:
     return last, abort
 
 
-def start_refusal(now: datetime, *, dry_run: bool) -> str:
-    """Why the job must not start now, or ``""``."""
+def real_open_cap(real_now: datetime) -> datetime | None:
+    """``OPEN_MARGIN`` before the next session open after ``real_now``."""
+    nxt = _next_open(_tpe(real_now))
+    return None if nxt is None else nxt - OPEN_MARGIN
+
+
+def market_refusal(real_now: datetime) -> str:
+    """Why nothing may run at real time ``real_now``, or ``""``.
+
+    Always the real clock: ``--now`` never reaches this check.
+    """
     from src.live.live_runner import is_market_open
-    now = _tpe(now)
-    if is_market_open(now):
+    real = _tpe(real_now)
+    if is_market_open(real):
         return "the market is open; the job never runs beside a live session"
+    cap = real_open_cap(real)
+    if cap is not None and real >= cap:
+        return "the next session opens within 15 minutes (real clock)"
+    return ""
+
+
+def start_refusal(now: datetime, *, dry_run: bool,
+                  real_now: datetime | None = None) -> str:
+    """Why the job must not start now, or ``""``.
+
+    ``now`` (``--now`` in a dry run) drives the window and the last-start
+    check. The market checks use ``real_now`` (defaults to ``now``).
+    """
+    now = _tpe(now)
+    refusal = market_refusal(now if real_now is None else real_now)
+    if refusal:
+        return refusal
     if not dry_run and not is_post_close_evolution_window(now):
         return ("outside the Saturday post-close window (Saturday from 05:05 "
                 "TPE); use --dry-run to run now")
@@ -264,9 +294,10 @@ def _pid_alive(pid: int) -> bool:
 def job_latch_refusal(root: str, week: str, *, pid_alive=_pid_alive) -> str:
     """Why this ISO week's job must not run again, or ``""``.
 
-    ``done`` for the week → refuse. ``started`` by a live other process →
-    refuse. A ``started`` latch whose process is gone is a dead run: start
-    again (each sleeve's own weekly slot skips what that run finished).
+    ``done`` for the week (every sleeve's slot done) → refuse. ``started``
+    by a live other process → refuse. ``partial`` (a ``--sleeve`` run or a
+    retryable failure), ``aborted``, or a ``started`` latch whose process
+    is gone → run again; each sleeve whose slot is ``done`` is skipped.
     """
     data = read_job_latch(root)
     if not data or str(data.get("week", "")) != week:
@@ -312,10 +343,13 @@ def seed_state_dir(plan: SleevePlan, *, changelog_src: str,
     """
     state = plan.state_dir
     marker = os.path.join(state, SEED_MARKER_FILENAME)
-    if os.path.exists(marker):
-        return []
     os.makedirs(state, exist_ok=True)
     copied: list[str] = []
+    seeded_log = _seed_changelog(state, changelog_src, display_name)
+    if seeded_log:
+        copied.append(seeded_log)
+    if os.path.exists(marker):
+        return copied
     for name in SEED_FILES:
         src = os.path.join(plan.sleeve_dir, name)
         dst = os.path.join(state, name)
@@ -331,22 +365,32 @@ def seed_state_dir(plan: SleevePlan, *, changelog_src: str,
             if not os.path.exists(dst) and _copy_shared(
                     os.path.join(src_sources, entry), dst):
                 copied.append(f"{SOURCES_DIRNAME}/{entry}")
-    dst_log = os.path.join(state, CHANGELOG_FILENAME)
-    if changelog_src and os.path.isfile(changelog_src) \
-            and not os.path.exists(dst_log):
-        rows = fileio.read_json(changelog_src)
-        if isinstance(rows, list):
-            mine = [r for r in rows
-                    if isinstance(r, dict) and r.get("strategy") == display_name]
-            with open(dst_log, "w", encoding="utf-8") as f:
-                json.dump(mine, f, indent=2, ensure_ascii=False)
-            copied.append(f"{CHANGELOG_FILENAME} ({len(mine)} rows)")
     with open(marker, "w", encoding="utf-8") as f:
-        json.dump({"sleeve_dir": plan.sleeve_dir, "changelog": changelog_src,
-                   "strategy": display_name, "copied": copied,
+        json.dump({"sleeve_dir": plan.sleeve_dir, "strategy": display_name,
+                   "copied": copied,
                    "at": _tpe(now).strftime("%Y-%m-%d %H:%M:%S")},
                   f, indent=2, ensure_ascii=False)
     return copied
+
+
+def _seed_changelog(state: str, changelog_src: str, display_name: str) -> str:
+    """Seed the sleeve changelog from the global one, once. ``""`` if not.
+
+    Kept apart from the file marker: while the source is missing nothing
+    is recorded, so a later run with ``--changelog`` still seeds it.
+    """
+    dst_log = os.path.join(state, CHANGELOG_FILENAME)
+    if os.path.exists(dst_log) or not changelog_src \
+            or not os.path.isfile(changelog_src):
+        return ""
+    rows = fileio.read_json(changelog_src)
+    if not isinstance(rows, list):
+        return ""
+    mine = [r for r in rows
+            if isinstance(r, dict) and r.get("strategy") == display_name]
+    _write_bytes(dst_log, json.dumps(mine, indent=2, ensure_ascii=False)
+                 .encode("utf-8"))
+    return f"{CHANGELOG_FILENAME} ({len(mine)} rows)"
 
 
 def snapshot_session(sleeve_dir: str, dest_dir: str) -> str:
@@ -588,18 +632,18 @@ class SleeveOutcome:
     seconds: float = 0.0
 
 
-def _wait_for_worker(rb, key: str, host, *, abort_at: datetime, now_fn,
-                     stop_check, poll_s: float, grace_s: float,
-                     sleep=time.sleep) -> bool:
+def _wait_for_worker(rb, key: str, host, *, expired, poll_s: float,
+                     grace_s: float, sleep=time.sleep) -> bool:
     """Block until the pipeline releases ``key``. False when it was aborted.
 
-    At the deadline (or on a STOP file) the grid child is cancelled the
+    When ``expired()`` turns true (the deadline, the real clock near the
+    next open, or a STOP file) the grid child is cancelled the
     way the GUI stop does it (``_evolution_cancel``); a worker still busy
     after ``grace_s`` (a model call in flight) is left to die with the
     process. Its weekly slot stays ``started``, so it is retried later.
     """
     while rb._evolution_running(key):
-        if now_fn() >= abort_at or stop_check():
+        if expired():
             host._evolution_cancel = True
             end = time.monotonic() + grace_s
             while rb._evolution_running(key) and time.monotonic() < end:
@@ -688,13 +732,30 @@ def _dry_run_lane(settings: dict, root: str) -> dict:
     return lane
 
 
-def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
+# Changelog redirects left open for a worker that outlived an abort.
+_KEPT_REDIRECTS: list = []
+
+
+def _slot_done(state_dir: str, week: str) -> bool:
+    """True when the sleeve's weekly slot is ``done`` for ``week``.
+
+    A ``started`` slot is retried at once: the job latch already keeps a
+    second job out, so the per-bot started-guard window is not needed.
+    """
+    return weekly_slot_taken(state_dir, week, guard_s=0)
+
+
+def run_job(opts: JobOptions, *, now_fn=None, real_clock=None,
+            settings: dict | None = None,
             catalog: dict | None = None, chat_factory=None,
             notifier_factory=None, log=None, sleep=time.sleep,
             poll_s: float = POLL_S, grace_s: float = CANCEL_GRACE_S) -> int:
     """Run the weekly pipeline once per sleeve. Returns a process exit code.
 
-    ``now_fn`` returns TPE now (tests pass a fixed clock). ``settings``,
+    ``real_clock`` returns real TPE now (default ``rb._taipei_now``). It
+    alone drives the market-open refusal and the next-open abort.
+    ``now_fn`` (default: the real clock; ``--now`` in a dry run) drives
+    only the window, the ISO week and the stamps. ``settings``,
     ``catalog``, ``chat_factory(sleeve_id)`` and
     ``notifier_factory(sleeve_id, symbol)`` default to the install's
     settings.yaml, ``build_strategy_catalog``, the configured model client
@@ -706,8 +767,10 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
     from src.portfolio.config_loader import load_portfolio_config
 
     log = log or rb._log
-    now_fn = now_fn or rb._taipei_now
+    real_clock = real_clock or (lambda: rb._taipei_now())
+    now_fn = now_fn or real_clock
     start = _tpe(now_fn())
+    real_start = _tpe(real_clock())
 
     risk_cfg, specs, _regime, ropts = load_portfolio_config(opts.config)
     log_dir = os.path.abspath(ropts.get("log_dir") or os.path.join("data", "live"))
@@ -725,10 +788,8 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
         return EXIT_OK
     # Phase 1 records and posts only: a PASS is never applied or promoted.
     settings["evolution_saturday_mode"] = "propose"
-    if opts.dry_run:
-        settings["evolution_structural_lane"] = _dry_run_lane(settings, root)
 
-    refusal = start_refusal(start, dry_run=opts.dry_run)
+    refusal = start_refusal(start, dry_run=opts.dry_run, real_now=real_start)
     if refusal:
         log(f"EVO portfolio: not started — {refusal}")
         return EXIT_REFUSED
@@ -739,6 +800,20 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
             log(f"EVO portfolio: not started — {refusal}")
             return EXIT_OK
     last_start, abort_at = job_deadlines(start)
+    if opts.dry_run:
+        settings["evolution_structural_lane"] = _dry_run_lane(settings, root)
+
+    def _halt_reason() -> str:
+        """Why nothing more may run now: real clock, deadline or STOP."""
+        if stop_requested(root):
+            return "STOP file"
+        market = market_refusal(real_clock())
+        if market:
+            return market
+        if _tpe(now_fn()) >= abort_at:
+            return f"past the {abort_at:%a %H:%M} TPE abort"
+        return ""
+
     os.makedirs(root, exist_ok=True)
     if not opts.dry_run:
         write_job_latch(root, week, "started", start)
@@ -781,10 +856,10 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
             outcomes.append(SleeveOutcome(plan.sleeve_id, gate, "skipped", "", plan.skip))
             continue
         now = _tpe(now_fn())
-        from src.live.live_runner import is_market_open
-        if now >= last_start or is_market_open(now) or stop_requested(root):
-            why = ("STOP file" if stop_requested(root)
-                   else f"past {last_start:%a %H:%M} TPE or the market is open")
+        why = _halt_reason() or (
+            f"past the {last_start:%a %H:%M} TPE last start"
+            if now >= last_start else "")
+        if why:
             outcomes.append(SleeveOutcome(plan.sleeve_id, gate, "not started", "", why))
             continue
         cls = catalog.get(plan.strategy_name)
@@ -800,10 +875,13 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
         if copied:
             log(f"[{plan.sleeve_id}] seeded from {plan.sleeve_dir}: "
                 f"{', '.join(copied)}")
-        if not opts.dry_run and weekly_slot_taken(plan.state_dir, week, now=now):
+        sleeve_log = os.path.join(plan.state_dir, CHANGELOG_FILENAME)
+        if not os.path.exists(sleeve_log) and not os.path.isfile(changelog_src):
+            log(f"[{plan.sleeve_id}] changelog not seeded: {changelog_src} is "
+                "missing (pass --changelog <per-bot install>/data/changelog.json)")
+        if not opts.dry_run and _slot_done(plan.state_dir, week):
             outcomes.append(SleeveOutcome(
-                plan.sleeve_id, gate, "already run", "",
-                f"weekly slot {week} done or still running"))
+                plan.sleeve_id, gate, "already done", "", f"weekly slot {week} done"))
             continue
         began = time.monotonic()
         notifier = None
@@ -835,13 +913,23 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
             log(f"[{plan.sleeve_id}] {display}: {len(runner.get_result().trades)} "
                 f"trades, {len(bars_1m)} 1-min bars, gate {gate}")
             key = rb._evolution_run_key(host, plan.state_dir)
-            with changelog_redirected(os.path.join(plan.state_dir, CHANGELOG_FILENAME)):
+            redirect = contextlib.ExitStack()
+            redirect.enter_context(changelog_redirected(
+                os.path.join(plan.state_dir, CHANGELOG_FILENAME)))
+            finished = False
+            try:
                 host._bot_evolution(auto_run=True)
                 finished = _wait_for_worker(
-                    rb, key, host, abort_at=abort_at,
-                    now_fn=lambda: _tpe(now_fn()),
-                    stop_check=lambda: stop_requested(root),
+                    rb, key, host, expired=lambda: bool(_halt_reason()),
                     poll_s=poll_s, grace_s=grace_s, sleep=sleep)
+            finally:
+                if finished or not rb._evolution_running(key):
+                    redirect.close()
+                else:
+                    # The worker outlived the grace: keep its changelog
+                    # writes in the sleeve file until the process exits
+                    # (held, or GC would close the generator and restore).
+                    _KEPT_REDIRECTS.append(redirect.pop_all())
             rows = _new_rows(plan.state_dir, before)
             if rows:
                 last = rows[-1]
@@ -858,7 +946,8 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
             if not finished:
                 aborted = True
                 msg = (f"🧬 EVO portfolio: {plan.sleeve_id} aborted at "
-                       f"{_tpe(now_fn()):%a %H:%M} TPE (deadline or STOP); "
+                       f"{_tpe(real_clock()):%a %H:%M} TPE "
+                       f"({_halt_reason() or 'deadline or STOP'}); "
                        "its weekly slot stays open for a retry.")
                 log(msg)
                 if notifier is not None and notifier.enabled:
@@ -885,8 +974,17 @@ def run_job(opts: JobOptions, *, now_fn=None, settings: dict | None = None,
             notifier.notify_evolution(summary)
         _flush(notifier)
     if not opts.dry_run:
-        write_job_latch(root, week, "aborted" if aborted else "done",
-                        _tpe(now_fn()))
+        # ``done`` only when an unfiltered run leaves every sleeve's slot
+        # done; otherwise a later run this week retries the rest.
+        pending = [p.sleeve_id for p in every
+                   if not p.skip and not _slot_done(p.state_dir, week)]
+        state = ("aborted" if aborted
+                 else "done" if not pending and not opts.sleeves
+                 else "partial")
+        write_job_latch(root, week, state, _tpe(now_fn()), pending=pending)
+        if state == "partial":
+            log(f"EVO portfolio: {week} left partial; not done: "
+                f"{', '.join(pending) or '(only --sleeve ran)'}")
     return EXIT_ABORTED if aborted else EXIT_OK
 
 

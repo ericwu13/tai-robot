@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 
 from src.ai.code_sandbox import load_strategy_from_source
+from src.paths import bundle_root
 
 
 def build_strategy_catalog(strategies_dir: str | os.PathLike = "") -> dict[str, type]:
@@ -34,7 +35,8 @@ def build_strategy_catalog(strategies_dir: str | os.PathLike = "") -> dict[str, 
         pass
 
     # 2. Built-in BacktestStrategy examples (src/strategy/examples/*.py)
-    examples_dir = Path(__file__).resolve().parents[1] / "strategy" / "examples"
+    # bundle_root: the repo, or _MEIPASS in the EXE (src/ is bundled as data).
+    examples_dir = Path(bundle_root()) / "src" / "strategy" / "examples"
     if examples_dir.is_dir():
         for p in sorted(examples_dir.glob("*.py")):
             if p.name.startswith("_"):
