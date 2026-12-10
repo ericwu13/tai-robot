@@ -198,7 +198,8 @@ pattern (`--resume`); read its mode first (gate 1).
   untracked `libs\` and `settings.yaml`), `portfolio.yaml` (absolute paths
   into this root), `settings.yaml` (a copy of `src\settings.yaml`: the
   dashboard reads `<root>\settings.yaml`), `strategies\`,
-  `data\live\TMF00_<sleeve>`, `data\portfolio_state` (state,
+  `data\live\TMF00_<sleeve>`, `data\evolution\portfolio` (the weekly
+  evolution job's per-sleeve state), `data\portfolio_state` (state,
   `net_orders.jsonl`, `debug_*.log`, `STOP`), `launch\` (host-only, not in
   the repo: `start_portfolio_v5.ps1`, `preflight.py`), `logs\` (stdout).
 - Start: an interactive one-shot task running
@@ -218,10 +219,22 @@ pattern (`--resume`); read its mode first (gate 1).
   `run_portfolio.py` process and a flat OpenInterest; clone `src\` at the
   release tag; copy `src\libs\`, `src\settings.yaml`, the root
   `settings.yaml`, `strategies\`, `launch\`, `portfolio.yaml` (paths changed
-  to the new root), and `data\live` AND `data\portfolio_state` together
+  to the new root), `data\evolution\portfolio`, `src\data\evolution`
+  (lane ledger, proposals), and `data\live` AND `data\portfolio_state` together
   (plus `data\daily-reports` when present, so the report archive stays in
   one root); preflight;
-  repoint the Dashboard task's `--base-dir`; start.
+  repoint the Dashboard task's `--base-dir` and the Evolution task; start.
+- Evolution: one Saturday task (interactive or S4U, CWD `<root>\src`, e.g.
+  06:10, repeating every 2 h on Saturday: a `done` week is a no-op)
+  runs `python run_bot_cli.py evolve-portfolio --config
+  <root>\portfolio.yaml`. It is a second process beside the live
+  coordinator: no Capital API login, read-only on `data\live`, proposals
+  only, Discord to `discord_evolution_channel_id` (empty: main channel).
+  The first run seeds the retire-streak rows from the per-bot changelog:
+  add `--changelog E:\tai_robot_v21916\tai_backtest\data\changelog.json`.
+  Check it first with `--dry-run --no-discord` (any time outside market
+  hours; writes `data\evolution\portfolio\dryrun` and
+  `src\data\evo_grid.slot`).
 - **Rollback (an older root or the per-bot bots): flat only.** Flat means
   all three: the old run exited on a STOP with no "STOP exit with the
   broker position UNCONFIRMED" alert ("stopped by STOP file" alone is
