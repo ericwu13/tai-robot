@@ -15,8 +15,9 @@ Serves one page plus two JSON endpoints built from ``snapshot``:
     GET /api/news[?session=&source=&min=&max=&limit=]
                                  W3 RSS scorer per-article history (新聞訊號)
     GET /pnl-history/<bot_id>    cumulative P&L per trading session (sim / real)
-    GET /pnl-history/fleet[?retired=1]
-                                 the same summed over the fleet
+    GET /pnl-history/fleet[?retired=1][&real=1]
+                                 the same summed over the fleet (real=1:
+                                 real-order bots only)
     GET /api/trades[?session=YYYY-MM-DD][&retired=1]
                                  closed trades of one trading day (default:
                                  the day containing now). Retired bots only
@@ -340,9 +341,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/pnl-history/fleet":
                 retired = (query.get("retired") or ["0"])[0] == "1"
-                body = self.cache.get(f"pnl:fleet:{retired}", lambda: _json(
+                real = (query.get("real") or ["0"])[0] == "1"
+                body = self.cache.get(f"pnl:fleet:{retired}:{real}", lambda: _json(
                     pnl_history.fleet_history(now_tpe(), self.base_dir,
-                                              include_retired=retired)))
+                                              include_retired=retired,
+                                              real_only=real)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path.startswith("/pnl-history/"):
                 bot_id = unquote(url.path[len("/pnl-history/"):])

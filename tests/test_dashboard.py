@@ -33,7 +33,7 @@ def _alive(pid):
 
 
 def make_bot(base, name="TMF00_alpha", *, lock_pid=ALIVE_PID, hb_age_s=3.0,
-             position=None, trades=None, point_value=10):
+             position=None, trades=None, point_value=10, mode="paper"):
     d = base / name
     d.mkdir(parents=True)
     broker = {"trades": trades or [], "_cumulative_pnl": sum(
@@ -43,7 +43,7 @@ def make_bot(base, name="TMF00_alpha", *, lock_pid=ALIVE_PID, hb_age_s=3.0,
     (d / "session.json").write_text(json.dumps({
         "strategy": "Demo", "symbol": "TMF00", "bot_name": name.split("_", 1)[1],
         "point_value": point_value, "target_interval": 900,
-        "trading_mode": "paper", "broker": broker}), encoding="utf-8")
+        "trading_mode": mode, "broker": broker}), encoding="utf-8")
     if lock_pid is not None:
         (d / ".lock").write_text(str(lock_pid))
     if hb_age_s is not None:
@@ -613,10 +613,13 @@ def _sorted_ids_under_node(bots):
     html = _index_html()
     order = re.search(r"const STATE_ORDER = (\[[^\]]*\]);", html)
     held = re.search(r"const held = (\(b\) => [^;]+);", html)
+    real = re.search(r"const real = (\(b\) => [^;]+);", html)
     cmp_ = re.search(r"\.sort\((\(a, b\) =>[\s\S]*?)\);", html)
-    assert order and held and cmp_, "could not extract the fleet comparator"
+    assert order and held and real and cmp_, "could not extract the fleet comparator"
     prog = (f"const STATE_ORDER = {order.group(1)};\n"
+            f"{_page_function(html, 'isRealMode')}\n"
             f"const held = {held.group(1)};\n"
+            f"const real = {real.group(1)};\n"
             f"const cmp = {cmp_.group(1)};\n"
             "const bots = JSON.parse(process.argv[1]);\n"
             "console.log(JSON.stringify(bots.sort(cmp).map((b) => b.id)));\n")
@@ -665,15 +668,43 @@ def test_health_tier_still_outranks_an_open_position(tmp_path):
     assert _sorted_ids_under_node(bots) == ["TMF00_zstale", "TMF00_aheld"]
 
 
-def test_fleet_sort_keys_are_ordered_tier_then_position_then_name():
+def test_real_order_bot_sorts_above_an_unhealthy_paper_bot(tmp_path):
+    """Real-order bots are the OUTER key: a paper bot with no heartbeat, named
+    first, still sorts below a healthy flat real bot."""
+    live = tmp_path / "live"
+    make_bot(live, "TMF00_apaper", lock_pid=ALIVE_PID, hb_age_s=None)
+    make_bot(live, "TMF00_zreal", mode="auto")
+    make_bot(live, "TMF00_mpaper")
+    bots = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)["bots"]
+    assert {b["id"]: b["state"] for b in bots}["TMF00_apaper"] == "NO_HEARTBEAT"
+
+    assert _sorted_ids_under_node(bots) == ["TMF00_zreal", "TMF00_apaper", "TMF00_mpaper"]
+
+
+def test_fleet_sort_keys_are_ordered_real_then_tier_then_position_then_name():
     """CI without node still pins the key ORDER (not just the key's presence)."""
     html = _index_html()
     block = html[html.index("visibleBots()"):]
     block = block[:block.index("},")]
+    real = block.index("real(b) - real(a)")
     tier = block.index("STATE_ORDER.indexOf")
     pos = block.index("held(b) - held(a)")
     name = block.index("localeCompare")
-    assert tier < pos < name, block
+    assert real < tier < pos < name, block
+
+
+def test_real_only_picker_filters_the_fleet_and_the_chart():
+    """只看實單 hides paper bots from the table and tiles, and the fleet P&L
+    chart asks the server for the same set (real=1); both are remembered."""
+    html = _index_html()
+    assert '<input type="checkbox" id="real-only">' in html
+    assert '"fleet.real_only": "只看實單機器人"' in html
+    assert '"fleet.real_only": "Real-order bots only"' in html
+    block = html[html.index("visibleBots()"):]
+    block = block[:block.index("},")]
+    assert '$("real-only").checked' in block and "(!realOnly || real(b))" in block
+    assert 'if ($("real-only").checked) q.set("real", "1");' in html
+    assert '["real-only", "fleetRealOnly"]' in html
 
 
 def test_held_position_gets_a_fleet_row_marker():
@@ -1733,6 +1764,7 @@ def _sleeve_page_view(bots):
     html = _index_html()
     tile = re.search(
         r'tile\(t\("tile\.real_bots"\), String\((bots\.filter\(.+?\)\.length)\)\)', html)
+    assert "bots.filter((b) => isRealMode(b.trading_mode)).length" in html
     real = re.search(r'const real = (b\.trading_mode !== "paper");', html)
     assert tile and real, "could not extract the real-bot tile or the stop-dialog rule"
     assert "if (real && b.position) body.push(" in html
@@ -1748,6 +1780,7 @@ def _sleeve_page_view(bots):
         "  return {tag, props: props || {},",
         "          kids: kids.filter((k) => k !== null && k !== undefined)};",
         "}",
+        _page_function(html, "isRealMode"),
         _page_function(html, "signedLots"),
         _page_function(html, "staleText"),
         _page_function(html, "staleBadge"),

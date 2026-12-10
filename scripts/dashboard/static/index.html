@@ -400,6 +400,7 @@ details.pnl[open] > summary::before { content: "▾"; }
       <div class="empty" id="f-pnl-empty" hidden data-i18n="pnl.empty"></div>
     </details>
     <div class="toolbar">
+      <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span></label>
       <label><input type="checkbox" id="show-retired"> <span data-i18n="fleet.show_retired"></span></label>
       <span class="legend" data-i18n="fleet.hint"></span>
     </div>
@@ -1103,6 +1104,7 @@ const I18N = {
     "pnl.overlay": "疊加台指期走勢",
     "pnl.empty": "尚無已平倉交易",
     "fleet.show_retired": "顯示已停用的機器人",
+    "fleet.real_only": "只看實單機器人",
     "fleet.hint": "點選任一列查看圖表、交易與日誌。損益顏色：紅＝獲利、綠＝虧損。",
     "col.status": "狀態",
     "col.day_title": "自最近一次夜盤開盤（15:00）起",
@@ -1653,6 +1655,7 @@ const I18N = {
     "pnl.overlay": "Overlay TX futures",
     "pnl.empty": "No closed trades yet",
     "fleet.show_retired": "Show retired bots",
+    "fleet.real_only": "Real-order bots only",
     "fleet.hint": "Select a row for the chart, trades and log. P&L colours: red = profit, green = loss.",
     "col.status": "Status",
     "col.day_title": "Since the latest night-session open (15:00)",
@@ -1769,8 +1772,13 @@ const STATE = {
 };
 const STATE_ORDER = ["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN", "RUNNING", "STOPPED"];
 const MODE = { paper: "mode.paper", semi_auto: "mode.semi", auto: "mode.auto" };
+// A bot or sleeve that places broker orders: any mode except paper
+// (pnl_history.is_real_mode). The tile, the sort and 只看實單 all use it.
+function isRealMode(m) {
+  return !!m && m !== "paper";
+}
 function modeBadge(m) {
-  const real = m && m !== "paper";
+  const real = isRealMode(m);
   return el("span", { class: real ? "mode real" : "mode" }, mapLabel(MODE, m) || m || "—");
 }
 function lossBadge(loss) {
@@ -2422,16 +2430,20 @@ const App = {
       head(t("trades.older")), ...older.map(row)];
   },
 
-  // Health tier first, then holders above flat bots inside the tier: an open
-  // position is what you act on, and a dead bot still holding one is why the
-  // tier stays the outer key. `position` is null when flat (snapshot._position
-  // returns None for size <= 0), so a broken bot row sorts as flat.
+  // Real-order bots first (they hold the broker account), then the health
+  // tier, then holders above flat bots inside the tier: an open position is
+  // what you act on. `position` is null when flat (snapshot._position returns
+  // None for size <= 0), so a broken bot row sorts as flat. 只看實單 drops the
+  // paper bots; the 需注意 tile then counts real bots only.
   visibleBots() {
     const all = this.fleet ? this.fleet.bots : [];
     const showRetired = $("show-retired").checked;
+    const realOnly = $("real-only").checked;
     const held = (b) => (b.position ? 1 : 0);
-    return all.filter((b) => showRetired || b.active)
-      .sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)
+    const real = (b) => (isRealMode(b.trading_mode) ? 1 : 0);
+    return all.filter((b) => (showRetired || b.active) && (!realOnly || real(b)))
+      .sort((a, b) => real(b) - real(a)
+        || STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)
         || held(b) - held(a)
         || a.id.localeCompare(b.id, "zh-Hant"));
   },
@@ -2447,7 +2459,7 @@ const App = {
       tile(t("state.running"), `${live} / ${bots.length}`),
       tile(t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
       tile(t("tile.holding"), String(holding)),
-      tile(t("tile.real_bots"), String(bots.filter((b) => b.trading_mode && b.trading_mode !== "paper").length)),
+      tile(t("tile.real_bots"), String(bots.filter((b) => isRealMode(b.trading_mode)).length)),
       tile(t("tile.unreal_pnl"), money(unreal)),
       tile(t("col.day"), money(sum("pnl_today"))),
       tile(t("tile.sim_pnl"), money(sum("pnl_total"))),
@@ -3663,7 +3675,10 @@ const App = {
   async refreshFleetPnl() {
     if (!$("f-pnl-box").open || this.current) return;
     try {
-      const pts = await this.getJson("/pnl-history/fleet" + ($("show-retired").checked ? "?retired=1" : ""));
+      const q = new URLSearchParams();
+      if ($("show-retired").checked) q.set("retired", "1");
+      if ($("real-only").checked) q.set("real", "1");
+      const pts = await this.getJson("/pnl-history/fleet" + (q.toString() ? "?" + q : ""));
       this.fleetPnlMkt = await this.loadPnlMarket(pts, "");
       this.fleetPnl = pts;
       this.drawFleetPnl();
@@ -3848,12 +3863,14 @@ const App = {
   },
 
   init() {
-    try { $("show-retired").checked = localStorage.getItem("showRetired") === "1"; } catch (e) {}
-    $("show-retired").addEventListener("change", (e) => {
-      try { localStorage.setItem("showRetired", e.target.checked ? "1" : "0"); } catch (err) {}
-      this.renderFleet();
-      this.refreshFleetPnl();
-    });
+    for (const [id, key] of [["show-retired", "showRetired"], ["real-only", "fleetRealOnly"]]) {
+      try { $(id).checked = localStorage.getItem(key) === "1"; } catch (e) {}
+      $(id).addEventListener("change", (e) => {
+        try { localStorage.setItem(key, e.target.checked ? "1" : "0"); } catch (err) {}
+        this.renderFleet();
+        this.refreshFleetPnl();
+      });
+    }
     for (const btn of $("lang-switch").children) btn.addEventListener("click", () => {
       chooseLang(btn.dataset.lang);
       this.onLangChange();
