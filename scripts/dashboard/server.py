@@ -6,14 +6,18 @@
 Serves one page plus two JSON endpoints built from ``snapshot``:
 
     GET /api/fleet               every bot under data/live
+    GET /api/portfolio           實單帳本: the coordinator's account net, guard
+                                 and broker orders joined to sleeve legs
+                                 (available: false on a per-bot install)
     GET /api/bot?id=<dir>        one bot: trades, decisions, log, regime
     GET /api/bars?id=<dir>[&before=YYYYMMDD|&after=YYYYMMDD][&days=N]
                                  stitched 1-min candles + trade markers
     GET /api/news[?session=&source=&min=&max=&limit=]
                                  W3 RSS scorer per-article history (新聞訊號)
     GET /pnl-history/<bot_id>    cumulative P&L per trading session (sim / real)
-    GET /pnl-history/fleet[?retired=1]
-                                 the same summed over the fleet
+    GET /pnl-history/fleet[?retired=1][&real=1]
+                                 the same summed over the fleet (real=1:
+                                 paper bots left out)
     GET /api/trades[?session=YYYY-MM-DD][&retired=1]
                                  closed trades of one trading day (default:
                                  the day containing now). Retired bots only
@@ -71,7 +75,7 @@ if _REPO not in sys.path:
 
 from scripts.dashboard import (  # noqa: E402
     chips_trend, control, news_feed, news_pulse, news_trend, pnl_history, position_log_view,
-    snapshot, workflows)
+    real_book, snapshot, workflows)
 from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
@@ -288,6 +292,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     **snapshot.fleet(now_tpe(), self.base_dir, host=self.host_label),
                     "control_enabled": self.control_enabled}))
                 self._send(200, body, "application/json; charset=utf-8")
+            elif url.path == "/api/portfolio":
+                body = self.cache.get("portfolio", lambda: _json(
+                    real_book.real_book(now_tpe(), self.base_dir)))
+                self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/bot":
                 bot_id = (query.get("id") or [""])[0]
                 bot_dir = snapshot.find_bot_dir(self.base_dir, bot_id)
@@ -333,9 +341,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/pnl-history/fleet":
                 retired = (query.get("retired") or ["0"])[0] == "1"
-                body = self.cache.get(f"pnl:fleet:{retired}", lambda: _json(
+                real = (query.get("real") or ["0"])[0] == "1"
+                body = self.cache.get(f"pnl:fleet:{retired}:{real}", lambda: _json(
                     pnl_history.fleet_history(now_tpe(), self.base_dir,
-                                              include_retired=retired)))
+                                              include_retired=retired,
+                                              real_only=real)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path.startswith("/pnl-history/"):
                 bot_id = unquote(url.path[len("/pnl-history/"):])

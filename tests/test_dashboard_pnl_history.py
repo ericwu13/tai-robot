@@ -45,12 +45,12 @@ def _trade(exit_dt, pnl, *, real=None, side="LONG", entry=45000, exit_=None,
     return t
 
 
-def _bot(base, name, trades, *, retired=False):
+def _bot(base, name, trades, *, retired=False, mode="auto"):
     d = base / name
     d.mkdir(parents=True)
     (d / "session.json").write_text(json.dumps({
         "strategy": "Demo", "symbol": name.split("_")[0], "bot_name": name.split("_", 1)[1],
-        "point_value": PV, "target_interval": 900, "trading_mode": "auto",
+        "point_value": PV, "target_interval": 900, "trading_mode": mode,
         "broker": {"trades": trades, "position_size": 0}}), encoding="utf-8")
     if retired:
         # The age must be relative to the pinned NOW, not the real clock, or the test becomes a date bomb.
@@ -144,6 +144,24 @@ def test_fleet_sums_bots_per_session_and_skips_retired(tmp_path):
     assert all_[-1]["sim_cumulative"] == 1150 - 9999
 
 
+def test_fleet_real_only_drops_only_paper_bots(tmp_path):
+    _bot(tmp_path, "TMF00_real", [_trade("2026-11-05 16:00", 100, real="real")], mode="real")
+    _bot(tmp_path, "TMF00_auto", [_trade("2026-11-05 16:30", 20)], mode="auto")
+    _bot(tmp_path, "TMF00_paper", [_trade("2026-11-05 17:00", 5000)], mode="paper")
+    _bot(tmp_path, "TMF00_nomode", [_trade("2026-11-05 17:30", 7000)], mode="")
+    _bot(tmp_path, "TMF00_oldreal", [_trade("2026-11-05 18:00", -9999)],
+         retired=True, mode="real")
+
+    def last(**kw):
+        return pnl_history.fleet_history(NOW, str(tmp_path), pid_alive_fn=_never_alive,
+                                         **kw)[-1]["sim_cumulative"]
+
+    assert last() == 100 + 20 + 5000 + 7000
+    # No mode (unreadable) is kept: it may be a real bot.
+    assert last(real_only=True) == 100 + 20 + 7000
+    assert last(real_only=True, include_retired=True) == 100 + 20 + 7000 - 9999
+
+
 def test_fleet_survives_a_broken_bot(tmp_path):
     _bot(tmp_path, "TMF00_a", [_trade("2026-11-05 16:00", 10)])
     bad = tmp_path / "TMF00_bad"
@@ -197,6 +215,16 @@ def test_fleet_endpoint_and_retired_toggle(pnl_server):
     assert [(p["session"], p["sim_cumulative"]) for p in pts] == [
         ("2026-11-04", 1000), ("2026-11-05", 900)]
     pts = _get(pnl_server + "/pnl-history/fleet?retired=1")
+    assert pts[-1]["sim_cumulative"] == 900 + 5000
+
+
+def test_fleet_endpoint_real_only(pnl_server, tmp_path):
+    _bot(tmp_path, "TMF00_paperbot", [_trade("2026-11-05 19:00", 777)], mode="paper")
+    pts = _get(pnl_server + "/pnl-history/fleet")
+    assert pts[-1]["sim_cumulative"] == 900 + 777
+    pts = _get(pnl_server + "/pnl-history/fleet?real=1")
+    assert pts[-1]["sim_cumulative"] == 900
+    pts = _get(pnl_server + "/pnl-history/fleet?real=1&retired=1")
     assert pts[-1]["sim_cumulative"] == 900 + 5000
 
 
