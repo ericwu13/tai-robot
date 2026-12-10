@@ -1099,6 +1099,12 @@ def _evolution_end(key: str) -> None:
         _evolution_in_progress.discard(key)
 
 
+def _evolution_running(key: str) -> bool:
+    """True while a run holds ``key`` (the offline portfolio job waits on it)."""
+    with _evolution_guard_lock:
+        return key in _evolution_in_progress
+
+
 def _evolution_guard_clear() -> None:
     """Drop every in-progress mark. Tests only."""
     with _evolution_guard_lock:
@@ -7870,18 +7876,26 @@ class BacktestApp:
                 """Best locally-available validation data (no API fetch)."""
                 if live:
                     # Full session history from the bot's daily 1-min CSVs
-                    # beats the in-memory aggregated bars (~warmup window);
-                    # BacktestEngine aggregates 1-min feeds to the strategy's
-                    # native timeframe internally.
+                    # beats the in-memory aggregated bars (~warmup window).
+                    # The engine aggregates a 1-min feed only for
+                    # htf_intervals strategies, so a single-TF strategy gets
+                    # the CSVs aggregated to its own timeframe here (D14).
+                    # ``evolution_bars_dir`` (offline portfolio job) names
+                    # where the CSVs are; a live runner has none.
+                    from src.evolution.forward_ledger import bars_for_strategy
                     from src.live.live_runner import load_1m_bars_from_csvs
                     mem_bars = self._live_runner.get_bars()
                     csv_bars = load_1m_bars_from_csvs(
-                        self._live_runner.bot_dir, self._live_runner.symbol)
+                        getattr(self._live_runner, "evolution_bars_dir", None)
+                        or self._live_runner.bot_dir,
+                        self._live_runner.symbol)
 
                     def _span(bs):
                         return (bs[-1].dt - bs[0].dt) if len(bs) >= 2 else timedelta(0)
                     if csv_bars and _span(csv_bars) >= _span(mem_bars):
-                        return csv_bars, "bot 1m CSV history"
+                        return (bars_for_strategy(self._live_runner.strategy,
+                                                  csv_bars),
+                                "bot 1m CSV history")
                     return mem_bars, "in-memory session bars"
                 return list(self._last_bars or []), "last backtest dataset"
             display_name = self.strategy_var.get()
@@ -8709,9 +8723,9 @@ class BacktestApp:
                         return
 
                     # ── Phase 3: validation backtest ──
-                    # The feed may be 1-min CSVs or API bars (engine
-                    # aggregates sub-native feeds internally) — size guards
-                    # in NATIVE bars, not feed bars.
+                    # The feed may be 1-min (an htf_intervals strategy: the
+                    # engine aggregates it) or bars at the strategy's own
+                    # timeframe — size guards in NATIVE bars, not feed bars.
                     feed_iv = bars[0].interval if bars else 0
                     native_est = len(bars)
                     if feed_iv and native_sec > feed_iv:
