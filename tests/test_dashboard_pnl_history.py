@@ -144,7 +144,7 @@ def test_fleet_sums_bots_per_session_and_skips_retired(tmp_path):
     assert all_[-1]["sim_cumulative"] == 1150 - 9999
 
 
-def test_fleet_real_only_keeps_real_order_bots(tmp_path):
+def test_fleet_real_only_drops_only_paper_bots(tmp_path):
     _bot(tmp_path, "TMF00_real", [_trade("2026-11-05 16:00", 100, real="real")], mode="real")
     _bot(tmp_path, "TMF00_auto", [_trade("2026-11-05 16:30", 20)], mode="auto")
     _bot(tmp_path, "TMF00_paper", [_trade("2026-11-05 17:00", 5000)], mode="paper")
@@ -157,13 +157,9 @@ def test_fleet_real_only_keeps_real_order_bots(tmp_path):
                                          **kw)[-1]["sim_cumulative"]
 
     assert last() == 100 + 20 + 5000 + 7000
-    assert last(real_only=True) == 100 + 20
-    assert last(real_only=True, include_retired=True) == 100 + 20 - 9999
-
-
-def test_is_real_mode():
-    assert [pnl_history.is_real_mode(m) for m in ("real", "auto", "paper", "", None)] == [
-        True, True, False, False, False]
+    # No mode (unreadable) is kept: it may be a real bot.
+    assert last(real_only=True) == 100 + 20 + 7000
+    assert last(real_only=True, include_retired=True) == 100 + 20 + 7000 - 9999
 
 
 def test_fleet_survives_a_broken_bot(tmp_path):

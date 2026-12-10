@@ -400,7 +400,8 @@ details.pnl[open] > summary::before { content: "▾"; }
       <div class="empty" id="f-pnl-empty" hidden data-i18n="pnl.empty"></div>
     </details>
     <div class="toolbar">
-      <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span></label>
+      <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span>
+        <span class="sub" id="real-only-hidden"></span></label>
       <label><input type="checkbox" id="show-retired"> <span data-i18n="fleet.show_retired"></span></label>
       <span class="legend" data-i18n="fleet.hint"></span>
     </div>
@@ -1105,6 +1106,7 @@ const I18N = {
     "pnl.empty": "尚無已平倉交易",
     "fleet.show_retired": "顯示已停用的機器人",
     "fleet.real_only": "只看實單機器人",
+    "fleet.paper_hidden": "（已隱藏 {p0} 個模擬）",
     "fleet.hint": "點選任一列查看圖表、交易與日誌。損益顏色：紅＝獲利、綠＝虧損。",
     "col.status": "狀態",
     "col.day_title": "自最近一次夜盤開盤（15:00）起",
@@ -1656,6 +1658,7 @@ const I18N = {
     "pnl.empty": "No closed trades yet",
     "fleet.show_retired": "Show retired bots",
     "fleet.real_only": "Real-order bots only",
+    "fleet.paper_hidden": "({p0} paper hidden)",
     "fleet.hint": "Select a row for the chart, trades and log. P&L colours: red = profit, green = loss.",
     "col.status": "Status",
     "col.day_title": "Since the latest night-session open (15:00)",
@@ -1772,10 +1775,18 @@ const STATE = {
 };
 const STATE_ORDER = ["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN", "RUNNING", "STOPPED"];
 const MODE = { paper: "mode.paper", semi_auto: "mode.semi", auto: "mode.auto" };
-// A bot or sleeve that places broker orders: any mode except paper
-// (pnl_history.is_real_mode). The tile, the sort and 只看實單 all use it.
+// A bot or sleeve that places broker orders: any mode except paper. The
+// 實單機器人 tile counts these.
 function isRealMode(m) {
   return !!m && m !== "paper";
+}
+// Not known to be paper. An unreadable bot (broken row, missing or corrupt
+// session.json) has no mode; like the stop dialog, the sort and 只看實單
+// treat it as possibly real, so a real bot that hits a read error never
+// drops out of the real-only view or the 需注意 count
+// (pnl_history.fleet_history uses the same rule).
+function maybeReal(m) {
+  return m !== "paper";
 }
 function modeBadge(m) {
   const real = isRealMode(m);
@@ -2430,18 +2441,22 @@ const App = {
       head(t("trades.older")), ...older.map(row)];
   },
 
-  // Real-order bots first (they hold the broker account), then the health
-  // tier, then holders above flat bots inside the tier: an open position is
-  // what you act on. `position` is null when flat (snapshot._position returns
-  // None for size <= 0), so a broken bot row sorts as flat. 只看實單 drops the
-  // paper bots; the 需注意 tile then counts real bots only.
+  // Real-order bots first (they hold the broker account; an unreadable bot
+  // counts as one, see maybeReal), then the health tier, then holders above
+  // flat bots inside the tier: an open position is what you act on.
+  // `position` is null when flat (snapshot._position returns None for
+  // size <= 0), so a broken bot row sorts as flat. 只看實單 drops the paper
+  // bots; the 需注意 tile then counts the remaining bots only.
   visibleBots() {
     const all = this.fleet ? this.fleet.bots : [];
     const showRetired = $("show-retired").checked;
     const realOnly = $("real-only").checked;
     const held = (b) => (b.position ? 1 : 0);
-    const real = (b) => (isRealMode(b.trading_mode) ? 1 : 0);
-    return all.filter((b) => (showRetired || b.active) && (!realOnly || real(b)))
+    const real = (b) => (maybeReal(b.trading_mode) ? 1 : 0);
+    const shown = (b) => (showRetired || b.active) && (!realOnly || real(b));
+    const hidden = all.filter((b) => (showRetired || b.active) && !shown(b)).length;
+    $("real-only-hidden").textContent = hidden ? t("fleet.paper_hidden", {p0: hidden}) : "";
+    return all.filter(shown)
       .sort((a, b) => real(b) - real(a)
         || STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state)
         || held(b) - held(a)
@@ -3674,12 +3689,16 @@ const App = {
 
   async refreshFleetPnl() {
     if (!$("f-pnl-box").open || this.current) return;
+    // Two quick toggles start two fetches: only the newest may draw.
+    const tok = this.fleetPnlTok = (this.fleetPnlTok || 0) + 1;
     try {
       const q = new URLSearchParams();
       if ($("show-retired").checked) q.set("retired", "1");
       if ($("real-only").checked) q.set("real", "1");
       const pts = await this.getJson("/pnl-history/fleet" + (q.toString() ? "?" + q : ""));
-      this.fleetPnlMkt = await this.loadPnlMarket(pts, "");
+      const mkt = await this.loadPnlMarket(pts, "");
+      if (tok !== this.fleetPnlTok) return;
+      this.fleetPnlMkt = mkt;
       this.fleetPnl = pts;
       this.drawFleetPnl();
     } catch (e) { /* the banner is driven by /api/fleet */ }

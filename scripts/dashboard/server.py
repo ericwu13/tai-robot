@@ -17,7 +17,7 @@ Serves one page plus two JSON endpoints built from ``snapshot``:
     GET /pnl-history/<bot_id>    cumulative P&L per trading session (sim / real)
     GET /pnl-history/fleet[?retired=1][&real=1]
                                  the same summed over the fleet (real=1:
-                                 real-order bots only)
+                                 paper bots left out)
     GET /api/trades[?session=YYYY-MM-DD][&retired=1]
                                  closed trades of one trading day (default:
                                  the day containing now). Retired bots only

@@ -617,7 +617,7 @@ def _sorted_ids_under_node(bots):
     cmp_ = re.search(r"\.sort\((\(a, b\) =>[\s\S]*?)\);", html)
     assert order and held and real and cmp_, "could not extract the fleet comparator"
     prog = (f"const STATE_ORDER = {order.group(1)};\n"
-            f"{_page_function(html, 'isRealMode')}\n"
+            f"{_page_function(html, 'maybeReal')}\n"
             f"const held = {held.group(1)};\n"
             f"const real = {real.group(1)};\n"
             f"const cmp = {cmp_.group(1)};\n"
@@ -693,18 +693,66 @@ def test_fleet_sort_keys_are_ordered_real_then_tier_then_position_then_name():
     assert real < tier < pos < name, block
 
 
+def _shown_ids_under_node(bots, *, real_only, show_retired=False):
+    """Run the page's own visibleBots() filter (``shown``) under node."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable — cannot execute the page filter")
+    html = _index_html()
+    real = re.search(r"const real = (\(b\) => [^;]+);", html)
+    shown = re.search(r"const shown = (\(b\) => [^;]+);", html)
+    assert real and shown, "could not extract the fleet filter"
+    prog = (f"{_page_function(html, 'maybeReal')}\n"
+            f"const realOnly = {json.dumps(real_only)};\n"
+            f"const showRetired = {json.dumps(show_retired)};\n"
+            f"const real = {real.group(1)};\n"
+            f"const shown = {shown.group(1)};\n"
+            "const bots = JSON.parse(process.argv[1]);\n"
+            "console.log(JSON.stringify(bots.filter(shown).map((b) => b.id)));\n")
+    run = subprocess.run([node, "-e", prog, json.dumps(bots)],
+                         capture_output=True, text=True, encoding="utf-8",
+                         timeout=30)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_real_only_keeps_an_unreadable_bot(tmp_path):
+    """只看實單 drops paper bots only. A bot the dashboard cannot read (a
+    broken row, or no session.json yet) has no mode and may be a real bot
+    holding a position, so it stays in the view and sorts with the real
+    group."""
+    live = tmp_path / "live"
+    make_bot(live, "TMF00_paper")
+    make_bot(live, "TMF00_real", mode="auto")
+    make_bot(live, "TMF00_semi", mode="semi_auto")
+    gone = make_bot(live, "TMF00_unread", mode="auto")
+    (gone / "session.json").unlink()
+    bots = snapshot.fleet(NOW, str(live), pid_alive_fn=_alive)["bots"]
+    bots.append(snapshot._broken_bot(str(live / "TMF00_broken"), ValueError("x")))
+    modes = {b["id"]: b.get("trading_mode", "") for b in bots}
+    assert modes["TMF00_unread"] == "" and modes["TMF00_broken"] == ""
+
+    assert sorted(_shown_ids_under_node(bots, real_only=True)) == [
+        "TMF00_broken", "TMF00_real", "TMF00_semi", "TMF00_unread"]
+    assert len(_shown_ids_under_node(bots, real_only=False)) == 5
+    assert _sorted_ids_under_node(bots)[-1] == "TMF00_paper"
+
+
 def test_real_only_picker_filters_the_fleet_and_the_chart():
-    """只看實單 hides paper bots from the table and tiles, and the fleet P&L
-    chart asks the server for the same set (real=1); both are remembered."""
+    """只看實單 hides paper bots from the table and tiles, says how many it
+    hid, and the fleet P&L chart asks the server for the same set (real=1);
+    both toggles are remembered, and only the newest chart fetch draws."""
     html = _index_html()
     assert '<input type="checkbox" id="real-only">' in html
     assert '"fleet.real_only": "只看實單機器人"' in html
     assert '"fleet.real_only": "Real-order bots only"' in html
+    assert '$("real-only-hidden").textContent' in html
     block = html[html.index("visibleBots()"):]
     block = block[:block.index("},")]
-    assert '$("real-only").checked' in block and "(!realOnly || real(b))" in block
+    assert '$("real-only").checked' in block and "return all.filter(shown)" in block
     assert 'if ($("real-only").checked) q.set("real", "1");' in html
     assert '["real-only", "fleetRealOnly"]' in html
+    assert "if (tok !== this.fleetPnlTok) return;" in html
 
 
 def test_held_position_gets_a_fleet_row_marker():
