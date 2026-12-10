@@ -152,19 +152,32 @@ def bot_history(now: datetime, bot_dir: str, session_of=None) -> list[dict]:
     return _cumulate(_bot_sessions(now, bot_dir, session_of), current_session(now))
 
 
+def is_real_mode(mode) -> bool:
+    """A bot or sleeve that places broker orders: any mode except paper.
+
+    The page's 實單機器人 tile and 只看實單 picker use the same rule."""
+    return bool(mode) and mode != "paper"
+
+
 def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False,
+                  real_only: bool = False,
                   pid_alive_fn=snapshot.pid_alive) -> list[dict]:
     """Every bot's sessions summed. Retired bots (the page's 顯示已停用 toggle)
-    are left out unless asked for, so the chart matches the fleet tiles."""
+    are left out unless asked for, and ``real_only`` (the 只看實單 picker)
+    keeps only real-order bots, so the chart matches the fleet tiles."""
     session_of = _SessionOf()
     combined: dict[str, dict] = {}
     book = snapshot.BookCache()
     for bot_dir in snapshot.discover_bot_dirs(base_dir):
         try:
-            if not include_retired and not snapshot.bot_summary(
-                    now, bot_dir, pid_alive_fn=pid_alive_fn,
-                    book=book).get("active", True):
-                continue
+            if not include_retired or real_only:
+                summary = snapshot.bot_summary(now, bot_dir,
+                                               pid_alive_fn=pid_alive_fn,
+                                               book=book)
+                if not include_retired and not summary.get("active", True):
+                    continue
+                if real_only and not is_real_mode(summary.get("trading_mode")):
+                    continue
             _merge(combined, _bot_sessions(now, bot_dir, session_of, book))
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
