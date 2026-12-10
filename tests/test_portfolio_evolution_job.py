@@ -318,16 +318,24 @@ def test_nothing_written_under_data_live_and_no_lock(
     reads: list[str] = []
     real_open_shared = fileio.open_shared
 
+    # On POSIX open_shared is a plain open(path, "rb"); an open made inside
+    # it is still a shared read, not a plain one.
+    inside = [0]
+
     def spy_shared(path):
         reads.append(os.path.abspath(path))
-        return real_open_shared(path)
+        inside[0] += 1
+        try:
+            return real_open_shared(path)
+        finally:
+            inside[0] -= 1
 
     live = os.path.normcase(str(install["live"]))
     real_open = open
     plain: list[str] = []
 
     def spy_open(file, *args, **kwargs):
-        if isinstance(file, (str, os.PathLike)) and os.path.normcase(
+        if not inside[0] and isinstance(file, (str, os.PathLike)) and os.path.normcase(
                 os.path.abspath(file)).startswith(live):
             plain.append(os.fspath(file))
         return real_open(file, *args, **kwargs)
