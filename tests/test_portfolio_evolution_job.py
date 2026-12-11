@@ -546,10 +546,254 @@ def test_live_other_job_refuses(tmp_path):
     data = json.loads((tmp_path / pj.JOB_LATCH_FILENAME).read_text("utf-8"))
     data["pid"] = os.getpid() + 1
     (tmp_path / pj.JOB_LATCH_FILENAME).write_text(json.dumps(data), "utf-8")
+    no_clock = lambda pid: None  # noqa: E731
     assert "is running" in pj.job_latch_refusal(
-        str(tmp_path), "2026-W50", pid_alive=lambda pid: True)
+        str(tmp_path), "2026-W50", pid_alive=lambda pid: True, create_time=no_clock)
     assert pj.job_latch_refusal(
-        str(tmp_path), "2026-W50", pid_alive=lambda pid: False) == ""
+        str(tmp_path), "2026-W50", pid_alive=lambda pid: False,
+        create_time=no_clock) == ""
+
+
+# ── crash recovery: no week stuck at "started" ───────────────────────
+
+_T0 = datetime(2026, 12, 12, 6, 10, 0, 123000, tzinfo=timezone.utc)
+
+
+def _started_latch(root: Path, *, pid: int, proc_started=None) -> dict:
+    pj.write_job_latch(str(root), "2026-W50", "started", SAT)
+    data = json.loads((root / pj.JOB_LATCH_FILENAME).read_text("utf-8"))
+    data["pid"] = pid
+    data.pop("proc_started", None)
+    if proc_started is not None:
+        data["proc_started"] = proc_started.isoformat(timespec="milliseconds")
+    (root / pj.JOB_LATCH_FILENAME).write_text(json.dumps(data), "utf-8")
+    return data
+
+
+def test_reused_pid_does_not_block_the_week(tmp_path):
+    """A hard-crashed job whose pid Windows gave to another process."""
+    other = os.getpid() + 1
+    _started_latch(tmp_path, pid=other, proc_started=_T0)
+    alive = lambda pid: True  # noqa: E731
+
+    def refusal(created):
+        return pj.job_latch_refusal(str(tmp_path), "2026-W50", pid_alive=alive,
+                                    create_time=lambda pid: created)
+
+    # Same process (start within the tolerance) → still refused.
+    assert "is running" in refusal(_T0 + timedelta(seconds=1))
+    # The pid now belongs to a process started later → run.
+    assert refusal(_T0 + timedelta(hours=1)) == ""
+    # The new process's start cannot be read → keep the job out.
+    assert "is running" in refusal(None)
+
+    def raises(pid):
+        raise OSError("boom")
+    assert "is running" in pj.job_latch_refusal(
+        str(tmp_path), "2026-W50", pid_alive=alive, create_time=raises)
+    # A naive clock reading is UTC, compared, not ignored.
+    naive = _T0.replace(tzinfo=None)
+    assert refusal(naive + timedelta(hours=1)) == ""
+    assert "is running" in refusal(naive)
+    # Neither a non-datetime nor an unparseable record lets a job in.
+    assert "is running" in refusal("2026-12-12")
+    data = _started_latch(tmp_path, pid=other)
+    data["proc_started"] = "not a time"
+    (tmp_path / pj.JOB_LATCH_FILENAME).write_text(json.dumps(data), "utf-8")
+    assert "is running" in refusal(_T0 + timedelta(hours=1))
+    # An old latch without proc_started → the pid check alone decides.
+    _started_latch(tmp_path, pid=other)
+    assert "is running" in refusal(_T0 + timedelta(hours=1))
+
+
+@pytest.mark.parametrize("state", ["partial", "aborted", "crashed"])
+def test_finished_job_still_posting_keeps_a_rerun_out(tmp_path, state):
+    """Its aborted worker may live until that process exits."""
+    data = _started_latch(tmp_path, pid=os.getpid() + 4, proc_started=_T0)
+    data["state"] = state
+    (tmp_path / pj.JOB_LATCH_FILENAME).write_text(json.dumps(data), "utf-8")
+    same = lambda pid: _T0  # noqa: E731
+    assert "is running" in pj.job_latch_refusal(
+        str(tmp_path), "2026-W50", pid_alive=lambda pid: True, create_time=same)
+    assert pj.job_latch_refusal(
+        str(tmp_path), "2026-W50", pid_alive=lambda pid: False, create_time=same) == ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="process start time is read on Windows only")
+def test_latch_records_this_process_start(tmp_path):
+    pj.write_job_latch(str(tmp_path), "2026-W50", "started", SAT)
+    data = pj.read_job_latch(str(tmp_path))
+    assert data["proc_started"]
+    # This process is running: the latch names it, whatever the clock says.
+    assert pj.latch_owner_running(data)
+
+
+def test_crash_outside_a_sleeve_posts_a_summary_and_leaves_the_week_open(
+        tmp_path, stub_validation, monkeypatch):
+    install = make_install(tmp_path)
+    rec = Recorder()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("disk gone")
+    real_snapshot = pj.snapshot_bars
+    monkeypatch.setattr(pj, "snapshot_bars", boom)
+    code, logs = run(install, rec=rec)
+    assert code == pj.EXIT_CRASHED, logs
+    latch = pj.read_job_latch(str(install["state"]))
+    assert latch["state"] == "crashed"
+    assert "disk gone" in latch["error"]
+    assert latch["pending"] == ["alpha", "beta"]
+    summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
+    assert "the job crashed: [RuntimeError] disk gone" in summary
+    assert not (install["state"] / pj.SNAPSHOT_DIRNAME).exists()
+    assert any("Traceback" in x for x in logs), logs
+    # The next scheduled run that day is not refused and does the week.
+    monkeypatch.setattr(pj, "snapshot_bars", real_snapshot)
+    code, logs = run(install, now=SAT + timedelta(hours=2))
+    assert code == pj.EXIT_OK, logs
+    assert len(rows(install, "alpha")) == 1
+    assert len(rows(install, "beta")) == 1
+    assert pj.read_job_latch(str(install["state"]))["state"] == "done"
+
+
+def test_seed_error_is_one_sleeve_error(tmp_path, stub_validation, monkeypatch):
+    install = make_install(tmp_path)
+    real_seed = pj.seed_state_dir
+
+    def seed(plan, **kw):
+        if plan.sleeve_id == "alpha":
+            raise PermissionError("sleeve dir locked")
+        return real_seed(plan, **kw)
+    monkeypatch.setattr(pj, "seed_state_dir", seed)
+    rec = Recorder()
+    code, logs = run(install, rec=rec)
+    assert code == pj.EXIT_OK, logs
+    assert rows(install, "alpha") == []
+    assert len(rows(install, "beta")) == 1
+    latch = pj.read_job_latch(str(install["state"]))
+    assert (latch["state"], latch["pending"]) == ("partial", ["alpha"])
+    summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
+    assert "alpha [absolute (real)]: error" in summary
+    assert "sleeve dir locked" in summary
+
+
+def test_failed_summary_post_still_finishes_the_week(tmp_path, stub_validation):
+    install = make_install(tmp_path)
+    rec = Recorder()
+    per_sleeve = rec.factory
+
+    def factory(sid, symbol):
+        if sid == "portfolio":
+            raise ConnectionError("discord down")
+        return per_sleeve(sid, symbol)
+    rec.factory = factory
+    code, logs = run(install, rec=rec)
+    assert code == pj.EXIT_OK, logs
+    assert pj.read_job_latch(str(install["state"]))["state"] == "done"
+    assert any("summary post failed" in x for x in logs), logs
+
+
+def test_rerun_after_a_dead_job_says_so(tmp_path, stub_validation, monkeypatch):
+    monkeypatch.setattr(pj, "_pid_alive", lambda pid: pid == os.getpid())
+    install = make_install(tmp_path)
+    install["state"].mkdir(parents=True, exist_ok=True)
+    _started_latch(install["state"], pid=999999)
+    rec = Recorder()
+    code, logs = run(install, rec=rec, now=SAT + timedelta(hours=2))
+    assert code == pj.EXIT_OK, logs
+    summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
+    assert "previous run (pid 999999" in summary
+    assert "ended without finishing" in summary
+    assert pj.read_job_latch(str(install["state"]))["state"] == "done"
+    # A normal rerun after a finished week adds no such note.
+    assert pj.dead_run_note(pj.read_job_latch(str(install["state"])), "2026-W50") == ""
+
+
+def test_error_while_the_worker_runs_stops_the_job(
+        tmp_path, stub_validation, monkeypatch):
+    """The next sleeve must never run beside an orphaned worker."""
+    install = make_install(tmp_path)
+
+    def wait_raises(rb_, key, host, **_k):
+        raise RuntimeError("poll failed")
+    cancelled = []
+
+    def cancel(rb_, key, host, **kw):
+        cancelled.append((key, host, kw["grace_s"]))
+        host._evolution_cancel = True
+    monkeypatch.setattr(pj, "_wait_for_worker", wait_raises)
+    monkeypatch.setattr(pj, "_cancel_worker", cancel)
+    monkeypatch.setattr(rb, "_evolution_running", lambda key: True)
+    rec = Recorder()
+    code, logs = run(install, rec=rec)
+    assert code == pj.EXIT_ABORTED, logs
+    assert len(cancelled) == 1
+    key, host, grace = cancelled[0]
+    assert host._evolution_cancel and grace == 5.0
+    assert key == rb._evolution_run_key(host, str(install["state"] / "alpha"))
+    summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
+    assert "alpha [absolute (real)]: error" in summary
+    assert "cancelled and later sleeves were not started" in summary
+    assert "beta" not in summary
+    assert pj.read_job_latch(str(install["state"]))["state"] == "aborted"
+
+
+def test_crash_between_sleeves_keeps_what_finished(tmp_path, stub_validation, monkeypatch):
+    import src.live.headless as headless
+    install = make_install(tmp_path)
+    alpha_ended = []
+    real_new_rows = pj._new_rows
+
+    def new_rows(state_dir, before):
+        alpha_ended.append(state_dir)   # alpha's wait is over
+        return real_new_rows(state_dir, before)
+
+    def stop_requested(_root):
+        if alpha_ended:
+            raise OSError("STOP check failed")
+        return False
+    monkeypatch.setattr(pj, "_new_rows", new_rows)
+    monkeypatch.setattr(headless, "stop_requested", stop_requested)
+    rec = Recorder()
+    code, logs = run(install, rec=rec)
+    assert code == pj.EXIT_CRASHED, logs
+    latch = pj.read_job_latch(str(install["state"]))
+    assert (latch["state"], latch["pending"]) == ("crashed", ["beta"])
+    summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
+    assert "alpha [absolute (real)]: pass/validation" in summary
+    assert "the job crashed: [OSError] STOP check failed; the week stays open" in summary
+
+
+def test_failed_pending_scan_is_a_crash(tmp_path, stub_validation, monkeypatch):
+    install = make_install(tmp_path)
+    real_done = pj._slot_done
+
+    def slot_done(state_dir, week):
+        if rows(install, "alpha") and rows(install, "beta"):
+            raise OSError("slot unreadable")
+        return real_done(state_dir, week)
+    monkeypatch.setattr(pj, "_slot_done", slot_done)
+    code, logs = run(install)
+    assert code == pj.EXIT_CRASHED, logs
+    latch = pj.read_job_latch(str(install["state"]))
+    assert latch["state"] == "crashed" and "slot unreadable" in latch["error"]
+    assert "pending" not in latch
+    assert any("could not list the unfinished sleeves" in x for x in logs), logs
+
+
+def test_dry_run_crash_posts_and_writes_no_latch(tmp_path, stub_validation, monkeypatch):
+    install = make_install(tmp_path)
+    monkeypatch.setattr(pj, "snapshot_bars",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    rec = Recorder()
+    code, logs = run(install, rec=rec, dry_run=True, now=SAT)
+    assert code == pj.EXIT_CRASHED, logs
+    summary = [m for m in rec.sent["portfolio"] if m[0] == "evolution"][0][1]
+    assert "(dry run)" in summary
+    assert "the job crashed: [RuntimeError] x" in summary
+    assert "stays open" not in summary
+    assert pj.read_job_latch(str(install["state"] / "dryrun")) is None
+    assert pj.read_job_latch(str(install["state"])) is None
 
 
 def test_sleeve_filtered_run_leaves_the_week_partial(tmp_path, stub_validation):
