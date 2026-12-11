@@ -46,10 +46,11 @@ import contextlib
 import json
 import os
 import shutil
+import traceback
 import time
 import types
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from datetime import time as dt_time
 from pathlib import Path
 
@@ -101,6 +102,10 @@ EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_REFUSED = 4
 EXIT_ABORTED = 6
+EXIT_CRASHED = 8
+# A latch's recorded process start vs. the live pid's: further apart than
+# this and the pid was reused by another process.
+_CREATE_TIME_TOLERANCE_S = 2.0
 
 # BacktestApp methods the pipeline calls on its host, bound unchanged.
 _BORROWED = (
@@ -277,6 +282,10 @@ def write_job_latch(root: str, week: str, state: str, now: datetime,
     tmp = f"{path}.{os.getpid()}.tmp"
     data = {"week": week, "state": state, "pid": os.getpid(),
             "at": _tpe(now).strftime("%Y-%m-%d %H:%M:%S")}
+    created = _process_create_time(os.getpid())
+    if created is not None:
+        # Lets a later run tell this job from a process that reused its pid.
+        data["proc_started"] = created.isoformat(timespec="milliseconds")
     data.update(extra)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
@@ -291,13 +300,64 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def job_latch_refusal(root: str, week: str, *, pid_alive=_pid_alive) -> str:
+def _process_create_time(pid: int) -> datetime | None:
+    try:
+        from src.live.headless import process_create_time
+        return process_create_time(pid)
+    except Exception:
+        return None
+
+
+def latch_owner_running(data: dict, *, pid_alive=None,
+                        create_time=None) -> bool:
+    """True when the process that wrote a latch may still be running.
+
+    The pid must be alive. When the latch recorded its process start
+    (``proc_started``) and the live pid's start can be read, the two must
+    match: a mismatch means Windows reused the pid after a hard crash.
+    Either side missing or unreadable leaves the pid check in charge, so
+    an old latch or an unreadable clock still keeps a second job out.
+    A pid reused by a process this account cannot open (another user,
+    elevated) reads as alive with no start time, so it still blocks: the
+    same fail-closed trade-off as the dashboard's ``headless_live``.
+    """
+    pid_alive = pid_alive or _pid_alive
+    create_time = create_time or _process_create_time
+    try:
+        pid = int(data.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or not pid_alive(pid):
+        return False
+    recorded = data.get("proc_started")
+    if not isinstance(recorded, str) or not recorded:
+        return True
+    try:
+        started = datetime.fromisoformat(recorded)
+        created = create_time(pid)
+    except Exception:
+        return True
+    if not isinstance(created, datetime):
+        return True
+    # Naive means UTC on both sides (headless.process_create_time is aware).
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return abs((created - started).total_seconds()) <= _CREATE_TIME_TOLERANCE_S
+
+
+def job_latch_refusal(root: str, week: str, *, pid_alive=None,
+                      create_time=None) -> str:
     """Why this ISO week's job must not run again, or ``""``.
 
-    ``done`` for the week (every sleeve's slot done) → refuse. ``started``
-    by a live other process → refuse. ``partial`` (a ``--sleeve`` run or a
-    retryable failure), ``aborted``, or a ``started`` latch whose process
-    is gone → run again; each sleeve whose slot is ``done`` is skipped.
+    ``done`` for the week (every sleeve's slot done) → refuse. Any other
+    state whose writer is still running → refuse: a ``started`` job, or
+    one that already wrote ``partial``/``aborted``/``crashed`` and is still
+    posting its summary (an aborted worker may outlive the grace until
+    that process exits). Otherwise run again — including a ``started``
+    latch whose pid now belongs to another process — and skip each sleeve
+    whose slot is ``done``.
     """
     data = read_job_latch(root)
     if not data or str(data.get("week", "")) != week:
@@ -305,10 +365,26 @@ def job_latch_refusal(root: str, week: str, *, pid_alive=_pid_alive) -> str:
     if data.get("state") == "done":
         return f"the portfolio job already finished {week} ({data.get('at', '')})"
     pid = data.get("pid")
-    if data.get("state") == "started" and pid and int(pid) != os.getpid() \
-            and pid_alive(int(pid)):
+    if pid and int(pid) != os.getpid() \
+            and latch_owner_running(data, pid_alive=pid_alive,
+                                    create_time=create_time):
         return f"another portfolio job (pid {pid}) is running {week}"
     return ""
+
+
+def dead_run_note(data: dict | None, week: str) -> str:
+    """A line for the summary when this week's last run died mid-job.
+
+    Called only after ``job_latch_refusal`` let this run start, so a
+    ``started`` latch for the week here belongs to a run that is gone: it
+    never wrote its own summary or final state.
+    """
+    if not data or str(data.get("week", "")) != week \
+            or data.get("state") != "started" or data.get("pid") == os.getpid():
+        return ""
+    return (f"the previous run (pid {data.get('pid')}, started "
+            f"{data.get('at', '?')} TPE) ended without finishing; "
+            "its unfinished sleeves are retried now")
 
 
 # ── copies out of data/live ──────────────────────────────────────────
@@ -644,13 +720,20 @@ def _wait_for_worker(rb, key: str, host, *, expired, poll_s: float,
     """
     while rb._evolution_running(key):
         if expired():
-            host._evolution_cancel = True
-            end = time.monotonic() + grace_s
-            while rb._evolution_running(key) and time.monotonic() < end:
-                sleep(poll_s)
+            _cancel_worker(rb, key, host, poll_s=poll_s, grace_s=grace_s,
+                           sleep=sleep)
             return False
         sleep(poll_s)
     return True
+
+
+def _cancel_worker(rb, key: str, host, *, poll_s: float, grace_s: float,
+                   sleep=time.sleep) -> None:
+    """Cancel the pipeline like the GUI stop, then wait up to ``grace_s``."""
+    host._evolution_cancel = True
+    end = time.monotonic() + grace_s
+    while rb._evolution_running(key) and time.monotonic() < end:
+        sleep(poll_s)
 
 
 def _new_rows(state_dir: str, before: int) -> list[dict]:
@@ -815,184 +898,258 @@ def run_job(opts: JobOptions, *, now_fn=None, real_clock=None,
         return ""
 
     os.makedirs(root, exist_ok=True)
+    notes: list[str] = []
     if not opts.dry_run:
+        note = dead_run_note(read_job_latch(root), week)
+        if note:
+            notes.append(note)
+            log(f"EVO portfolio: {note}")
         write_job_latch(root, week, "started", start)
 
-    strategies_dir = ropts.get("strategies_dir", "")
-    if catalog is None:
-        from src.portfolio.catalog import build_strategy_catalog
-        catalog = build_strategy_catalog(strategies_dir)
-    store = _strategy_store(strategies_dir)
-    store_classes = {e.get("class_name", "") for e in store.list_strategies()}
-    sources = strategy_sources(strategies_dir)
-    changelog_src = os.path.abspath(
-        opts.changelog or os.path.join("data", "changelog.json"))
-
-    every = plan_sleeves(specs, ropts, root)
-    plans = plan_sleeves(specs, ropts, root, opts.sleeves)
-    unknown = sorted(set(opts.sleeves) - {p.sleeve_id for p in plans})
-    if unknown:
-        log(f"EVO portfolio: unknown --sleeve {', '.join(unknown)}")
     snap_root = os.path.join(root, SNAPSHOT_DIRNAME)
-    shutil.rmtree(snap_root, ignore_errors=True)
-    bars_dirs: dict[str, str] = {}
-    for symbol in sorted({p.symbol for p in plans if not p.skip}):
-        dest = os.path.join(snap_root, f"bars_{symbol}")
-        os.makedirs(dest, exist_ok=True)
-        # Every configured sleeve of the symbol, not only the selected ones.
-        n = snapshot_bars([p.sleeve_dir for p in every if p.symbol == symbol], dest)
-        bars_dirs[symbol] = dest
-        log(f"EVO portfolio: {symbol} 1-min snapshot: {n} day files")
-
-    log(f"EVO portfolio: {week} start {start:%Y-%m-%d %H:%M} TPE, "
-        f"{len(plans)} sleeves, last sleeve start {last_start:%a %H:%M}, "
-        f"abort {abort_at:%a %H:%M}{' (dry run)' if opts.dry_run else ''}")
-
     outcomes: list[SleeveOutcome] = []
+    every: list[SleevePlan] | None = None
     aborted = False
-    for plan in plans:
-        gate = "absolute (real)" if plan.real else "paper"
-        if plan.skip:
-            outcomes.append(SleeveOutcome(plan.sleeve_id, gate, "skipped", "", plan.skip))
-            continue
-        now = _tpe(now_fn())
-        why = _halt_reason() or (
-            f"past the {last_start:%a %H:%M} TPE last start"
-            if now >= last_start else "")
-        if why:
-            outcomes.append(SleeveOutcome(plan.sleeve_id, gate, "not started", "", why))
-            continue
-        cls = catalog.get(plan.strategy_name)
-        if cls is None:
-            outcomes.append(SleeveOutcome(
-                plan.sleeve_id, gate, "error", "",
-                f"unknown strategy {plan.strategy_name!r}"))
-            continue
-        display = display_name_for(cls, store_classes, rb.STRATEGIES)
-        rb.STRATEGIES[display] = cls
-        copied = seed_state_dir(plan, changelog_src=changelog_src,
-                                display_name=display, now=now)
-        if copied:
-            log(f"[{plan.sleeve_id}] seeded from {plan.sleeve_dir}: "
-                f"{', '.join(copied)}")
-        sleeve_log = os.path.join(plan.state_dir, CHANGELOG_FILENAME)
-        if not os.path.exists(sleeve_log) and not os.path.isfile(changelog_src):
-            log(f"[{plan.sleeve_id}] changelog not seeded: {changelog_src} is "
-                "missing (pass --changelog <per-bot install>/data/changelog.json)")
-        if not opts.dry_run and _slot_done(plan.state_dir, week):
-            outcomes.append(SleeveOutcome(
-                plan.sleeve_id, gate, "already done", "", f"weekly slot {week} done"))
-            continue
-        began = time.monotonic()
-        notifier = None
-        try:
-            session_path = snapshot_session(
-                plan.sleeve_dir, os.path.join(snap_root, plan.sleeve_id))
-            from src.live.live_runner import load_1m_bars_from_csvs
-            bars_dir = bars_dirs.get(plan.symbol, "")
-            bars_1m = load_1m_bars_from_csvs(bars_dir, plan.symbol) if bars_dir else []
-            runner = OfflineSleeveRunner(
-                strategy=cls(**plan.kwargs), symbol=plan.symbol,
-                point_value=risk_cfg.point_value, state_dir=plan.state_dir,
-                bars_dir=bars_dir, session_path=session_path,
-                trading_mode=("auto" if plan.real else "paper"),
-                bars_1m=bars_1m)
-            host = PortfolioEvolutionHost(
-                runner=runner, settings=settings, display_name=display,
-                sleeve_id=plan.sleeve_id, strategy_store=store,
-                source_map=sources,
-                chat_client=(chat_factory(plan.sleeve_id) if chat_factory else None),
-                log=log)
-            if opts.discord:
-                notifier = (notifier_factory(plan.sleeve_id, plan.symbol)
-                            if notifier_factory else
-                            _make_notifier(settings, plan.sleeve_id, plan.symbol))
-            rb._discord = notifier
-            before = len(load_evolution_history(evolution_history_path(plan.state_dir)))
-            mark_weekly_slot(plan.state_dir, week, now=now)
-            log(f"[{plan.sleeve_id}] {display}: {len(runner.get_result().trades)} "
-                f"trades, {len(bars_1m)} 1-min bars, gate {gate}")
-            key = rb._evolution_run_key(host, plan.state_dir)
-            redirect = contextlib.ExitStack()
-            redirect.enter_context(changelog_redirected(
-                os.path.join(plan.state_dir, CHANGELOG_FILENAME)))
-            finished = False
-            try:
-                host._bot_evolution(auto_run=True)
-                finished = _wait_for_worker(
-                    rb, key, host, expired=lambda: bool(_halt_reason()),
-                    poll_s=poll_s, grace_s=grace_s, sleep=sleep)
-            finally:
-                if finished or not rb._evolution_running(key):
-                    redirect.close()
-                else:
-                    # The worker outlived the grace: keep its changelog
-                    # writes in the sleeve file until the process exits
-                    # (held, or GC would close the generator and restore).
-                    _KEPT_REDIRECTS.append(redirect.pop_all())
-            rows = _new_rows(plan.state_dir, before)
-            if rows:
-                last = rows[-1]
-                outcomes.append(SleeveOutcome(
-                    plan.sleeve_id, gate, str(last.get("final_status", "")),
-                    str(last.get("reason_kind", "")),
-                    seconds=time.monotonic() - began))
-            else:
-                outcomes.append(SleeveOutcome(
-                    plan.sleeve_id, gate,
-                    "aborted" if not finished else "no record", "",
-                    "deadline or STOP before the attempt ended",
-                    seconds=time.monotonic() - began))
-            if not finished:
-                aborted = True
-                msg = (f"🧬 EVO portfolio: {plan.sleeve_id} aborted at "
-                       f"{_tpe(real_clock()):%a %H:%M} TPE "
-                       f"({_halt_reason() or 'deadline or STOP'}); "
-                       "its weekly slot stays open for a retry.")
-                log(msg)
-                if notifier is not None and notifier.enabled:
-                    notifier.notify_evolution(msg)
-                break
-        except Exception as exc:  # one sleeve never stops the others
-            log(f"[{plan.sleeve_id}] EVO portfolio error: "
-                f"[{type(exc).__name__}] {exc}")
-            outcomes.append(SleeveOutcome(
-                plan.sleeve_id, gate, "error", "", f"[{type(exc).__name__}] {exc}",
-                seconds=time.monotonic() - began))
-        finally:
-            rb._discord = None
-            _flush(notifier)
+    crash = ""
+    # Everything from here to the summary runs under one guard: an error
+    # outside a sleeve (catalog, plans, snapshot, seeding) must still end
+    # with a final latch state and a posted summary, never a week stuck
+    # at "started" with nothing said.
+    try:
+        strategies_dir = ropts.get("strategies_dir", "")
+        if catalog is None:
+            from src.portfolio.catalog import build_strategy_catalog
+            catalog = build_strategy_catalog(strategies_dir)
+        store = _strategy_store(strategies_dir)
+        store_classes = {e.get("class_name", "") for e in store.list_strategies()}
+        sources = strategy_sources(strategies_dir)
+        changelog_src = os.path.abspath(
+            opts.changelog or os.path.join("data", "changelog.json"))
 
-    shutil.rmtree(snap_root, ignore_errors=True)
-    summary = format_summary(week, outcomes, dry_run=opts.dry_run)
-    for line in summary.splitlines():
-        log(line)
-    if opts.discord:
-        notifier = (notifier_factory("portfolio", "") if notifier_factory
-                    else _make_notifier(settings, "portfolio", ""))
-        if notifier is not None and notifier.enabled:
-            notifier.notify_evolution(summary)
-        _flush(notifier)
+        every = plan_sleeves(specs, ropts, root)
+        plans = plan_sleeves(specs, ropts, root, opts.sleeves)
+        unknown = sorted(set(opts.sleeves) - {p.sleeve_id for p in plans})
+        if unknown:
+            log(f"EVO portfolio: unknown --sleeve {', '.join(unknown)}")
+        shutil.rmtree(snap_root, ignore_errors=True)
+        bars_dirs: dict[str, str] = {}
+        for symbol in sorted({p.symbol for p in plans if not p.skip}):
+            dest = os.path.join(snap_root, f"bars_{symbol}")
+            os.makedirs(dest, exist_ok=True)
+            # Every configured sleeve of the symbol, not only the selected ones.
+            n = snapshot_bars([p.sleeve_dir for p in every if p.symbol == symbol], dest)
+            bars_dirs[symbol] = dest
+            log(f"EVO portfolio: {symbol} 1-min snapshot: {n} day files")
+
+        log(f"EVO portfolio: {week} start {start:%Y-%m-%d %H:%M} TPE, "
+            f"{len(plans)} sleeves, last sleeve start {last_start:%a %H:%M}, "
+            f"abort {abort_at:%a %H:%M}{' (dry run)' if opts.dry_run else ''}")
+
+        for plan in plans:
+            gate = "absolute (real)" if plan.real else "paper"
+            if plan.skip:
+                outcomes.append(SleeveOutcome(plan.sleeve_id, gate, "skipped", "", plan.skip))
+                continue
+            now = _tpe(now_fn())
+            why = _halt_reason() or (
+                f"past the {last_start:%a %H:%M} TPE last start"
+                if now >= last_start else "")
+            if why:
+                outcomes.append(SleeveOutcome(plan.sleeve_id, gate, "not started", "", why))
+                continue
+            began = time.monotonic()
+            notifier = None
+            host = None
+            key = None
+            try:
+                cls = catalog.get(plan.strategy_name)
+                if cls is None:
+                    outcomes.append(SleeveOutcome(
+                        plan.sleeve_id, gate, "error", "",
+                        f"unknown strategy {plan.strategy_name!r}"))
+                    continue
+                display = display_name_for(cls, store_classes, rb.STRATEGIES)
+                rb.STRATEGIES[display] = cls
+                copied = seed_state_dir(plan, changelog_src=changelog_src,
+                                        display_name=display, now=now)
+                if copied:
+                    log(f"[{plan.sleeve_id}] seeded from {plan.sleeve_dir}: "
+                        f"{', '.join(copied)}")
+                sleeve_log = os.path.join(plan.state_dir, CHANGELOG_FILENAME)
+                if not os.path.exists(sleeve_log) and not os.path.isfile(changelog_src):
+                    log(f"[{plan.sleeve_id}] changelog not seeded: {changelog_src} is "
+                        "missing (pass --changelog <per-bot install>/data/changelog.json)")
+                if not opts.dry_run and _slot_done(plan.state_dir, week):
+                    outcomes.append(SleeveOutcome(
+                        plan.sleeve_id, gate, "already done", "", f"weekly slot {week} done"))
+                    continue
+                session_path = snapshot_session(
+                    plan.sleeve_dir, os.path.join(snap_root, plan.sleeve_id))
+                from src.live.live_runner import load_1m_bars_from_csvs
+                bars_dir = bars_dirs.get(plan.symbol, "")
+                bars_1m = load_1m_bars_from_csvs(bars_dir, plan.symbol) if bars_dir else []
+                runner = OfflineSleeveRunner(
+                    strategy=cls(**plan.kwargs), symbol=plan.symbol,
+                    point_value=risk_cfg.point_value, state_dir=plan.state_dir,
+                    bars_dir=bars_dir, session_path=session_path,
+                    trading_mode=("auto" if plan.real else "paper"),
+                    bars_1m=bars_1m)
+                host = PortfolioEvolutionHost(
+                    runner=runner, settings=settings, display_name=display,
+                    sleeve_id=plan.sleeve_id, strategy_store=store,
+                    source_map=sources,
+                    chat_client=(chat_factory(plan.sleeve_id) if chat_factory else None),
+                    log=log)
+                if opts.discord:
+                    notifier = (notifier_factory(plan.sleeve_id, plan.symbol)
+                                if notifier_factory else
+                                _make_notifier(settings, plan.sleeve_id, plan.symbol))
+                rb._discord = notifier
+                before = len(load_evolution_history(evolution_history_path(plan.state_dir)))
+                mark_weekly_slot(plan.state_dir, week, now=now)
+                log(f"[{plan.sleeve_id}] {display}: {len(runner.get_result().trades)} "
+                    f"trades, {len(bars_1m)} 1-min bars, gate {gate}")
+                key = rb._evolution_run_key(host, plan.state_dir)
+                redirect = contextlib.ExitStack()
+                redirect.enter_context(changelog_redirected(
+                    os.path.join(plan.state_dir, CHANGELOG_FILENAME)))
+                finished = False
+                try:
+                    host._bot_evolution(auto_run=True)
+                    finished = _wait_for_worker(
+                        rb, key, host, expired=lambda: bool(_halt_reason()),
+                        poll_s=poll_s, grace_s=grace_s, sleep=sleep)
+                finally:
+                    if finished or not rb._evolution_running(key):
+                        redirect.close()
+                    else:
+                        # The worker outlived the grace: keep its changelog
+                        # writes in the sleeve file until the process exits
+                        # (held, or GC would close the generator and restore).
+                        _KEPT_REDIRECTS.append(redirect.pop_all())
+                rows = _new_rows(plan.state_dir, before)
+                if rows:
+                    last = rows[-1]
+                    outcomes.append(SleeveOutcome(
+                        plan.sleeve_id, gate, str(last.get("final_status", "")),
+                        str(last.get("reason_kind", "")),
+                        seconds=time.monotonic() - began))
+                else:
+                    outcomes.append(SleeveOutcome(
+                        plan.sleeve_id, gate,
+                        "aborted" if not finished else "no record", "",
+                        "deadline or STOP before the attempt ended",
+                        seconds=time.monotonic() - began))
+                if not finished:
+                    aborted = True
+                    msg = (f"🧬 EVO portfolio: {plan.sleeve_id} aborted at "
+                           f"{_tpe(real_clock()):%a %H:%M} TPE "
+                           f"({_halt_reason() or 'deadline or STOP'}); "
+                           "its weekly slot stays open for a retry.")
+                    log(msg)
+                    if notifier is not None and notifier.enabled:
+                        notifier.notify_evolution(msg)
+                    break
+            except Exception as exc:  # one sleeve never stops the others
+                log(f"[{plan.sleeve_id}] EVO portfolio error: "
+                    f"[{type(exc).__name__}] {exc}")
+                detail = f"[{type(exc).__name__}] {exc}"
+                # ...unless its worker is still running: the next sleeve
+                # would run beside it. Cancel it and stop here.
+                still_running = False
+                if key is not None:
+                    try:
+                        still_running = bool(rb._evolution_running(key))
+                    except Exception:
+                        still_running = True
+                if still_running:
+                    if host is not None:
+                        try:
+                            _cancel_worker(rb, key, host, poll_s=poll_s,
+                                           grace_s=grace_s, sleep=sleep)
+                        except Exception:
+                            host._evolution_cancel = True
+                    aborted = True
+                    detail += "; its worker was still running, so it was " \
+                              "cancelled and later sleeves were not started"
+                outcomes.append(SleeveOutcome(
+                    plan.sleeve_id, gate, "error", "", detail,
+                    seconds=time.monotonic() - began))
+                if still_running:
+                    break
+            finally:
+                rb._discord = None
+                _flush(notifier)
+    except Exception as exc:
+        crash = f"[{type(exc).__name__}] {exc}"
+        try:
+            log(f"EVO portfolio: crashed — {crash}\n{traceback.format_exc()}")
+        except Exception:
+            pass
+    finally:
+        shutil.rmtree(snap_root, ignore_errors=True)
+
+    state = ""
     if not opts.dry_run:
         # ``done`` only when an unfiltered run leaves every sleeve's slot
-        # done; otherwise a later run this week retries the rest.
-        pending = [p.sleeve_id for p in every
-                   if not p.skip and not _slot_done(p.state_dir, week)]
-        state = ("aborted" if aborted
-                 else "done" if not pending and not opts.sleeves
+        # done; otherwise a later run this week retries the rest. The
+        # latch is written before the post, so a failed post cannot leave
+        # the week at "started".
+        pending = None
+        try:
+            if every is not None:
+                pending = [p.sleeve_id for p in every
+                           if not p.skip and not _slot_done(p.state_dir, week)]
+        except Exception as exc:
+            crash = crash or f"[{type(exc).__name__}] {exc}"
+            notes.append(f"could not list the unfinished sleeves: {crash}")
+            log(f"EVO portfolio: could not list pending sleeves: {crash}")
+        # A crash after every sleeve finished still leaves the week done.
+        state = ("crashed" if pending is None
+                 else "done" if not pending and not opts.sleeves and not aborted
+                 else "crashed" if crash
+                 else "aborted" if aborted
                  else "partial")
-        write_job_latch(root, week, state, _tpe(now_fn()), pending=pending)
+        extra = {"pending": pending} if pending is not None else {}
+        if crash:
+            extra["error"] = crash
+        try:
+            write_job_latch(root, week, state, _tpe(now_fn()), **extra)
+        except Exception as exc:
+            log(f"EVO portfolio: could not write the job latch: "
+                f"[{type(exc).__name__}] {exc}")
         if state == "partial":
             log(f"EVO portfolio: {week} left partial; not done: "
                 f"{', '.join(pending) or '(only --sleeve ran)'}")
+    if crash:
+        retry = ("; the week stays open for a retry"
+                 if state and state != "done" else "")
+        notes.insert(0, f"the job crashed: {crash}{retry}")
+
+    summary = format_summary(week, outcomes, dry_run=opts.dry_run, notes=notes)
+    for line in summary.splitlines():
+        log(line)
+    if opts.discord:
+        notifier = None
+        try:
+            notifier = (notifier_factory("portfolio", "") if notifier_factory
+                        else _make_notifier(settings, "portfolio", ""))
+            if notifier is not None and notifier.enabled:
+                notifier.notify_evolution(summary)
+        except Exception as exc:
+            log(f"EVO portfolio: summary post failed: [{type(exc).__name__}] {exc}")
+        _flush(notifier)
+    if crash:
+        return EXIT_CRASHED
     return EXIT_ABORTED if aborted else EXIT_OK
 
 
 def format_summary(week: str, outcomes: list[SleeveOutcome], *,
-                   dry_run: bool = False) -> str:
+                   dry_run: bool = False, notes: list[str] | None = None) -> str:
     head = (f"🧬 EVO portfolio {week}{' (dry run)' if dry_run else ''}: "
             f"{len(outcomes)} sleeves")
     lines = [head]
+    lines.extend(f"⚠️ {n}" for n in (notes or []))
     for o in outcomes:
         kind = f"/{o.reason_kind}" if o.reason_kind else ""
         detail = f" — {o.detail}" if o.detail else ""
