@@ -658,3 +658,41 @@ class TestBrokerContextRealEntryAPI:
         ctx = broker.context
         with pytest.raises(AttributeError):
             ctx.entry_price = 99999
+
+
+
+class TestNetFillPrice:
+    """#436 item 2: stop reference from a shared portfolio order."""
+
+    def _open(self):
+        b = SimulatedBroker(point_value=10)
+        b.queue_entry(Order(tag="S", side=OrderSide.SHORT, qty=1))
+        b._fill_pending_entries(0, 39392, "2026-12-07 09:46:00")
+        return b
+
+    def test_guards_and_precedence(self):
+        b = self._open()
+        assert b.effective_entry_price() == 39392
+        assert not b.try_set_net_fill_price(0, b.entry_bar_index)
+        assert not b.try_set_net_fill_price(39310, b.entry_bar_index + 1)
+        assert b.try_set_net_fill_price(39310, b.entry_bar_index)
+        assert not b.try_set_net_fill_price(39300, b.entry_bar_index)
+        assert b.effective_entry_price() == 39310
+        b.real_entry_price = 39305
+        assert b.effective_entry_price() == 39305
+
+    def test_flat_rejects_and_close_resets(self):
+        b = SimulatedBroker(point_value=10)
+        assert not b.try_set_net_fill_price(39310, 0)
+        b = self._open()
+        assert b.try_set_net_fill_price(39310, b.entry_bar_index)
+        b.force_close(5, 39000)
+        assert b.net_fill_price == 0 and b.effective_entry_price() == 0
+
+    def test_round_trip_and_old_files(self):
+        b = self._open()
+        b.try_set_net_fill_price(39310, b.entry_bar_index)
+        data = b.to_dict()
+        assert SimulatedBroker.from_dict(data).effective_entry_price() == 39310
+        data.pop("net_fill_price")
+        assert SimulatedBroker.from_dict(data).effective_entry_price() == 39392

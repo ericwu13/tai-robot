@@ -1207,3 +1207,80 @@ class TestCrossSleeveReversal:
         b = _session(coord.sleeves["b"])["broker"]
         assert b["position_side"] == "SHORT"
         assert (b["entry_order_seq"], b["real_entry_price"]) == (open_seq, 39020)
+
+
+class _LongOnce(_ShortOnce):
+    """Goes long on its first bar and holds."""
+
+    display_name = "LongOnce"
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.done:
+            broker.entry("LongEntry", OrderSide.LONG, qty=1)
+            self.done = True
+
+
+class TestSharedEntryStopReference:
+    """#436 item 2: a shared order's deal price is the stop reference."""
+
+    def _shared(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"a": _ShortOnce(), "b": _ShortOnceB()},
+                       real=("a", "b"), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        assert (sent[-1].buy_sell, sent[-1].qty) == ("SELL", 2)
+        return coord, sent, coord._pending_order["seq"]
+
+    def test_shared_entry_fill_is_the_stop_reference(self, tmp_path):
+        coord, _sent, seq = self._shared(tmp_path)
+        for sid in ("a", "b"):
+            assert coord.sleeves[sid].broker.effective_entry_price() == 39392
+        assert coord.note_seq_fill(seq, 39310, qty=2, now=_at(9, 46))
+        for sid in ("a", "b"):
+            broker = coord.sleeves[sid].broker
+            assert broker.effective_entry_price() == 39310, sid
+            # P&L records are unchanged: still a shared order without a price.
+            assert broker.real_entry_price == 0, sid
+            assert _session(coord.sleeves[sid])["broker"]["net_fill_price"] == 39310
+
+    def test_first_deal_wins_and_estimates_never_count(self, tmp_path):
+        coord, _sent, seq = self._shared(tmp_path)
+        assert coord.note_seq_fill(seq, 0, qty=1, now=_at(9, 46))
+        assert coord.sleeves["a"].broker.effective_entry_price() == 39392
+        assert coord.note_seq_fill(seq, 39300, qty=1, now=_at(9, 46))
+        assert coord.sleeves["a"].broker.effective_entry_price() == 39300
+
+    def test_exit_records_stay_missing(self, tmp_path):
+        coord, sent, seq = self._shared(tmp_path)
+        assert coord.note_seq_fill(seq, 39310, qty=2, now=_at(9, 46))
+        coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
+        exit_seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(exit_seq, 38898, qty=2, now=_at(13, 43))
+        for sid in ("a", "b"):
+            broker = coord.sleeves[sid].broker
+            assert broker.net_fill_price == 0 and broker.effective_entry_price() == 0
+            trade = _trades(coord.sleeves[sid])[-1]
+            assert trade["real_entry_price"] == 0 and _status(trade) == "missing"
+            assert "net_fill_price" not in trade
+
+    def test_netted_to_zero_sleeves_keep_the_sim_entry(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"a": _ShortOnce(), "b": _LongOnce()},
+                       real=("a", "b"), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        assert sent == []
+        assert coord.sleeves["a"].broker.effective_entry_price() == 39392
+        assert coord.sleeves["b"].broker.effective_entry_price() == 39392
+
+    def test_paper_sleeve_in_the_same_bar_keeps_the_sim_entry(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"a": _ShortOnce(), "b": _ShortOnceB()},
+                       real=("a",), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
+        seq = coord._pending_order["seq"]
+        assert coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46))
+        assert coord.sleeves["a"].broker.real_entry_price == 39310
+        assert coord.sleeves["b"].broker.effective_entry_price() == 39392

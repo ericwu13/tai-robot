@@ -376,6 +376,9 @@ class SimulatedBroker:
         # order". Copied into Trade.real_entry_price on close, then reset.
         self.real_entry_price: int = 0
         self.real_entry_dt: str = ""
+        # Deal price of a shared portfolio net order that carried this
+        # open entry (#436 item 2). Stop reference only, never P&L.
+        self.net_fill_price: int = 0
 
         self.trades: list[Trade] = []
         self.equity_curve: list[int] = []
@@ -531,6 +534,7 @@ class SimulatedBroker:
                 # (issue #45 late-arrival race).
                 self.real_entry_price = 0
                 self.real_entry_dt = ""
+                self.net_fill_price = 0
                 self.entry_order_seq = ""
                 self.entry_seq_tracked = True
                 self.pending_exit_order_seq = ""
@@ -687,6 +691,7 @@ class SimulatedBroker:
         # when position_size == 0, so two layers of defense (issue #45).
         self.real_entry_price = 0
         self.real_entry_dt = ""
+        self.net_fill_price = 0
         self.entry_order_seq = ""
         self.entry_seq_tracked = False
         self.pending_exit_order_seq = ""
@@ -702,8 +707,9 @@ class SimulatedBroker:
         """Return the best-available stop-reference price.
 
         Returns the real fill price if it has been confirmed for the
-        current position, otherwise falls back to the simulated entry
-        price. Returns 0 when flat.
+        current position, else the deal price of the shared portfolio
+        order that carried the entry (``net_fill_price``), else the
+        simulated entry price. Returns 0 when flat.
 
         Strategies that place stops relative to the entry should use
         this rather than ``self.entry_price`` directly so the stop
@@ -713,7 +719,22 @@ class SimulatedBroker:
         """
         if self.real_entry_price > 0:
             return self.real_entry_price
+        if self.net_fill_price > 0:
+            return self.net_fill_price
         return self.entry_price
+
+    def try_set_net_fill_price(self, price: int, entry_bar_index: int) -> bool:
+        """Guarded write of ``net_fill_price``, like ``try_set_real_entry_price``.
+
+        Rejects ``price <= 0``, a flat book, a price already set (the first
+        deal wins) and a different ``entry_bar_index``.
+        """
+        if price <= 0 or self.position_size == 0 or self.net_fill_price != 0:
+            return False
+        if self.entry_bar_index != entry_bar_index:
+            return False
+        self.net_fill_price = int(price)
+        return True
 
     def try_set_real_entry_price(
         self,
@@ -927,6 +948,7 @@ class SimulatedBroker:
             "entry_strategy": self.entry_strategy,
             "real_entry_price": self.real_entry_price,
             "real_entry_dt": self.real_entry_dt,
+            "net_fill_price": self.net_fill_price,
             "entry_order_seq": self.entry_order_seq,
             "entry_seq_tracked": self.entry_seq_tracked,
             "pending_exit_order_seq": self.pending_exit_order_seq,
@@ -1003,6 +1025,7 @@ class SimulatedBroker:
         broker.entry_strategy = data.get("entry_strategy", "")
         broker.real_entry_price = data.get("real_entry_price", 0)
         broker.real_entry_dt = data.get("real_entry_dt", "")
+        broker.net_fill_price = int(data.get("net_fill_price", 0) or 0)
         broker.entry_order_seq = str(data.get("entry_order_seq", "") or "")
         broker.entry_seq_tracked = bool(data.get("entry_seq_tracked", False))
         broker.pending_exit_order_seq = str(data.get("pending_exit_order_seq", "") or "")
