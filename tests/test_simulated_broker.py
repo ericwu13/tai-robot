@@ -696,3 +696,26 @@ class TestNetFillPrice:
         assert SimulatedBroker.from_dict(data).effective_entry_price() == 39310
         data.pop("net_fill_price")
         assert SimulatedBroker.from_dict(data).effective_entry_price() == 39392
+
+    def test_flat_book_ignores_a_leftover_stop_reference(self):
+        # _discard_unfilled_sim_entry zeros the lot and leaves net_fill_price.
+        b = self._open()
+        assert b.try_set_net_fill_price(39310, b.entry_bar_index)
+        b.position_size = 0
+        assert b.net_fill_price > 0
+        assert b.effective_entry_price() == 0
+
+    def test_flat_session_rewrite_does_not_restore_the_stop_reference(self):
+        from scripts.run_portfolio import _flat_session
+
+        session = {"broker": {
+            "position_size": 1,
+            "position_side": "SHORT",
+            "entry_price": 39392,
+            "real_entry_price": 0,
+            "net_fill_price": 39310,
+        }}
+        flat = _flat_session(session)
+        broker = SimulatedBroker.from_dict(flat["broker"])
+        assert broker.net_fill_price == 0
+        assert broker.effective_entry_price() == 0

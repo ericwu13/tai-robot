@@ -706,10 +706,10 @@ class SimulatedBroker:
     def effective_entry_price(self) -> int:
         """Return the best-available stop-reference price.
 
-        Returns the real fill price if it has been confirmed for the
-        current position, else the deal price of the shared portfolio
-        order that carried the entry (``net_fill_price``), else the
-        simulated entry price. Returns 0 when flat.
+        Returns 0 when flat. Otherwise the real fill price if it has
+        been confirmed for the current position, else the deal price
+        of the shared portfolio order that carried the entry
+        (``net_fill_price``), else the simulated entry price.
 
         Strategies that place stops relative to the entry should use
         this rather than ``self.entry_price`` directly so the stop
@@ -717,6 +717,8 @@ class SimulatedBroker:
         (issue #45), while degrading gracefully in paper mode or
         during the pre-confirmation window.
         """
+        if self.position_size == 0:
+            return 0
         if self.real_entry_price > 0:
             return self.real_entry_price
         if self.net_fill_price > 0:
@@ -1025,7 +1027,10 @@ class SimulatedBroker:
         broker.entry_strategy = data.get("entry_strategy", "")
         broker.real_entry_price = data.get("real_entry_price", 0)
         broker.real_entry_dt = data.get("real_entry_dt", "")
-        broker.net_fill_price = int(data.get("net_fill_price", 0) or 0)
+        broker.net_fill_price = (
+            int(data.get("net_fill_price", 0) or 0)
+            if broker.position_size != 0 else 0
+        )
         broker.entry_order_seq = str(data.get("entry_order_seq", "") or "")
         broker.entry_seq_tracked = bool(data.get("entry_seq_tracked", False))
         broker.pending_exit_order_seq = str(data.get("pending_exit_order_seq", "") or "")
