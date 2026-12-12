@@ -12,7 +12,9 @@ trade gets only what is true of it:
 * shared: any other order (netted, deduped, scaled, session-gated, two
   sleeves in one order). Its seq goes on each sleeve leg that moved in
   the order's direction and no price does, so ``real_pnl`` lists the
-  trade as a real order without a fill price, not as paper.
+  trade as a real order without a fill price, not as paper. Its first
+  deal price is only the stop reference of each still-open entry leg
+  (``net_fill_price``, #436 item 2).
 
 The sim trade an exit belongs to has always closed before the order is
 sent, and a sim trade can also close before its own entry fill arrives.
@@ -294,3 +296,12 @@ def apply_price(broker: Any, leg: SleeveLeg, seq: str, price: int, fill_dt: str)
     trade.real_exit_dt = fill_dt
     trade.real_exit_estimated = False
     return True
+
+
+def apply_stop_ref(broker: Any, leg: SleeveLeg, seq: str, price: int) -> bool:
+    """A shared order's deal price as the open entry leg's stop reference."""
+    if leg.action != "entry" or not _open_matches(broker, leg):
+        return False
+    if broker.entry_order_seq != seq:
+        return False
+    return bool(broker.try_set_net_fill_price(int(price or 0), leg.entry_bar_index))
