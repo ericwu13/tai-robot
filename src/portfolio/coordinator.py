@@ -54,6 +54,7 @@ from .sleeve_fills import (
     LegBook,
     OrderLegs,
     apply_price,
+    apply_stop_ref,
     clear_seq,
     integer_weights,
     plan_order_legs,
@@ -1803,16 +1804,24 @@ class PortfolioCoordinator:
             self._order_legs.pop(next(iter(self._order_legs)))
 
     def _price_order_legs(self, seq: str, price: int, fill_dt: str, moment: datetime) -> None:
-        """The deal price goes on the order's exact leg. Shared legs keep only the seq."""
+        """The deal price goes on the order's exact leg. Shared legs keep only the
+        seq; an open shared entry leg takes it as its stop reference."""
         rec = self._order_legs.get(str(seq or "").strip())
         if rec is None or rec.priced or int(price or 0) <= 0:
             return
         when = _deal_time_text(fill_dt, moment)
         for leg in rec.legs:
-            if not leg.exact:
-                continue
             runner = self.sleeves.get(leg.sleeve_id)
             if runner is None:
+                continue
+            if not leg.exact:
+                try:
+                    if apply_stop_ref(runner.broker, leg, rec.seq, int(price)):
+                        self._emit("on_status", f"[PORTFOLIO] shared entry fill @{int(price)} "
+                                   f"seq={rec.seq} -> sleeve {leg.sleeve_id} stop reference")
+                        self._save_sleeve(runner)
+                except Exception as exc:
+                    logger.warning("[PORTFOLIO] stop reference failed %s: %s", leg.sleeve_id, exc)
                 continue
             try:
                 ok = apply_price(runner.broker, leg, rec.seq, int(price), when)
