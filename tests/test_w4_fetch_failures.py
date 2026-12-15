@@ -1167,3 +1167,46 @@ def test_taifex_run_passes_webhook_when_fetch_streak_hits_three(tmp_path, monkey
         "W4 chips fetch failing (3 runs in a row) — last error: ")
     assert "w4-streak-probe" in sent[0][1]
     assert "TAIFEX" in sent[0][1]
+
+
+# ── post_discord must not print the webhook URL ─────────────────────────
+
+_HOOK_TOKEN = "w4hook-7c2e91"
+_HOOK_URL = f"https://discord.example/api/webhooks/451/{_HOOK_TOKEN}"
+
+
+def _urlopen_raises(monkeypatch, exc):
+    def boom(*_a, **_k):
+        raise exc
+    monkeypatch.setattr(chips.urllib.request, "urlopen", boom)
+
+
+def _assert_webhook_hidden(capsys):
+    captured = capsys.readouterr()
+    blob = captured.out + captured.err
+    assert _HOOK_URL not in blob
+    assert _HOOK_TOKEN not in blob
+    return captured
+
+
+def test_post_discord_valueerror_does_not_print_webhook(monkeypatch, capsys):
+    _urlopen_raises(monkeypatch, ValueError(f"unknown url type: {_HOOK_URL}"))
+    assert chips.post_discord(_HOOK_URL, "alert") is None
+    _assert_webhook_hidden(capsys)
+
+
+def test_post_discord_urlerror_does_not_print_webhook(monkeypatch, capsys):
+    _urlopen_raises(monkeypatch, urllib.error.URLError(_HOOK_URL))
+    assert chips.post_discord(_HOOK_URL, "alert") is None
+    _assert_webhook_hidden(capsys)
+
+
+def test_post_discord_httperror_prints_status_not_webhook(monkeypatch, capsys):
+    _urlopen_raises(
+        monkeypatch,
+        urllib.error.HTTPError(
+            _HOOK_URL, 404, f"Not Found {_HOOK_URL}", hdrs=None, fp=None),
+    )
+    assert chips.post_discord(_HOOK_URL, "alert") is None
+    captured = _assert_webhook_hidden(capsys)
+    assert "404" in captured.out

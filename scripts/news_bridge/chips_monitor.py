@@ -177,8 +177,12 @@ def post_discord(webhook: str | None, msg: str) -> None:
             headers={**_UA, "Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=15).read()
         print("  discord alert sent")
+    except urllib.error.HTTPError as e:
+        # Status only. str(e) and the request URL can carry the webhook.
+        print(f"  discord post failed: {type(e).__name__}: {e.code}")
     except Exception as e:  # noqa: BLE001
-        print(f"  discord post failed: {type(e).__name__}: {e}")
+        # Type name only. ValueError/URLError text can be the webhook URL.
+        print(f"  discord post failed: {type(e).__name__}")
 
 # TWSE's intermediate cert lacks a Subject Key Identifier, which trips
 # Python 3.13's default VERIFY_X509_STRICT.  Keep chain + hostname
