@@ -1046,6 +1046,21 @@ def test_clear_fetch_streak_pops_last_fetch_error():
     chips._clear_fetch_streak({})
 
 
+def test_http_json_sends_accept_json(monkeypatch):
+    seen = {}
+
+    def fake(req, timeout=None, context=None):
+        seen["req"] = req
+        return _Body(b"[]")
+
+    monkeypatch.setattr(chips.urllib.request, "urlopen", fake)
+    assert chips._http_json(chips.TAIFEX_URL) == []
+    req = seen["req"]
+    assert req.get_header("Accept") == "application/json"
+    assert req.get_header("User-agent") == chips._UA["User-Agent"]
+    assert "Accept" not in chips._UA
+
+
 # ── fetch_error_streak == 3 posts one Discord alert ─────────────────────
 
 _WEBHOOK = "https://discord.example/api/webhooks/w4-streak"

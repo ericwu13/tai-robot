@@ -247,7 +247,7 @@ def _http_json(url: str) -> object | None:
     names the exception type.
     """
     try:
-        req = urllib.request.Request(url, headers=_UA)
+        req = urllib.request.Request(url, headers={**_UA, "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=30, context=_SSL_CTX) as resp:
             status = getattr(resp, "status", None)
             if status is None:
