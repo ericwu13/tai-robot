@@ -49,15 +49,19 @@ glob into ``libs`` — no extra datas.
 Build-integrity guard (added after the v2.13.0 mismatch, where the
 published EXE was built from a checkout lacking the regime code):
 
-  1. Refuses to package when tracked SOURCE (src/, run_backtest.py,
-     run_bot_cli.py, tai_backtest.spec, runtime_hook_comtypes.py,
-     version.py) has uncommitted changes — a dirty tree can't be traced
-     back to a commit. Override with --allow-dirty.
+  1. Refuses to package when tracked SOURCE (src/, scripts/news_bridge/,
+     config/, run_backtest.py, run_bot_cli.py, tai_backtest.spec,
+     runtime_hook_comtypes.py, version.py) has uncommitted changes — a
+     dirty tree can't be traced back to a commit. Override with
+     --allow-dirty.
   2. Refuses to package when the bundled ``_internal/src`` does not match
      the working-tree ``src`` — this is exactly the drift that shipped in
      v2.13.0, and it catches a stale ``dist/`` reused via --skip-build.
   3. Stamps ``BUILD_INFO.json`` (version + commit SHA + dirty flag +
      build time) into the zip so every artifact is traceable to a commit.
+  4. Copies the news-bridge closure into the zip as plain source
+     (``scripts/news_bridge`` plus the ``src`` and ``config`` files
+     W1–W4 import). System Python cannot import ``_internal/src``.
 """
 
 import argparse
@@ -79,9 +83,12 @@ DIST_DIR = os.path.join("dist", "tai_backtest")
 ZIP_NAME = f"tai_backtest_v{VERSION}_win_x64.zip"
 
 # Tracked paths whose uncommitted state would make the build untraceable.
+# scripts/news_bridge and config are the plain files stage_news_bridge()
+# puts in the zip. src is both the PyInstaller bundle and that closure.
 SOURCE_PATHS = [
     "src", "run_backtest.py", "run_bot_cli.py", "tai_backtest.spec",
     "runtime_hook_comtypes.py", "version.py",
+    "scripts/news_bridge", "config",
 ]
 
 # Pinned toolchain consumed by ``build()`` before PyInstaller runs.
@@ -693,6 +700,117 @@ def build(*, install_requirements: bool = False, allow_missing_broker_sdk: bool 
     print("Build OK")
 
 
+# Plain source staged next to the EXE so system Python can run W1–W4.
+# The frozen app's src lives under _internal and is not on that path.
+# scripts/news_bridge/*.py resolve the install root as parents[2], which
+# is where these files land (config/ next to that root, not inside _internal).
+NEWS_BRIDGE_DIR = "scripts/news_bridge"
+
+# Directory names the zip walker already drops, plus n8n exports (a local
+# user profile and a webhook path). W1–W4 do not import n8n/.
+_NEWS_BRIDGE_SKIP_DIRS = EXCLUDE_DIRS | {"n8n"}
+_NEWS_BRIDGE_SKIP_FILES = frozenset({"settings.yaml", "taifex_closures.yaml"})
+
+# What W1–W4 import after the bridge tree itself. W3's default pipeline
+# mode is live, so the pipeline package and news_filter.yaml are required.
+# backfill/replay/rescale ship only because they are tracked files in the
+# bridge tree; they add nothing to this list. Not included: src/news
+# modules the four entry scripts never import (fire_scoring, vote_status).
+BRIDGE_SUPPORT_PATHS = (
+    "src/__init__.py",
+    "src/market_data/__init__.py",
+    "src/market_data/holidays.py",
+    "src/news/__init__.py",
+    "src/news/bridge_runs.py",
+    "src/news/calendar_fetchers.py",
+    "src/news/circuit_breaker.py",
+    "src/news/event_calendar.py",
+    "src/news/regime_vote.py",
+    "src/news/signal_file.py",
+    "src/news/pipeline/__init__.py",
+    "src/news/pipeline/classifier.py",
+    "src/news/pipeline/config.py",
+    "src/news/pipeline/dedup.py",
+    "src/news/pipeline/prefilter.py",
+    "src/news/pipeline/router.py",
+    "src/regime/__init__.py",
+    "src/regime/switch_logic.py",
+    "config/calendar_sources.yaml",
+    "config/news_filter.yaml",
+)
+
+
+def news_bridge_rel_skipped(rel: str) -> bool:
+    """True for cache, data, secrets, and the n8n export directory."""
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
+    if not parts:
+        return True
+    if any(part in _NEWS_BRIDGE_SKIP_DIRS for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name in _NEWS_BRIDGE_SKIP_DIRS or name in _NEWS_BRIDGE_SKIP_FILES:
+        return True
+    return name.endswith((".pyc", ".pyo"))
+
+
+def _tracked_news_bridge_files(project_root: str) -> list[str]:
+    """Git-tracked bridge and support paths. Untracked files are omitted."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", project_root, "ls-files", "-z", "--",
+             NEWS_BRIDGE_DIR, *BRIDGE_SUPPORT_PATHS],
+            text=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        raise RuntimeError(
+            f"cannot list tracked news-bridge files: {exc}"
+        ) from exc
+    return [p.replace("\\", "/") for p in out.split("\0") if p]
+
+
+def _rels_to_stage(tracked: list[str]) -> list[str]:
+    tracked_set = {p.replace("\\", "/") for p in tracked}
+    missing = [rel for rel in BRIDGE_SUPPORT_PATHS if rel not in tracked_set]
+    if missing:
+        raise RuntimeError(
+            "news bridge support file is not tracked: " + ", ".join(missing)
+        )
+    bridge = [
+        rel for rel in sorted(tracked_set)
+        if rel.startswith(NEWS_BRIDGE_DIR + "/")
+        and not news_bridge_rel_skipped(rel)
+    ]
+    support = [rel for rel in BRIDGE_SUPPORT_PATHS if not news_bridge_rel_skipped(rel)]
+    return bridge + support
+
+
+def stage_news_bridge(dest_root: str, project_root: str | None = None) -> list[str]:
+    """Copy the W1–W4 closure into ``dest_root`` as plain files.
+
+    ``dest_root`` is the payload root (``dist/tai_backtest``), so the
+    scripts land at ``scripts/news_bridge/`` and their ``parents[2]``
+    imports resolve to ``src/`` and ``config/`` beside the EXE.
+    Returns the repo-relative paths copied.
+    """
+    if project_root is None:
+        project_root = os.path.dirname(os.path.abspath(__file__)) or "."
+    project_root = os.path.abspath(project_root)
+    dest_root = os.path.abspath(dest_root)
+    rels = _rels_to_stage(_tracked_news_bridge_files(project_root))
+    copied: list[str] = []
+    for rel in rels:
+        if news_bridge_rel_skipped(rel):
+            continue
+        src = os.path.join(project_root, *rel.split("/"))
+        if not os.path.isfile(src):
+            raise RuntimeError(f"news bridge file missing: {rel}")
+        dst = os.path.join(dest_root, *rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        copied.append(rel)
+    return copied
+
+
 def package():
     print(f"\n=== Packaging {ZIP_NAME} ===")
 
@@ -710,6 +828,13 @@ def package():
         if os.path.isfile(src):
             shutil.copy2(src, dst)
             print(f"  Copied {os.path.basename(src)} -> {os.path.basename(dst)}")
+
+    try:
+        staged = stage_news_bridge(DIST_DIR, project)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}")
+        sys.exit(1)
+    print(f"  Staged news bridge ({len(staged)} files)")
 
     zip_path = os.path.join("dist", ZIP_NAME)
     included = 0
@@ -1002,8 +1127,8 @@ def main(argv=None):
         return
 
     if dirty and not args.allow_dirty:
-        print("ERROR: tracked source (src/, run_backtest.py, version.py) has "
-              "uncommitted changes.")
+        print("ERROR: tracked source (src/, scripts/news_bridge/, config/, "
+              "run_backtest.py, version.py) has uncommitted changes.")
         print("       Commit them so the release is traceable to a commit, "
               "or pass --allow-dirty to override.")
         sys.exit(1)
