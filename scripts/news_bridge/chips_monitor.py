@@ -177,8 +177,12 @@ def post_discord(webhook: str | None, msg: str) -> None:
             headers={**_UA, "Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=15).read()
         print("  discord alert sent")
+    except urllib.error.HTTPError as e:
+        # Status only. str(e) and the request URL can carry the webhook.
+        print(f"  discord post failed: {type(e).__name__}: {e.code}")
     except Exception as e:  # noqa: BLE001
-        print(f"  discord post failed: {type(e).__name__}: {e}")
+        # Type name only. ValueError/URLError text can be the webhook URL.
+        print(f"  discord post failed: {type(e).__name__}")
 
 # TWSE's intermediate cert lacks a Subject Key Identifier, which trips
 # Python 3.13's default VERIFY_X509_STRICT.  Keep chain + hostname
@@ -782,23 +786,37 @@ def _clear_fetch_streak(state: dict) -> None:
 
 
 def _abort_fetch(state: dict, now: datetime, spath, base_path: str,
-                 dry_run: bool, source: str, exc: ChipsFetchError) -> int:
+                 dry_run: bool, source: str, exc: ChipsFetchError,
+                 *, discord_webhook: str | None = None) -> int:
     """Transport failure: keep the vote, do not mark the day decided.
 
     The log line must not contain ``no TAIFEX data`` — that phrase is what
     check_bridge counts as a voteless streak.  Exit 1 so the scheduled
     task shows failed; a later slot retries because last_decided_date is
-    left unset.
+    left unset.  When the saved streak is exactly 3, one Discord alert is
+    posted; a later failure in that streak does not repeat it.  Dry-run
+    does not post.  ``post_discord`` swallows send errors and the post
+    runs after the state save, so a Discord failure cannot change this
+    return or the saved state.
     """
     msg = (f"{source} fetch failed ({exc.kind}: {exc.message}) "
            "— vote kept, no decision")
     print(f"  {msg}")
     if not dry_run:
-        state["fetch_error_streak"] = int(state.get("fetch_error_streak") or 0) + 1
+        streak = int(state.get("fetch_error_streak") or 0) + 1
+        state["fetch_error_streak"] = streak
         state["last_fetch_error"] = msg[:300]
         save_state(spath, stamp_liveness(state, now, msg))
         append_log(Path(base_path).parent / LOG_NAME,
                    f"{now:%Y-%m-%d %H:%M:%S} TPE | {msg}")
+        # == 3, not >= 3: one post per failing streak. A success resets
+        # the counter via _clear_fetch_streak. The error text is the
+        # last_fetch_error just saved (capped at 300 characters).
+        if streak == 3:
+            post_discord(
+                discord_webhook,
+                f"W4 chips fetch failing ({streak} runs in a row) — "
+                f"last error: {state['last_fetch_error']}")
     return 1
 
 
@@ -995,7 +1013,8 @@ def run_once(base_path: str, date_key: str | None, now: datetime,
                 net_oi = None
                 empty_result = False
     except ChipsFetchError as exc:
-        return _abort_fetch(state, now, spath, base_path, dry_run, "TAIFEX", exc)
+        return _abort_fetch(state, now, spath, base_path, dry_run, "TAIFEX", exc,
+                            discord_webhook=discord_webhook)
 
     if net_oi is None:
         if not no_data:
@@ -1091,7 +1110,8 @@ def run_once(base_path: str, date_key: str | None, now: datetime,
                 f"day undecided so a later slot can retry. A transport "
                 f"error is not an equity-flow reading."
             )
-            return _abort_fetch(state, now, spath, base_path, dry_run, "TWSE", exc)
+            return _abort_fetch(state, now, spath, base_path, dry_run, "TWSE", exc,
+                                discord_webhook=discord_webhook)
         if equity_net is _TWSE_NO_DATA:
             return _finish_twse_no_data(
                 state, now, spath, base_path, dry_run, str(date_key),
