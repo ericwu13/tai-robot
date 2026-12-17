@@ -404,3 +404,31 @@ def test_mode_switch_never_compares_clustering_vectors():
     dec2 = new.process_batch([_pair("Third wording sigma", later, 3)], now=later)[0]
     assert dec2.prior_event is not None  # follow-up context comes from the same-type cluster
     assert dec2.prior_event.prior_cluster_id == dec.cluster_id != saved["active"][0]["cluster_id"]
+
+
+def _burst(clusterer):
+    """Seed, a JSON restart, then 16 Tier-1 merges that evict the seed's keys first."""
+    seed = clusterer.process_batch([_pair("國安基金狂敲台積 台股尾盤翻紅", _NOW, 0, tier=2)], now=_NOW)[0]
+    clusterer.load_dict(json.loads(json.dumps(clusterer.to_dict())))
+    later = _NOW + timedelta(minutes=30)
+    words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike nova oscar papa".split()
+    burst = [_pair(f"{w} wire {w} story {i} {w}", later, i + 1) for i, w in enumerate(words)]
+    burst.append(_pair("國安基金狂敲台積！台股尾盤翻紅", later, 99, source="UDN", tier=2))
+    burst.append(_pair("Different story entirely omega", later, 98, source="UDN", tier=2))
+    return seed.cluster_id, clusterer.process_batch(burst, now=later)
+
+
+def test_prepass_stage1_hit_survives_key_cap_eviction_in_same_batch():
+    clusterer = _cl([[1.0, 0.0]] * 17 + [[0.0, 1.0]])
+    seed, decs = _burst(clusterer)
+    assert all(d.is_duplicate and d.cluster_id == seed for d in decs[:16])
+    rep = decs[16]
+    assert rep.is_duplicate and rep.dup_method == "title_key" and rep.cluster_id == seed
+    assert clusterer.embedder.i == 18  # seed + 16 + the distinct story; the repeat is never embedded
+
+
+def test_distinct_story_in_burst_stays_new_and_every_cluster_has_a_vector():
+    clusterer = _cl([[1.0, 0.0]] * 17 + [[0.0, 1.0]])
+    other = _burst(clusterer)[1][17]
+    assert not other.is_duplicate and other.needs_llm
+    assert all(c.embedder_name == "vec" and c.anchor for c in clusterer.active)
