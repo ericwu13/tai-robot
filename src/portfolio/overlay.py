@@ -156,6 +156,14 @@ def _round_lots(val: float, mode: str) -> int:
     return sign * int(math.floor(abs(val) + 0.5))
 
 
+# Families added after the legacy 7-key tables. A custom regime_multipliers dict
+# that only names the old keys keeps the master breakout multiplier.
+_LEGACY_FAMILY_FALLBACK = {
+    "mean_reversion_short": "breakout_short",
+    "breakout_both": "breakout_long",
+}
+
+
 def _regime_multiplier(
     cfg: PortfolioRiskConfig,
     overlay: PortfolioOverlayState,
@@ -167,7 +175,13 @@ def _regime_multiplier(
     table = cfg.regime_multipliers.get(overlay.regime)
     if not table:
         return 1.0
-    return max(0.0, float(table.get(family, table.get("other", 1.0))))
+    if family in table:
+        val = table[family]
+    elif family in _LEGACY_FAMILY_FALLBACK and _LEGACY_FAMILY_FALLBACK[family] in table:
+        val = table[_LEGACY_FAMILY_FALLBACK[family]]
+    else:
+        val = table.get("other", 1.0)
+    return max(0.0, float(val))
 
 
 def _n4_multiplier(

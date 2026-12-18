@@ -12,6 +12,7 @@ Covers:
    - Deterministic walk-forward Session Gene (DAY / NIGHT / BOTH) + N6 holdout floor
 3. Phase 3/4 wiring bug fixes:
    - classify_strategy_family() (BbandSmaShortV3, BollingerBreakoutATR, explicit override)
+   - live regime multipliers: mean_reversion_short == breakout_short, breakout_both == breakout_long
    - score_family_roster() win_rate_pct 0..100 scale, trades reuse, and Family Gaps brief
    - ResearchTeamOrchestrator Stage 3d min_holdout_trades & N7 cumulative DSR enforcement
    - scripts/evo_research.py auto bar interval detection (single CSV & dir) + session gene output
@@ -70,6 +71,14 @@ from src.evolution.session_gene import (
 )
 from src.market_data.bar_builder import Bar
 from src.market_data.data_store import DataStore
+from src.portfolio.models import (
+    DEFAULT_REGIME_MULTIPLIERS,
+    HARD_ZERO_REGIME_MULTIPLIERS,
+    PortfolioOverlayState,
+    PortfolioRiskConfig,
+    SleeveSpec,
+)
+from src.portfolio.overlay import compute_net_target
 from src.strategy.indicators.atr import atr
 from src.strategy.indicators.ma import ema
 from src.strategy.indicators.rsi import rsi
@@ -906,3 +915,100 @@ class TestPhase3And4WiringFixes:
                 "sleeve_a": "breakout_both",
                 "sleeve_b": "mean_reversion_short",
             }
+
+
+# ── 8. Live family multiplier parity (master net targets) ────────────
+
+_REGIMES = ("trending-up", "trending-down", "range-bound", "transitional")
+
+# (regime, short_mult, long_mult, post_overlay, target_net, netted)
+_DEFAULT_NET = (
+    ("trending-up", 0.5, 1.25, 0.75, 1, 0.5),
+    ("trending-down", 1.5, 0.25, -1.25, -1, 0.25),
+)
+_HARD_ZERO_NET = (
+    ("trending-up", 0.0, 1.25, 1.25, 1, 0.0),
+    ("trending-down", 1.5, 0.0, -1.5, -2, 0.0),
+)
+
+
+def _legacy_only_multipliers(src: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+    """A custom table that names only the pre-v3 breakout keys plus ``other``."""
+    return {
+        regime: {
+            "breakout_short": row["breakout_short"],
+            "breakout_long": row["breakout_long"],
+            "other": row["other"],
+        }
+        for regime, row in src.items()
+    }
+
+
+def _omitted_family_plan(regime: str, multipliers: dict[str, dict[str, float]]):
+    """Real sleeves with family omitted, so classify_strategy_family is the fallback."""
+    cfg = PortfolioRiskConfig(
+        max_net_lots=3,
+        enable_regime_overlay=True,
+        regime_multipliers={k: dict(v) for k, v in multipliers.items()},
+    )
+    specs = [
+        SleeveSpec("bb_short", "2.11BbandSmaShortV3", family="", execution_mode="real"),
+        SleeveSpec("bb_long", "BollingerBreakoutATR", family="", execution_mode="real"),
+    ]
+    return compute_net_target(
+        {"bb_short": -1, "bb_long": 1},
+        specs,
+        cfg,
+        PortfolioOverlayState(regime=regime),
+    )
+
+
+def _assert_master_net(plan, short_m: float, long_m: float, post: float, target: int, netted: float) -> None:
+    by_id = {c.sleeve_id: c for c in plan.contributions}
+    short = by_id["bb_short"]
+    long = by_id["bb_long"]
+    assert short.family == "mean_reversion_short"
+    assert long.family == "breakout_both"
+    assert short.regime_mult == short_m
+    assert long.regime_mult == long_m
+    assert short.effective_weight == pytest.approx(-short_m)
+    assert long.effective_weight == pytest.approx(long_m)
+    assert plan.raw_fractional_sum == pytest.approx(0.0)
+    assert plan.post_overlay_sum == pytest.approx(post)
+    assert plan.netted_lots_saved == pytest.approx(netted)
+    assert plan.target_net_qty == target
+
+
+class TestLiveFamilyMultiplierParity:
+    def test_new_families_copy_breakout_multipliers(self):
+        expected = (
+            (DEFAULT_REGIME_MULTIPLIERS, {
+                "trending-up": (0.5, 1.25),
+                "trending-down": (1.5, 0.25),
+                "range-bound": (0.5, 0.5),
+                "transitional": (1.0, 1.0),
+            }),
+            (HARD_ZERO_REGIME_MULTIPLIERS, {
+                "trending-up": (0.0, 1.25),
+                "trending-down": (1.5, 0.0),
+                "range-bound": (0.5, 0.5),
+                "transitional": (1.0, 1.0),
+            }),
+        )
+        for table, rows in expected:
+            assert set(rows) == set(_REGIMES)
+            for regime, (short_m, long_m) in rows.items():
+                row = table[regime]
+                assert row["mean_reversion_short"] == row["breakout_short"] == short_m
+                assert row["breakout_both"] == row["breakout_long"] == long_m
+
+    def test_omitted_family_keeps_master_net_targets(self):
+        cases = (
+            (DEFAULT_REGIME_MULTIPLIERS, _DEFAULT_NET),
+            (HARD_ZERO_REGIME_MULTIPLIERS, _HARD_ZERO_NET),
+            (_legacy_only_multipliers(DEFAULT_REGIME_MULTIPLIERS), _DEFAULT_NET),
+        )
+        for table, expected in cases:
+            for regime, short_m, long_m, post, target, netted in expected:
+                plan = _omitted_family_plan(regime, table)
+                _assert_master_net(plan, short_m, long_m, post, target, netted)
