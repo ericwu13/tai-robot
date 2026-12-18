@@ -71,6 +71,36 @@ def test_friday_night_in_progress_is_labelled_monday():
     assert days[-1].complete is False and days[-1].close == 3
 
 
+def test_two_nights_with_no_day_between_them_leave_a_hole():
+    """Mon day, Mon night (extreme), no Tue day, Tue night, Wed day.
+
+    Tuesday stays missing. Wednesday is Tue night + Wed day only.
+    """
+    s = mb.fold_sessions(_bars(
+        ("2026-08-03T08:45", 100, 101, 99, 100), ("2026-08-03T13:44", 100, 101, 99, 100),
+        ("2026-08-03T15:00", 100, 999, 1, 50), ("2026-08-04T04:00", 50, 999, 1, 50),
+        ("2026-08-04T15:00", 200, 210, 190, 205), ("2026-08-05T04:00", 205, 210, 190, 205),
+        ("2026-08-05T08:45", 205, 220, 200, 210), ("2026-08-05T13:44", 210, 220, 200, 215)))
+    days = mb.trading_days(s)
+    assert [d.day for d in days] == ["2026-08-03", "2026-08-05"]
+    assert (days[0].open, days[0].high, days[0].low, days[0].close) == (100, 101, 99, 100)
+    assert (days[1].open, days[1].high, days[1].low, days[1].close) == (200, 220, 190, 215)
+    tail = mb.contiguous_tail(days)
+    assert [d.day for d in tail] == ["2026-08-03", "2026-08-05"] and tail[-1].missing_before == 1
+
+
+def test_an_orphan_night_before_an_outage_does_not_fold_into_the_later_day():
+    s = mb.fold_sessions(_bars(
+        ("2026-08-03T08:45", 100, 110, 90, 100), ("2026-08-03T13:44", 100, 110, 90, 105),
+        ("2026-08-03T15:00", 105, 999, 1, 50), ("2026-08-04T02:00", 50, 999, 1, 40),
+        ("2026-08-07T08:45", 300, 310, 290, 305), ("2026-08-07T13:44", 305, 320, 290, 315)))
+    days = mb.trading_days(s)
+    assert [d.day for d in days] == ["2026-08-03", "2026-08-07"]
+    assert (days[0].high, days[0].low) == (110, 90)
+    assert (days[1].open, days[1].high, days[1].low, days[1].close) == (300, 320, 290, 315)
+    assert [d.day for d in mb.contiguous_tail(days)] == ["2026-08-07"]
+
+
 def test_merge_sessions_is_a_union_across_bots():
     a = mb.fold_sessions(_bars(("2026-08-03T08:45", 100, 101, 99, 100)))
     b = mb.fold_sessions(_bars(("2026-08-03T13:44", 100, 120, 80, 110)))
@@ -106,19 +136,59 @@ def test_holidays_are_not_holes():
 
 def test_a_stale_daily_cache_falls_away_and_a_fresh_one_extends():
     live = _days([5] * 10, start="2026-11-02")
-    stale = _days([1] * 80, start="2026-01-05")
-    fresh = _days([1] * 80, start="2026-07-13")              # ends the Friday before 11-02
-    assert fresh[-1].day == "2026-10-30"
+    # Broker keys are the night's open date, one trading day before the
+    # day-session label the live bars use.
+    stale = _days([1] * 80, start="2026-01-02")
+    fresh = _days([1] * 80, start="2026-07-10")              # broker key of Fri 10-30
+    assert fresh[-1].day == "2026-10-29"
     assert len(mb.contiguous_tail(mb.join_history(stale, live))) == 10
     joined = mb.contiguous_tail(mb.join_history(fresh, live))
-    assert len(joined) == 90
+    assert len(joined) == 90 and joined[-11].day == "2026-10-30"
 
 
 def test_join_history_prefers_the_bots_on_shared_days():
-    live = _days([5, 6], start="2026-11-02")
-    older = _days([1, 2, 3], start="2026-10-29")
+    live = _days([5, 6], start="2026-11-02")                 # Mon, Tue
+    older = _days([1, 2, 3], start="2026-10-28")             # Wed..Fri broker keys
+    assert [d.day for d in older] == ["2026-10-28", "2026-10-29", "2026-10-30"]
     joined = mb.join_history(older, live)
-    assert [d.close for d in joined] == [1, 2, 5, 6]
+    assert [(d.day, d.close) for d in joined] == [
+        ("2026-10-29", 1), ("2026-10-30", 2), ("2026-11-02", 5), ("2026-11-03", 6)]
+    assert older[2].day == "2026-10-30"                      # cache bars not mutated
+
+
+def test_join_history_shifts_a_broker_bar_off_the_live_session():
+    """Reed: Friday night + Monday day is broker 05-08 and live 05-11."""
+    older = [
+        mb.DailyBar("2026-05-07", 100, 150, 90, 140),
+        mb.DailyBar("2026-05-08", 2200, 3400, 2100, 3310),
+    ]
+    live = [mb.DailyBar("2026-05-11", 2200, 3400, 2100, 3310)]
+    joined = mb.join_history(older, live)
+    assert [(d.day, d.close) for d in joined] == [("2026-05-08", 140), ("2026-05-11", 3310)]
+    assert joined[1].open == 2200
+    tail = mb.contiguous_tail(joined)
+    assert [(d.day, d.close, d.missing_before) for d in tail] == [
+        ("2026-05-08", 140, 0), ("2026-05-11", 3310, 0)]
+    assert [d.day for d in older] == ["2026-05-07", "2026-05-08"]
+    assert older[1].open == 2200 and older[1].close == 3310
+
+
+def test_join_history_shifts_a_thursday_bar_across_a_friday_holiday():
+    # 2026-05-01 Labor Day is a Friday. Thursday's broker bar is the night
+    # of 04-30 plus Monday's day session, so it lands on the live Monday.
+    assert is_taifex_holiday(date(2026, 5, 1))
+    assert not is_taifex_holiday(date(2026, 4, 30))
+    thu = mb.DailyBar("2026-04-30", 10, 12, 9, 11)
+    live = [mb.DailyBar("2026-05-04", 20, 22, 19, 21)]
+    joined = mb.join_history([thu], live, is_taifex_holiday)
+    assert [(d.day, d.close) for d in joined] == [("2026-05-04", 21)]
+    assert thu.day == "2026-04-30"
+
+
+def test_join_history_without_live_bars_keeps_broker_keys():
+    older = [mb.DailyBar("2026-05-08", 2200, 3400, 2100, 3310)]
+    got = mb.join_history(older, [])
+    assert [d.day for d in got] == ["2026-05-08"] and got[0] is older[0]
 
 
 # ── trend ────────────────────────────────────────────────────────────────

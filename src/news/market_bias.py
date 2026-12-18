@@ -123,49 +123,57 @@ def next_open_day(d: date, is_closed=_weekend) -> date:
 
 
 def trading_days(sessions: dict[tuple[str, str], list], is_closed=_weekend) -> list[DailyBar]:
-    """Night sessions fold into the next day session (TAIFEX trading day).
+    """A night folds into its own next open day, and not into a later one.
 
-    Every day but the last is complete. The last is complete once its day
-    session reached the 13:44 bar; a night with no day session after it
-    yet is the trading day in progress, labelled with the next open day.
+    A later night replaces an orphan whose day never arrived, so two nights
+    are never merged and the missing day stays a hole. Every day but the
+    last is complete. The last is complete once its day session reached the
+    13:44 bar; a night still waiting for its day session is that day in
+    progress, labelled with the next open day.
     """
     order = sorted(sessions, key=lambda k: (k[0], k[1] == "NIGHT"))
     days: list[DailyBar] = []
-    pending: list | None = None
+    pending: tuple[str, list] | None = None
     for key in order:
         s = sessions[key]
         if key[1] == "NIGHT":
-            if pending is None:
-                pending = list(s)
-            else:
-                _extend(pending, s)
+            target = next_open_day(date.fromisoformat(key[0]), is_closed).isoformat()
+            pending = (target, list(s))
             continue
         agg = list(s)
-        if pending is not None:
-            _extend(agg, pending)
-            pending = None
+        if pending is not None and pending[0] == key[0]:
+            _extend(agg, pending[1])
+        pending = None
         last = agg[1]
         days.append(DailyBar(key[0], agg[2], agg[3], agg[4], agg[5],
                              complete=last.hour * 60 + last.minute >= _DAY_LAST_BAR))
     if pending is not None:
-        open_date = date.fromisoformat(session_key(pending[0])[0])
-        days.append(DailyBar(next_open_day(open_date, is_closed).isoformat(), pending[2],
-                             pending[3], pending[4], pending[5], complete=False))
+        night = pending[1]
+        days.append(DailyBar(pending[0], night[2], night[3], night[4], night[5],
+                             complete=False))
     for d in days[:-1]:
         d.complete = True
     return days
 
 
-def join_history(older: list[DailyBar], live: list[DailyBar]) -> list[DailyBar]:
-    """Older daily bars (the broker daily cache) before the bots' first day.
+def join_history(older: list[DailyBar], live: list[DailyBar],
+                 is_closed=_weekend) -> list[DailyBar]:
+    """Broker daily bars before the bots' first day.
 
-    No gap check here: ``contiguous_tail`` cuts any hole afterwards, so a
-    stale cache simply falls away.
+    Cache stamp D is the night of D plus the next day session, so when
+    live bars exist each cache bar is copied forward one trading day
+    (``next_open_day``) before the compare. No live bars: broker keys
+    unchanged. No gap check: ``contiguous_tail`` drops a stale cache.
     """
     if not live:
         return list(older)
     first = live[0].day
-    return [d for d in older if d.day < first] + list(live)
+    kept: list[DailyBar] = []
+    for d in older:
+        shifted = next_open_day(date.fromisoformat(d.day), is_closed).isoformat()
+        if shifted < first:
+            kept.append(replace(d, day=shifted))
+    return kept + list(live)
 
 
 def contiguous_tail(days: list[DailyBar], is_closed=_weekend,

@@ -144,7 +144,7 @@ def bias(now: datetime, base_dir: str, paths: dict | None, read_json,
          votes: list[dict], w2: dict) -> dict:
     is_closed = _is_closed()
     sym, days = live_days(base_dir, is_closed)
-    days = mb.join_history(cache_days(base_dir), days)[-KEEP_DAYS:]
+    days = mb.join_history(cache_days(base_dir), days, is_closed)[-KEEP_DAYS:]
     days = mb.contiguous_tail(days, is_closed)
     return mb.market_bias(days, symbol=sym, votes=votes,
                           event=_event(now, paths or {}, read_json),
