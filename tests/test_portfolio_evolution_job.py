@@ -1067,7 +1067,8 @@ print("EXIT", code)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8",
                TAI_EVO_GRID_SLOT=str(tmp_path / "slot"))
     proc = subprocess.run([sys.executable, "-c", script], cwd=tmp_path,
-                          capture_output=True, text=True, timeout=120, env=env)
+                          capture_output=True, text=True, encoding="utf-8",
+                          timeout=120, env=env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "EXIT 0" in proc.stdout
     # No API key: each sleeve records the retryable no_chat_client skip.
