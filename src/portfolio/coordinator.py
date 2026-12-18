@@ -54,6 +54,7 @@ from .sleeve_fills import (
     LegBook,
     OrderLegs,
     apply_price,
+    apply_stop_ref,
     clear_seq,
     integer_weights,
     plan_order_legs,
@@ -1803,16 +1804,24 @@ class PortfolioCoordinator:
             self._order_legs.pop(next(iter(self._order_legs)))
 
     def _price_order_legs(self, seq: str, price: int, fill_dt: str, moment: datetime) -> None:
-        """The deal price goes on the order's exact leg. Shared legs keep only the seq."""
+        """The deal price goes on the order's exact leg. Shared legs keep only the
+        seq; an open shared entry leg takes it as its stop reference."""
         rec = self._order_legs.get(str(seq or "").strip())
         if rec is None or rec.priced or int(price or 0) <= 0:
             return
         when = _deal_time_text(fill_dt, moment)
         for leg in rec.legs:
-            if not leg.exact:
-                continue
             runner = self.sleeves.get(leg.sleeve_id)
             if runner is None:
+                continue
+            if not leg.exact:
+                try:
+                    if apply_stop_ref(runner.broker, leg, rec.seq, int(price)):
+                        self._emit("on_status", f"[PORTFOLIO] shared entry fill @{int(price)} "
+                                   f"seq={rec.seq} -> sleeve {leg.sleeve_id} stop reference")
+                        self._save_sleeve(runner)
+                except Exception as exc:
+                    logger.warning("[PORTFOLIO] stop reference failed %s: %s", leg.sleeve_id, exc)
                 continue
             try:
                 ok = apply_price(runner.broker, leg, rec.seq, int(price), when)
@@ -2197,6 +2206,10 @@ class PortfolioCoordinator:
         if self.execution_mode == "auto" and source != "paper":
             self._guarded("fill notice", self._notify_fill_confirmed,
                           intent, delta, int(price or 0), source, seq_no)
+            self._guarded(
+                "position log", self._append_position_log,
+                intent, seq_no, delta, int(price or 0), source, moment,
+            )
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
 
@@ -2372,6 +2385,56 @@ class PortfolioCoordinator:
         return intent
 
     # ── Persistence & Snapshot ──
+
+    def _append_position_log(
+        self,
+        intent: NetOrderIntent,
+        seq_no: str,
+        delta: int,
+        price: int,
+        source: str,
+        moment: datetime,
+    ) -> None:
+        """One real booking in the public position-log shape. Never read back.
+
+        First line of a seq keeps that seq; later partials are ``seq#2``.
+        The counter is memory only, 256 seqs. A write error reaches ``_guarded``.
+        """
+        from ..market_data.kline_config import resolve_order_symbol
+
+        symbol = str(self.risk_cfg.symbol or "")
+        try:
+            product = resolve_order_symbol(symbol)
+        except Exception:
+            product = symbol
+        seq = str(seq_no or "").strip()
+        parts: dict[str, int] | None = getattr(self, "_position_log_parts", None)
+        if parts is None:
+            parts = {}
+            self._position_log_parts = parts
+        seen = int(parts.get(seq, 0)) + 1
+        rec = {
+            "ts": moment.isoformat(timespec="seconds"),
+            "bot_id": os.path.basename(os.path.normpath(self.state_dir)),
+            "account": "",
+            "product": product,
+            "order_seq": seq if seen == 1 else f"{seq}#{seen}",
+            "side": "BUY" if int(delta) > 0 else "SELL",
+            "qty": abs(int(delta)),
+            "fill_price": int(price),
+            "price_source": "deal" if source == "deal" else "fill_poller",
+            "action": "EXIT" if intent.is_risk_reducing else "ENTRY",
+            "net_position_after": None,
+            "net_status": "unanswered",
+            "bot_position_after": int(self.current_real_net_qty),
+        }
+        path = self.state_dir / "position_log.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+        if seq not in parts and len(parts) >= 256:
+            parts.pop(next(iter(parts)))
+        parts[seq] = seen
 
     def _append_net_order_log(
         self,

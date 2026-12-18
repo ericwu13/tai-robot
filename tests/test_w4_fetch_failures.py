@@ -1044,3 +1044,169 @@ def test_clear_fetch_streak_pops_last_fetch_error():
     assert state["fetch_error_streak"] == 0
     assert "last_fetch_error" not in state
     chips._clear_fetch_streak({})
+
+
+def test_http_json_sends_accept_json(monkeypatch):
+    seen = {}
+
+    def fake(req, timeout=None, context=None):
+        seen["req"] = req
+        return _Body(b"[]")
+
+    monkeypatch.setattr(chips.urllib.request, "urlopen", fake)
+    assert chips._http_json(chips.TAIFEX_URL) == []
+    req = seen["req"]
+    assert req.get_header("Accept") == "application/json"
+    assert req.get_header("User-agent") == chips._UA["User-Agent"]
+    assert "Accept" not in chips._UA
+
+
+# ── fetch_error_streak == 3 posts one Discord alert ─────────────────────
+
+_WEBHOOK = "https://discord.example/api/webhooks/w4-streak"
+
+
+def _record_discord(monkeypatch, *, call_real=False):
+    sent = []
+    real = chips.post_discord
+
+    def spy(hook, msg):
+        sent.append((hook, msg))
+        if call_real:
+            real(hook, msg)
+
+    monkeypatch.setattr(chips, "post_discord", spy)
+    return sent
+
+
+def _abort_with_streak(base, streak, *, dry_run=False, webhook=_WEBHOOK,
+                       detail="getaddrinfo failed"):
+    """Seed the streak through save_state, then abort on the loaded dict."""
+    spath = chips.state_path_for(base)
+    chips.save_state(spath, {"fetch_error_streak": streak})
+    state = chips.load_state(spath)
+    code = chips._abort_fetch(
+        state, _AT_0415, spath, base, dry_run, "TAIFEX",
+        chips.ChipsFetchError("network", detail),
+        discord_webhook=webhook,
+    )
+    return code, chips.load_state(spath)
+
+
+def test_fetch_streak_posts_once_when_it_hits_three(tmp_path, monkeypatch):
+    """2 → 3 posts once. The real post_discord runs against the blocked
+    network and must not change the return or the saved streak."""
+    sent = _record_discord(monkeypatch, call_real=True)
+    base = str(tmp_path / "regime_vote.json")
+    detail = "dns-" + ("x" * 400)
+    code, saved = _abort_with_streak(base, 2, detail=detail)
+    assert code == 1
+    assert saved["fetch_error_streak"] == 3
+    assert len(saved["last_fetch_error"]) == 300
+    assert sent == [(
+        _WEBHOOK,
+        "W4 chips fetch failing (3 runs in a row) — last error: "
+        + saved["last_fetch_error"],
+    )]
+    assert detail not in sent[0][1]
+
+
+def test_fetch_streak_does_not_post_again_at_four(tmp_path, monkeypatch):
+    sent = _record_discord(monkeypatch)
+    base = str(tmp_path / "regime_vote.json")
+    code, saved = _abort_with_streak(base, 3)
+    assert code == 1
+    assert saved["fetch_error_streak"] == 4
+    assert sent == []
+
+
+def test_dry_run_does_not_post_fetch_streak_alert(tmp_path, monkeypatch):
+    sent = _record_discord(monkeypatch)
+    base = str(tmp_path / "regime_vote.json")
+    code, saved = _abort_with_streak(base, 2, dry_run=True)
+    assert code == 1
+    assert saved["fetch_error_streak"] == 2
+    assert "last_fetch_error" not in saved
+    assert sent == []
+    # Already at the alert count: dry-run still must not post or save.
+    code, saved = _abort_with_streak(base, 3, dry_run=True)
+    assert code == 1
+    assert saved["fetch_error_streak"] == 3
+    assert sent == []
+
+
+def test_fetch_streak_alert_webhook_none_does_not_crash(tmp_path, capsys):
+    base = str(tmp_path / "regime_vote.json")
+    code, saved = _abort_with_streak(base, 2, webhook=None)
+    assert code == 1
+    assert saved["fetch_error_streak"] == 3
+    assert saved.get("last_fetch_error")
+    out = capsys.readouterr().out
+    assert "discord alert sent" not in out
+    assert "discord post failed" not in out
+
+
+def test_taifex_run_passes_webhook_when_fetch_streak_hits_three(tmp_path, monkeypatch):
+    """A TAIFEX ChipsFetchError from the real run_once reaches post_discord."""
+    sent = _record_discord(monkeypatch)
+    base = str(tmp_path / "regime_vote.json")
+    chips.save_state(chips.state_path_for(base), {"fetch_error_streak": 2})
+
+    def boom(_url):
+        raise chips.ChipsFetchError("network", "w4-streak-probe")
+
+    monkeypatch.setattr(chips, "_http_json", boom)
+    code = chips.run_once(base, None, _AT_0415, discord_webhook=_WEBHOOK)
+    saved = chips.load_state(chips.state_path_for(base))
+    assert code == 1
+    assert saved["fetch_error_streak"] == 3
+    assert "w4-streak-probe" in saved["last_fetch_error"]
+    assert len(sent) == 1
+    assert sent[0][0] == _WEBHOOK
+    assert sent[0][1].startswith(
+        "W4 chips fetch failing (3 runs in a row) — last error: ")
+    assert "w4-streak-probe" in sent[0][1]
+    assert "TAIFEX" in sent[0][1]
+
+
+# ── post_discord must not print the webhook URL ─────────────────────────
+
+_HOOK_TOKEN = "w4hook-7c2e91"
+_HOOK_URL = f"https://discord.example/api/webhooks/451/{_HOOK_TOKEN}"
+
+
+def _urlopen_raises(monkeypatch, exc):
+    def boom(*_a, **_k):
+        raise exc
+    monkeypatch.setattr(chips.urllib.request, "urlopen", boom)
+
+
+def _assert_webhook_hidden(capsys):
+    captured = capsys.readouterr()
+    blob = captured.out + captured.err
+    assert _HOOK_URL not in blob
+    assert _HOOK_TOKEN not in blob
+    return captured
+
+
+def test_post_discord_valueerror_does_not_print_webhook(monkeypatch, capsys):
+    _urlopen_raises(monkeypatch, ValueError(f"unknown url type: {_HOOK_URL}"))
+    assert chips.post_discord(_HOOK_URL, "alert") is None
+    _assert_webhook_hidden(capsys)
+
+
+def test_post_discord_urlerror_does_not_print_webhook(monkeypatch, capsys):
+    _urlopen_raises(monkeypatch, urllib.error.URLError(_HOOK_URL))
+    assert chips.post_discord(_HOOK_URL, "alert") is None
+    _assert_webhook_hidden(capsys)
+
+
+def test_post_discord_httperror_prints_status_not_webhook(monkeypatch, capsys):
+    _urlopen_raises(
+        monkeypatch,
+        urllib.error.HTTPError(
+            _HOOK_URL, 404, f"Not Found {_HOOK_URL}", hdrs=None, fp=None),
+    )
+    assert chips.post_discord(_HOOK_URL, "alert") is None
+    captured = _assert_webhook_hidden(capsys)
+    assert "404" in captured.out

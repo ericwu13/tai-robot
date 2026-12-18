@@ -816,7 +816,8 @@ class IncrementalEventClusterer:
                 "seen_at": art_dt.isoformat(timespec="seconds"),
                 "embed_text": embed_text,
             }
-            hit, _ = self._match_stage1(pf.canonical_url, nkey, sh)
+            hit, method = self._match_stage1(pf.canonical_url, nkey, sh)
+            meta[idx]["stage1"] = (hit, method)
             if hit is None:
                 need_embed_indices.append(idx)
 
@@ -840,8 +841,12 @@ class IncrementalEventClusterer:
             seen_at: str = m["seen_at"]
             vec: list[float] = vectors_by_idx.get(idx, [])
 
-            # Stage 1: exact URL / cleaned-title key / SimHash against active clusters
+            # Stage 1: exact URL / cleaned-title key / SimHash against active clusters.
+            # A pre-pass hit stays final: an earlier merge's key caps may evict its key.
             hit, method = self._match_stage1(pf.canonical_url, nkey, sh)
+            pre_hit, pre_method = m["stage1"]
+            if hit is None and pre_hit is not None and any(c is pre_hit for c in self.active):
+                hit, method = pre_hit, pre_method
             if hit is not None:
                 upgraded = self._merge_into_cluster(
                     hit, art, pf, norm_key=nkey, sh=sh, vec=vec,

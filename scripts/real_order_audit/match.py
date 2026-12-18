@@ -12,6 +12,7 @@ Signature (see real_order_signature.md):
   PAPER     = neither leg has such an order AND the bot's own log has lines
               in the hour of both legs (coverage), so absence is evidence.
   UNKNOWN   = no matched order and a leg's hour has no log coverage.
+  A non-empty entry_order_seq or exit_order_seq is never auto-labelled PAPER (stays UNKNOWN).
 """
 from __future__ import annotations
 
@@ -143,6 +144,14 @@ def pick(orders, used, side, when, want_new):
     return best[1] if best else None
 
 
+def has_seq(t: dict) -> bool:
+    """Non-empty entry_order_seq or exit_order_seq, the order-sent proof."""
+    return bool(
+        str(t.get("entry_order_seq") or "").strip()
+        or str(t.get("exit_order_seq") or "").strip()
+    )
+
+
 def classify(path: str) -> dict:
     events, hours, session, _ = load(path)
     orders, fills, deploys = orders_from(events)
@@ -175,6 +184,8 @@ def classify(path: str) -> dict:
         elif legs["entry"]["covered"] and legs["exit"]["covered"]:
             verdict = "PAPER"
         else:
+            verdict = "UNKNOWN"
+        if verdict == "PAPER" and has_seq(t):
             verdict = "UNKNOWN"
         ev = {}
         for leg in ("entry", "exit"):
