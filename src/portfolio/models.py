@@ -10,16 +10,12 @@ from typing import Any
 # stay live simultaneously with zero manual switching. Proven low-volatility short
 # sleeves retain a non-zero hedge floor during trending-up instead of being hard-zeroed,
 # while counter-trend exposure scales down smoothly and range-bound tilts to mean-reversion.
-# mean_reversion_short copies breakout_short and breakout_both copies breakout_long so a
-# sleeve that omits family: keeps the master net target (classify_strategy_family fallback).
 DEFAULT_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "trending-up": {
         "pullback_long": 1.0,
         "breakout_long": 1.25,
-        "breakout_both": 1.25,
         "mtf_trend": 1.0,
         "breakout_short": 0.5,
-        "mean_reversion_short": 0.5,
         "short_other": 0.75,
         "mean_reversion": 0.75,
         "other": 1.0,
@@ -27,10 +23,8 @@ DEFAULT_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "trending-down": {
         "pullback_long": 0.25,
         "breakout_long": 0.25,
-        "breakout_both": 0.25,
         "mtf_trend": 0.25,
         "breakout_short": 1.5,
-        "mean_reversion_short": 1.5,
         "short_other": 1.25,
         "mean_reversion": 0.5,
         "other": 0.5,
@@ -38,10 +32,8 @@ DEFAULT_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "range-bound": {
         "pullback_long": 0.5,
         "breakout_long": 0.5,
-        "breakout_both": 0.5,
         "mtf_trend": 0.5,
         "breakout_short": 0.5,
-        "mean_reversion_short": 0.5,
         "short_other": 0.75,
         "mean_reversion": 1.25,
         "other": 0.75,
@@ -49,10 +41,8 @@ DEFAULT_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "transitional": {
         "pullback_long": 1.0,
         "breakout_long": 1.0,
-        "breakout_both": 1.0,
         "mtf_trend": 1.0,
         "breakout_short": 1.0,
-        "mean_reversion_short": 1.0,
         "short_other": 1.0,
         "mean_reversion": 1.0,
         "other": 1.0,
@@ -64,10 +54,8 @@ HARD_ZERO_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "trending-up": {
         "pullback_long": 1.0,
         "breakout_long": 1.25,
-        "breakout_both": 1.25,
         "mtf_trend": 1.0,
         "breakout_short": 0.0,
-        "mean_reversion_short": 0.0,
         "short_other": 0.0,
         "mean_reversion": 0.5,
         "other": 1.0,
@@ -75,10 +63,8 @@ HARD_ZERO_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "trending-down": {
         "pullback_long": 0.0,
         "breakout_long": 0.0,
-        "breakout_both": 0.0,
         "mtf_trend": 0.0,
         "breakout_short": 1.5,
-        "mean_reversion_short": 1.5,
         "short_other": 1.25,
         "mean_reversion": 0.5,
         "other": 0.5,
@@ -86,10 +72,8 @@ HARD_ZERO_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "range-bound": {
         "pullback_long": 0.5,
         "breakout_long": 0.5,
-        "breakout_both": 0.5,
         "mtf_trend": 0.5,
         "breakout_short": 0.5,
-        "mean_reversion_short": 0.5,
         "short_other": 0.5,
         "mean_reversion": 1.0,
         "other": 0.5,
@@ -97,10 +81,8 @@ HARD_ZERO_REGIME_MULTIPLIERS: dict[str, dict[str, float]] = {
     "transitional": {
         "pullback_long": 1.0,
         "breakout_long": 1.0,
-        "breakout_both": 1.0,
         "mtf_trend": 1.0,
         "breakout_short": 1.0,
-        "mean_reversion_short": 1.0,
         "short_other": 1.0,
         "mean_reversion": 1.0,
         "other": 1.0,
