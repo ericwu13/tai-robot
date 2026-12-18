@@ -193,6 +193,15 @@ pre.log .P3 { color: var(--muted); }
 .ev .sev.high { color: #fff; background: var(--bad); }
 .ev .sev.medium { color: var(--warn); background: var(--warn-bg); }
 .ev .sev.low { color: var(--off); background: var(--off-bg); }
+/* 大盤方向: trend backdrop / size risk / votes, kept apart (src/news/market_bias.py). */
+.mbias { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.mb-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.mb-head .mb-title { font-weight: 700; }
+.mb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 24px; }
+.mb-cell { display: grid; gap: 4px; font-size: 13px; align-content: start; }
+.mb-cell .mb-big { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.mb-cell ul { margin: 0; padding-left: 18px; }
+.mb-cell .num { font-variant-numeric: tabular-nums; }
 .news-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
 .trend-panel { margin-bottom: 16px; }
 .trend-sym { font-size: 12px; font-weight: 400; margin-left: 8px; }
@@ -420,6 +429,7 @@ details.pnl[open] > summary::before { content: "▾"; }
   <section id="news-view" hidden>
     <div class="n-alert" id="n-alert" hidden></div>
     <div class="panel pulse" id="n-pulse">
+      <div class="mbias" id="n-bias"></div>
       <div class="pulse-top">
         <div class="gauge" id="n-gauge"></div>
         <div class="vstrip" id="n-votes"></div>
@@ -854,6 +864,42 @@ const I18N = {
     "th.session": "盤別",
     "pulse.no_settings": "找不到 news 設定（settings.yaml 的 news 區段）",
     "pulse.unavailable": "市場脈動無法讀取",
+    "mb.title": "大盤方向",
+    "mb.note": "僅供參考：回測中均線、regime 與 W2/W3/W4 都無法預測 1–5 日方向；這裡不影響任何下單",
+    "mb.span": "{p0}・{p1} 至 {p2}（{p3} 個交易日）",
+    "mb.in_progress": "，最後一日盤中",
+    "mb.no_data": "大盤方向：沒有指數期貨機器人的 1 分 K 資料",
+    "mb.error": "大盤方向無法計算：{p0}",
+    "mb.trend": "趨勢背景",
+    "mb.trend.up": "偏多",
+    "mb.trend.down": "偏空",
+    "mb.trend.mixed": "分歧",
+    "mb.trend.unknown": "資料不足",
+    "mb.trend_line": "價 {p0}・MA20 {p1}・MA60 {p2}（距 MA60 {p3}%）",
+    "mb.trend_line20": "價 {p0}・MA20 {p1}（距 MA20 {p2}%）",
+    "mb.trend_hint": "描述過去數週的位置，不是短線預測",
+    "mb.ma20_only": "只有 {p0} 個連續交易日：MA60 需 60 個，暫以 MA20 判斷",
+    "mb.need_days": "需要至少 20 個連續交易日（現有 {p0}）",
+    "mb.risk": "波動風險",
+    "mb.risk.high": "偏高",
+    "mb.risk.normal": "正常",
+    "mb.risk.unknown": "未知",
+    "mb.risk_hint": "決定部位大小，不決定方向",
+    "mb.risk_hint_high": "決定部位大小，不決定方向：多空兩邊都宜縮小",
+    "mb.r.atr": "ATR 為近 20 日平均的 {p0} 倍",
+    "mb.r.wide_day": "{p0} 振幅為 ATR 的 {p1} 倍",
+    "mb.r.event_now": "本盤事件：{p0}",
+    "mb.r.event_next": "下一盤事件：{p0}",
+    "mb.r.w2_fire": "W2 跨市場警報 {p0} 分鐘前",
+    "mb.r.w2_fire_what": "W2 跨市場警報 {p0} 分鐘前：{p1}",
+    "mb.atr_now": "ATR 比 {p0}",
+    "mb.atr_need": "ATR 比需要 35 個完整交易日",
+    "mb.ctx": "外部投票對照",
+    "mb.ctx_hint": "權重 0，只看是否與背景同向",
+    "mb.ctx_none": "目前沒有有效投票",
+    "mb.agree": "同向",
+    "mb.disagree": "反向",
+    "mb.no_side": "背景未定",
     "pulse.peak_prefix": "本盤峰值 ",
     "pulse.no_file": "W3 狀態檔不存在",
     "pulse.hold": "休市・評分中、投票暫緩",
@@ -1406,6 +1452,42 @@ const I18N = {
     "th.session": "Session",
     "pulse.no_settings": "news settings not found (the news section of settings.yaml)",
     "pulse.unavailable": "Market pulse could not be read",
+    "mb.title": "Market direction",
+    "mb.note": "Advisory only: in backtests the moving averages, the regime classifier and W2/W3/W4 did not predict the next 1-5 days; nothing here places orders",
+    "mb.span": "{p0} · {p1} to {p2} ({p3} trading days)",
+    "mb.in_progress": ", last day in progress",
+    "mb.no_data": "Market direction: no index-futures bot has 1-min bars",
+    "mb.error": "Market direction could not be computed: {p0}",
+    "mb.trend": "Trend backdrop",
+    "mb.trend.up": "Bullish",
+    "mb.trend.down": "Bearish",
+    "mb.trend.mixed": "Mixed",
+    "mb.trend.unknown": "Not enough data",
+    "mb.trend_line": "Price {p0} · MA20 {p1} · MA60 {p2} ({p3}% from MA60)",
+    "mb.trend_line20": "Price {p0} · MA20 {p1} ({p2}% from MA20)",
+    "mb.trend_hint": "Where the market has been over weeks, not a short-term forecast",
+    "mb.ma20_only": "Only {p0} unbroken trading days: MA60 needs 60, so MA20 is used for now",
+    "mb.need_days": "Needs at least 20 unbroken trading days (have {p0})",
+    "mb.risk": "Volatility risk",
+    "mb.risk.high": "High",
+    "mb.risk.normal": "Normal",
+    "mb.risk.unknown": "Unknown",
+    "mb.risk_hint": "Sets position size, not direction",
+    "mb.risk_hint_high": "Sets position size, not direction: trim both long and short",
+    "mb.r.atr": "ATR is {p0}x its 20-day average",
+    "mb.r.wide_day": "{p0} range was {p1}x ATR",
+    "mb.r.event_now": "Event this session: {p0}",
+    "mb.r.event_next": "Event next session: {p0}",
+    "mb.r.w2_fire": "W2 cross-market alert {p0} min ago",
+    "mb.r.w2_fire_what": "W2 cross-market alert {p0} min ago: {p1}",
+    "mb.atr_now": "ATR ratio {p0}",
+    "mb.atr_need": "ATR ratio needs 35 complete trading days",
+    "mb.ctx": "External votes vs backdrop",
+    "mb.ctx_hint": "Weight 0: only whether each agrees with the backdrop",
+    "mb.ctx_none": "No live votes right now",
+    "mb.agree": "Agrees",
+    "mb.disagree": "Disagrees",
+    "mb.no_side": "No backdrop",
     "pulse.peak_prefix": "Session peak ",
     "pulse.no_file": "W3 state file is missing",
     "pulse.hold": "Closed · scoring, vote on hold",
@@ -2689,9 +2771,73 @@ const App = {
   },
 
   // 市場脈動: W3 gauge vs the vote threshold, tonight's votes, events, chart, drivers.
+  // 大盤方向: three separate reads, never one score (src/news/market_bias.py).
+  renderBias(b) {
+    const box = $("n-bias");
+    if (!b || !b.available) {
+      return box.replaceChildren(el("div", { class: "sub" },
+        b && b.error ? t("mb.error", {p0: b.error}) : t("mb.no_data")));
+    }
+    const tr = b.trend || {}, rk = b.risk || {}, cx = b.context || {};
+    const num = (v) => (typeof v === "number" ? v.toLocaleString("zh-TW", { maximumFractionDigits: 0 }) : "—");
+    const pct = (v) => (typeof v === "number" ? (v > 0 ? "+" : "") + v.toFixed(2) : "—");
+
+    const TREND = { up: ["rg up", "mb.trend.up"], down: ["rg down", "mb.trend.down"],
+      mixed: ["rg trans", "mb.trend.mixed"] };
+    const [trendCls, trendKey] = TREND[tr.state] || ["chip s-off", "mb.trend.unknown"];
+    const trendRows = [el("div", { class: "mb-big" }, el("b", null, t("mb.trend")),
+      el("span", { class: trendCls }, t(trendKey)))];
+    if (tr.basis === "ma60") {
+      trendRows.push(el("div", { class: "num" }, t("mb.trend_line", {p0: num(tr.close), p1: num(tr.ma20), p2: num(tr.ma60), p3: pct(tr.dist_pct)})));
+    } else if (tr.basis === "ma20") {
+      trendRows.push(el("div", { class: "num" }, t("mb.trend_line20", {p0: num(tr.close), p1: num(tr.ma20), p2: pct(tr.dist_pct)})),
+        el("div", { class: "sub" }, t("mb.ma20_only", {p0: tr.days})));
+    } else {
+      trendRows.push(el("div", { class: "sub" }, t("mb.need_days", {p0: tr.days || 0})));
+    }
+    trendRows.push(el("div", { class: "sub" }, t("mb.trend_hint")));
+
+    const RISK = { high: ["chip s-warn", "mb.risk.high"], normal: ["chip s-ok", "mb.risk.normal"] };
+    const [riskCls, riskKey] = RISK[rk.level] || ["chip s-off", "mb.risk.unknown"];
+    const why = (r) => {
+      if (r.code === "atr") return t("mb.r.atr", {p0: r.value});
+      if (r.code === "wide_day") return t("mb.r.wide_day", {p0: (r.day || "").slice(5), p1: r.value});
+      if (r.code === "event") return t(r.when === "now" ? "mb.r.event_now" : "mb.r.event_next", {p0: r.name});
+      if (r.code === "w2_fire") return (r.labels || []).length
+        ? t("mb.r.w2_fire_what", {p0: r.age_min, p1: r.labels.join(" / ")}) : t("mb.r.w2_fire", {p0: r.age_min});
+      return r.code;
+    };
+    const reasons = rk.reasons || [];
+    const riskRows = [el("div", { class: "mb-big" }, el("b", null, t("mb.risk")),
+      el("span", { class: riskCls }, t(riskKey)),
+      el("span", { class: "sub num" }, rk.atr_ratio !== null && rk.atr_ratio !== undefined ? t("mb.atr_now", {p0: rk.atr_ratio}) : t("mb.atr_need")))];
+    if (reasons.length) riskRows.push(el("ul", null, ...reasons.map((r) => el("li", null, why(r)))));
+    riskRows.push(el("div", { class: "sub" }, t(rk.level === "high" ? "mb.risk_hint_high" : "mb.risk_hint")));
+
+    const votes = (cx.votes || []).map((v) => el("div", { class: "mb-big" },
+      el("span", null, mapLabel(W_LABEL, v.source) || v.source),
+      el("span", { class: "rg " + (VOTE_DIR[v.vote] || ["", ""])[1] }, t((VOTE_DIR[v.vote] || ["vote.none"])[0])),
+      v.agrees === null || v.agrees === undefined ? el("span", { class: "muted" }, t("mb.no_side"))
+        : el("span", { class: "chip " + (v.agrees ? "s-ok" : "s-warn") }, t(v.agrees ? "mb.agree" : "mb.disagree"))));
+    const ctxRows = [el("b", null, t("mb.ctx")),
+      ...(votes.length ? votes : [el("div", { class: "muted" }, t("mb.ctx_none"))]),
+      el("div", { class: "sub" }, t("mb.ctx_hint"))];
+
+    box.replaceChildren(
+      el("div", { class: "mb-head" }, el("span", { class: "mb-title" }, t("mb.title")),
+        el("span", { class: "sub" }, t("mb.span", {p0: b.symbol, p1: b.first_day, p2: b.last_day, p3: tr.days || 0}) +
+          (b.in_progress ? t("mb.in_progress") : "")),
+        el("span", { class: "legend" }, t("mb.note"))),
+      el("div", { class: "mb-grid" },
+        el("div", { class: "mb-cell" }, ...trendRows),
+        el("div", { class: "mb-cell" }, ...riskRows),
+        el("div", { class: "mb-cell" }, ...ctxRows)));
+  },
+
   renderPulse() {
     const p = this.pulse;
     const alert = $("n-alert");
+    this.renderBias(p && p.bias);
     if (!p || !p.available) {
       alert.hidden = true;
       $("n-gauge").replaceChildren(el("div", { class: "sub" }, p ? t("pulse.no_settings") : t("pulse.unavailable")));

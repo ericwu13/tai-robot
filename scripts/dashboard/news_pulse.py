@@ -215,8 +215,18 @@ def _events(now: datetime, path: str, read_json, lang: str = "zh") -> dict:
 
 # ── payload ──────────────────────────────────────────────────────────────
 
+def _bias(now, base_dir, paths, read_json, votes, w2) -> dict:
+    if not base_dir:
+        return {"available": False}
+    try:
+        from scripts.dashboard import market_bias
+        return market_bias.bias(now, base_dir, paths, read_json, votes, w2)
+    except Exception as e:  # noqa: BLE001 — the rest of the pulse must still render
+        return {"available": False, "error": f"{type(e).__name__}: {e}"[:200]}
+
+
 def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
-          read_json, lang: str = "zh") -> dict:
+          read_json, lang: str = "zh", base_dir: str = "") -> dict:
     scorer = _scorer()
     threshold = float(getattr(scorer, "SESSION_VOTE_THRESHOLD", _FALLBACK_THRESHOLD))
     decay = float(getattr(scorer, "EMA_DECAY", _FALLBACK_DECAY))
@@ -232,6 +242,7 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
         bear_th, bull_th = _v2_thresholds(state)
         threshold = bear_th if w3.get("session_net", 0.0) < 0 else bull_th
         decay = _v2_decay(state)
+    w2 = bridge_panels.crossmarket(now, paths, read_json, lang)
     return {
         "available": bool(news_paths) or bool(news_log_path),
         "now": now.isoformat(timespec="seconds"),
@@ -244,6 +255,7 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
         "votes": votes,
         "events": _events(now, paths.get("events_path", ""), read_json, lang),
         "drivers": build_drivers(items, session, decay, clip_scores=not v2_live),
-        "w2": bridge_panels.crossmarket(now, paths, read_json, lang),
+        "w2": w2,
         "w4": bridge_panels.chips(now, paths, read_json, lang),
+        "bias": _bias(now, base_dir, paths, read_json, votes, w2),
     }
