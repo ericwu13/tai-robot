@@ -532,6 +532,34 @@ class TestSessionGeneEvaluator:
         assert res.recommended_mode == "BOTH"
         assert res.changed is False
 
+    def test_failed_gates_keep_current_restricted_session(self):
+        trades = self._build_session_trades(night_wins_holdout=False)
+        res = evaluate_session_gene(
+            "DEPV2", trades, holdout_days=56, current_sessions=("NIGHT",),
+        )
+        assert res.current_mode == "NIGHT"
+        assert res.recommended_mode == "NIGHT"
+        assert res.recommended_sessions == ("NIGHT",)
+        assert res.changed is False
+        assert "keep NIGHT" in res.reason
+        rep = evaluate_fleet_session_genes(
+            {"DEPV2": trades},
+            current_sessions_by_sleeve={"DEPV2": ("NIGHT",)},
+            holdout_days=56,
+        )
+        txt = format_session_gene_summary(rep)
+        assert "→ BOTH" not in txt
+        assert "NIGHT → BOTH" not in txt
+
+        day = evaluate_session_gene(
+            "DEPV2", trades, holdout_days=56, current_sessions=("DAY",),
+        )
+        assert day.current_mode == "DAY"
+        assert day.recommended_mode == "DAY"
+        assert day.recommended_sessions == ("DAY",)
+        assert day.changed is False
+        assert "keep DAY" in day.reason
+
     def test_fleet_session_gene_report_and_summary(self):
         trades_map = {
             "DEPV2": self._build_session_trades(night_wins_holdout=True),
