@@ -10,7 +10,7 @@ import importlib.util
 import io
 import json
 from argparse import Namespace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -63,6 +63,26 @@ DAILY_MISSING_MONDAY = [((2026, 11, 12), 44100.0), ((2026, 11, 13), FRI_CLOSE),
                         ((2026, 11, 17), TUE_PRICE)]
 DAILY_WITH_MONDAY = [((2026, 11, 13), FRI_CLOSE), ((2026, 11, 16), MON_CLOSE),
                      ((2026, 11, 17), TUE_PRICE)]
+
+
+_REAL_EXCHANGE_HOLIDAYS = cm.exchange_holidays
+
+
+@pytest.fixture(autouse=True)
+def twse_calendar(monkeypatch):
+    """No TWSE holiday falls in these replays (checked below against the real
+    calendar). Pinned so the gap logic doesn't depend on the installed
+    ``holidays`` having XTAI (0.103+); without it ^TWII never rejects."""
+    monkeypatch.setattr(cm, "exchange_holidays",
+                        lambda sym, years: set() if sym == "^TWII"
+                        else _REAL_EXCHANGE_HOLIDAYS(sym, years))
+
+
+def test_twse_calendar_pin_matches_real_calendar():
+    real = _REAL_EXCHANGE_HOLIDAYS("^TWII", {2026})
+    if real is None:
+        pytest.skip("installed holidays has no XTAI calendar (needs 0.103+)")
+    assert date(2026, 11, 16) not in real
 
 
 class _Resp(io.BytesIO):

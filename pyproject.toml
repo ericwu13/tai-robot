@@ -11,7 +11,7 @@ dependencies = [
     "feedparser>=6.0",
     "lightweight-charts>=2.0",
     "pandas>=2.0",
-    "holidays>=0.40",
+    "holidays>=0.103",
 ]
 
 [project.optional-dependencies]
