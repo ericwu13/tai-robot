@@ -200,8 +200,9 @@ PREV_CHECK_MIN_PCT = 1.0
 PREV_CHECK_TOL_PCT = 0.5
 # Exchange calendar per symbol (``holidays`` financial calendars) so a
 # real exchange holiday is not read as a missing session.  A symbol not
-# listed here (NQ=F trades through most holidays), or a host without the
-# ``holidays`` package, is never rejected for a gap: master behaviour.
+# listed here (NQ=F trades through most holidays), or a host whose
+# ``holidays`` lacks its market (XTAI needs 0.103+), is never rejected
+# for a gap: master behaviour.
 PREV_CHECK_CALENDAR = {
     "SOXX": "XNYS", "TSM": "XNYS", "QQQ": "XNYS",
     "ASML.AS": "XECB", "^STOXX50E": "XECB",
