@@ -397,7 +397,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif url.path == "/api/news/pulse":
                 body = self.cache.get(f"news-pulse:{lang}", lambda: _json(news_pulse.pulse(
                     now_tpe(), self.news_log_path, self.news_paths,
-                    snapshot._read_json_dict, lang)))
+                    snapshot._read_json_dict, lang, base_dir=self.base_dir)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/news/trend":
                 symbol = (query.get("symbol") or [""])[0]
