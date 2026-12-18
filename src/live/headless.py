@@ -677,6 +677,30 @@ def restart_command(raw_argv: list[str], *, frozen: bool, executable: str,
     )
 
 
+# WinBase.h priority classes. Also valid CreateProcess dwCreationFlags,
+# so a detached child can start at normal when this process is below
+# normal (Task Scheduler priority 7). ABOVE_NORMAL is for the live
+# portfolio itself, via set_process_priority_class.
+NORMAL_PRIORITY_CLASS = 0x00000020
+ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
+
+
+def set_process_priority_class(priority_class: int) -> bool | None:
+    """Set this process's Windows priority class. None off Windows (no-op).
+    True on success, False on failure. Never raises."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.SetPriorityClass.restype = ctypes.c_int
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        return bool(kernel.SetPriorityClass(kernel.GetCurrentProcess(), priority_class))
+    except Exception:
+        return False
+
+
 def spawn_detached(cmd: list[str], stdout_path: str, cwd: str | None = None):
     """Start ``cmd`` so it survives this process; stdout+stderr append to a file.
 
@@ -693,8 +717,13 @@ def spawn_detached(cmd: list[str], stdout_path: str, cwd: str | None = None):
         # both are set) and is not combined here. stdout/stderr are the log
         # file handle. Windows QA confirms whether a window still flashes;
         # only that result would justify switching flags.
+        # NORMAL_PRIORITY_CLASS is a creation flag: without it the child
+        # inherits BelowNormal from a task-launched parent, and a degraded
+        # replacement stays starved. run_portfolio.main then raises the
+        # portfolio itself to above normal; other children stay at normal.
         kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
-                                   | subprocess.CREATE_NEW_PROCESS_GROUP)
+                                   | subprocess.CREATE_NEW_PROCESS_GROUP
+                                   | NORMAL_PRIORITY_CLASS)
     else:
         kwargs["start_new_session"] = True
     with open(stdout_path, "ab") as log:
