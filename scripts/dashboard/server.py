@@ -79,6 +79,7 @@ from scripts.dashboard import (  # noqa: E402
 from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
+from src.live.headless import NORMAL_PRIORITY_CLASS, set_process_priority_class  # noqa: E402
 
 DEFAULT_PORT = 8765
 CACHE_TTL_S = 3.0
@@ -120,26 +121,45 @@ def lwc_js_path() -> str | None:
 
 
 class _Cache:
-    """Per-key TTL cache so N open tabs cost one scan per TTL, not N."""
+    """Per-key TTL cache so N open tabs cost one scan per TTL, not N.
+
+    Each key has its own lock, so a slow rebuild blocks only that key.
+    Lock order is the key lock, then ``self._lock`` — never the reverse.
+    ``build()`` runs holding only the key lock. ``clear()`` drops stored
+    bodies and bumps a generation so a rebuild already in flight is not
+    stored.
+    """
 
     def __init__(self, ttl_s: float):
         self.ttl_s = ttl_s
         self._lock = threading.Lock()
         self._items: dict[str, tuple[float, bytes]] = {}
+        self._key_locks: dict[str, threading.Lock] = {}
+        self._gen = 0
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+            self._gen += 1
 
     def get(self, key: str, build) -> bytes:
         with self._lock:
             hit = self._items.get(key)
             if hit and time.monotonic() - hit[0] < self.ttl_s:
                 return hit[1]
+            key_lock = self._key_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            with self._lock:
+                hit = self._items.get(key)
+                if hit and time.monotonic() - hit[0] < self.ttl_s:
+                    return hit[1]
+                gen = self._gen
             body = build()
-            if len(self._items) > 64:
-                self._items.clear()
-            self._items[key] = (time.monotonic(), body)
+            with self._lock:
+                if gen == self._gen:
+                    if len(self._items) > 64:
+                        self._items.clear()
+                    self._items[key] = (time.monotonic(), body)
             return body
 
 
@@ -622,6 +642,11 @@ def wait_for_tailscale_ip(wait_s: float, *, lookup=None, sleep=time.sleep,
 
 
 def main(argv=None) -> int:
+    # Same Task Scheduler below-normal default as the portfolio. Normal,
+    # not above, so the page stays schedulable without outranking the
+    # live process. A failure is reported and the server still starts.
+    if set_process_priority_class(NORMAL_PRIORITY_CLASS) is False:
+        sys.stderr.write("dashboard: could not set NORMAL priority; continuing\n")
     args = build_parser().parse_args(argv)
     binds = list(dict.fromkeys(args.bind or ["127.0.0.1"]))
     for addr in binds:
