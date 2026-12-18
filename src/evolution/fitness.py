@@ -308,6 +308,7 @@ def _compose(
     regimes: dict[str, float],
     weights: dict[str, float],
     source: str = SOURCE_BACKTEST,
+    gate_min_trades: bool = True,
 ) -> FitnessResult:
     """Shared assembly path. ``regimes`` is the pre-computed
     bull/bear/sideways win-rate dict; how it was derived (naive proxy or
@@ -339,7 +340,7 @@ def _compose(
     composite = _clip01(sum(weights[k] * normalized[k] for k in weights))
 
     gated = total_trades < MIN_TRADES
-    if gated:
+    if total_trades == 0 or (gate_min_trades and gated):
         composite = 0.0
 
     return FitnessResult(
@@ -414,6 +415,7 @@ def compute_fitness(
     backtest_result: Any,
     weights: dict[str, float] | None = None,
     source: str = SOURCE_BACKTEST,
+    gate_min_trades: bool = True,
 ) -> FitnessResult:
     """Score a ``BacktestResult`` (or a ``{"trades":..., "metrics":...}``
     dict). Regime scoring uses the per-trade naive proxy because no
@@ -432,7 +434,10 @@ def compute_fitness(
         trades = getattr(backtest_result, "trades", [])
         metrics = getattr(backtest_result, "metrics", None)
 
-    return _compose(trades, metrics, regime_scores(trades), w, source=source)
+    return _compose(
+        trades, metrics, regime_scores(trades), w,
+        source=source, gate_min_trades=gate_min_trades,
+    )
 
 
 def compute_fitness_from_trades(

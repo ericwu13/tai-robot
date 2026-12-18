@@ -29,12 +29,27 @@ from ..backtest.metrics import calculate_metrics
 from .paper_gate import evolution_backtest_result
 
 
-def classify_strategy_family(cls_or_name: Any) -> str:
-    """Assign a strategy class or name to a canonical strategy family."""
+def classify_strategy_family(
+    cls_or_name: Any,
+    explicit_family: str | None = None,
+) -> str:
+    """Assign a strategy class or name to a canonical strategy family.
+
+    An explicit non-empty ``explicit_family`` (e.g. from ``portfolio.yaml``)
+    always wins over string heuristics.
+    """
+    if explicit_family and str(explicit_family).strip():
+        return str(explicit_family).strip().lower()
     name = (
         cls_or_name if isinstance(cls_or_name, str)
         else getattr(cls_or_name, "display_name", "") or getattr(cls_or_name, "__name__", str(cls_or_name))
     ).lower()
+    # Mean-reversion short (e.g., BbandSmaShortV3: BB midline rejection short)
+    if "short" in name and (
+        "mean" in name or "reversion" in name or "midline" in name
+        or ("bband" in name and "sma" in name and "breakout" not in name)
+    ):
+        return "mean_reversion_short"
     if "short" in name and ("bollinger" in name or "bb" in name or "breakout" in name or "donchian" in name):
         return "breakout_short"
     if "short" in name:
@@ -43,6 +58,9 @@ def classify_strategy_family(cls_or_name: Any) -> str:
         return "pullback_long"
     if "mtf" in name or "macd" in name:
         return "mtf_trend"
+    # Bidirectional Bollinger breakout (neither LongOnly nor ShortOnly)
+    if ("bollinger" in name or "bb" in name) and "breakout" in name and "long" not in name:
+        return "breakout_both"
     if "donchian" in name or "breakout" in name or "bollinger" in name or "bb" in name:
         return "breakout_long"
     if "rsi" in name or "mean" in name or "reversion" in name or "midline" in name:
@@ -152,6 +170,7 @@ class StrategyRosterEntry:
     sharpe_ratio: float
     attribution: dict[str, Any] = field(default_factory=dict)
     daily_pnl: dict[str, float] = field(default_factory=dict)
+    trades: list = field(default_factory=list, repr=False)
     error: str = ""
 
 
@@ -291,19 +310,28 @@ def score_family_roster(
     cost_per_rt_twd: float | None = None,
     lookback_days: int = 60,
     capital_base: float = 100_000.0,
+    family_overrides: dict[str, str] | None = None,
+    param_overrides_by_name: dict[str, dict] | None = None,
 ) -> FamilyRosterReport:
     """Re-score every strategy through the evolution fill model."""
     del cost_per_rt_twd  # cost follows evolution.fill_model
     as_of_dt = bars[-1].dt if bars else datetime.now()
     as_of_date = as_of_dt.strftime("%Y-%m-%d")
     lookback_cutoff = (as_of_dt - timedelta(days=max(1, int(lookback_days)))).strftime("%Y-%m-%d")
+    overrides = family_overrides or {}
+    param_map = param_overrides_by_name or {}
 
     entries: list[StrategyRosterEntry] = []
     for name, cls in sorted(strategies.items()):
-        fam = classify_strategy_family(name or cls)
+        fam = classify_strategy_family(name or cls, explicit_family=overrides.get(name))
         try:
             res = evolution_backtest_result(
-                cls, bars, point_value, capital_base=int(capital_base))
+                cls,
+                bars,
+                point_value,
+                param_overrides=param_map.get(name),
+                capital_base=int(capital_base),
+            )
             m = calculate_metrics(res.trades, res.equity_curve, initial_balance=capital_base)
             d_pnl = daily_pnl_series(res.trades)
             trailing = sum(v for d, v in d_pnl.items() if d >= lookback_cutoff)
@@ -315,11 +343,13 @@ def score_family_roster(
                     total_pnl=float(m.total_pnl),
                     trailing_pnl=float(trailing),
                     profit_factor=float(m.profit_factor),
-                    win_rate_pct=float(m.win_rate),
+                    # calculate_metrics().win_rate is a 0..1 fraction; render as 0..100%.
+                    win_rate_pct=float(m.win_rate) * 100.0,
                     max_drawdown_pct=float(m.max_drawdown_pct),
                     sharpe_ratio=float(m.sharpe_ratio),
                     attribution=attribute_trades(res.trades),
                     daily_pnl=d_pnl,
+                    trades=list(res.trades),
                 )
             )
         except Exception as exc:
@@ -401,6 +431,20 @@ def build_market_family_brief(
                 high_corr.append(f"- {a} <-> {b}: r={r:+.2f} (HIGH REDUNDANCY)")
     if high_corr:
         lines.extend(["", "## 3. Fleet Redundancy Warnings (Pairwise Daily PnL r >= 0.50)"] + high_corr)
+
+    # Surface structural portfolio gaps so new_family proposals fill true holes
+    present_fams = {e.family for e in roster.entries if not e.error}
+    gaps: list[str] = []
+    if "mean_reversion_short" in present_fams and "mean_reversion" not in present_fams:
+        gaps.append("- Missing `mean_reversion` (long-side 60m mean reversion to pair with `mean_reversion_short`)")
+    if "breakout_long" not in present_fams and "breakout_both" not in present_fams:
+        gaps.append("- Missing `breakout_long` / `breakout_both`")
+    if "breakout_short" not in present_fams and "breakout_both" not in present_fams:
+        gaps.append("- Missing `breakout_short` / `breakout_both`")
+    if "mtf_trend" not in present_fams:
+        gaps.append("- Missing `mtf_trend` (multi-timeframe trend filter)")
+    if gaps:
+        lines.extend(["", "## 3b. Portfolio Family Gaps (Priority Targets for New Uncorrelated Families)"] + gaps)
 
     if regime_history_rows:
         recent = list(regime_history_rows)[-10:]

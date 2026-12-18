@@ -147,7 +147,13 @@ evolution:
   # window reports 100-226%. 0 / negative falls back to the default.
   # Not a credential; changing it only rescales evolution scores.
   capital_base_twd: 100000
-  # Master defaults; the fill-model flip is a later PR. Not a credential.
+  # Fill model for evolution backtests. Master defaults keep legacy
+  # on_close/limit_first/cost_enabled:false for backward compatibility.
+  # Recommended production setting (Honest Fill Model — avoids 15m/30m
+  # same-bar phantom alpha):
+  #   fill_mode: "next_open"
+  #   fill_policy: "stop_first"
+  #   cost_enabled: true
   fill_model:
     fill_mode: "on_close"
     fill_policy: "limit_first"
@@ -186,6 +192,23 @@ evolution:
   # Phase 3 + TradingAgents 4-stage research orchestrator (opt-in; recommend-only
   # N2 paired paper-shadow registration, never auto-deploys real money).
   research_team_enabled: false
+  # Untouched N1 holdout length (days) for the research_team_enabled path
+  # (defaults to 56 days / 8 weeks per owner-adopted N1 spec).
+  research_holdout_days: 56
+  # Research team proposal mode: "patch" (refine incumbent) or "new_family"
+  # (propose a complementary strategy family to fill portfolio gaps).
+  research_proposal_mode: "patch"
+  # Deterministic Healthy Winner Guard (auto_run Saturday runs only, 0 LLM):
+  # skip mutating strategies that are already performing strongly across full
+  # history and recent trailing window. Manual Evolve button is exempt.
+  healthy_winner_guard:
+    enabled: true
+    min_trades: 30
+    min_pf: 1.35
+    min_win_rate: 0.45
+    max_dd_pct: 20.0
+    trailing_days: 60
+    require_trailing_positive: true
   # 水位線跳過（訓練窗沒有新交易）時，若距上次出場已達此日曆天數，
   # 附加一行 idle N days since last exit <date>。預設 7。填 0 代表
   # 完全不附加這一行。
@@ -247,6 +270,9 @@ evolution:
   retire:
     min_trades: 150
     pf_below: 0.95
+    # Condition (b) "not improvable" only fires when strategy PF is also below
+    # this ceiling so healthy winners that beat every mutation are never flagged.
+    not_improvable_pf_below: 1.05
     upper_q: 0.90
     consecutive_weeks: 4
     min_eligible_trades: 30

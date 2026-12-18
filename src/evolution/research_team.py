@@ -316,6 +316,8 @@ class ResearchConfig:
     plateau_band: float = 0.50
     max_fleet_corr: float = 0.65
     dsr_min: float = 0.70
+    enforce_dsr_gate: bool = True
+    min_holdout_trades: int = 3
     require_invariance: bool = False
     max_tokens_architect: int = 8192
     max_tokens_critic: int = 2048
@@ -338,6 +340,7 @@ class ResearchProposalResult:
     probe_report: MechanicalProbeReport | None = None
     inc_holdout_pnl: float = 0.0
     cand_holdout_pnl: float = 0.0
+    cand_holdout_trades: int = 0
     holdout_delta: float = 0.0
     cumulative_trials: int = 1
     cumulative_dsr: float | None = None
@@ -463,6 +466,7 @@ class ResearchTeamOrchestrator:
         parent_source: str,
         bars: list,
         roster_strategies: dict[str, type] | None = None,
+        family_overrides: dict[str, str] | None = None,
         bot_dir: str | os.PathLike | None = None,
         memory_md: str | None = None,
         regime_history_rows: list[dict[str, Any]] = (),
@@ -505,6 +509,7 @@ class ResearchTeamOrchestrator:
             point_value=cfg.point_value,
             cost_per_rt_twd=cfg.cost_per_rt_twd,
             capital_base=cfg.capital_base,
+            family_overrides=family_overrides,
         )
         brief = build_market_family_brief(
             roster,
@@ -645,8 +650,11 @@ class ResearchTeamOrchestrator:
         inc_all = _full_trades(parent_cls)
         cand_all = _full_trades(cand_cls)
 
-        inc_holdout = sum(float(t.pnl) for t in inc_all if (t.entry_dt or "") >= holdout_str)
-        cand_holdout = sum(float(t.pnl) for t in cand_all if (t.entry_dt or "") >= holdout_str)
+        inc_holdout_trades = [t for t in inc_all if (t.entry_dt or "") >= holdout_str]
+        cand_holdout_trades = [t for t in cand_all if (t.entry_dt or "") >= holdout_str]
+        inc_holdout = sum(float(t.pnl) for t in inc_holdout_trades)
+        cand_holdout = sum(float(t.pnl) for t in cand_holdout_trades)
+        cand_holdout_n = len(cand_holdout_trades)
         holdout_delta = cand_holdout - inc_holdout
 
         # N7 cumulative trial count & DSR across design folds
@@ -676,12 +684,11 @@ class ResearchTeamOrchestrator:
         cand_design_daily = daily_pnl_series([t for t in cand_all if (t.exit_dt or "") < holdout_str])
         corr_member, max_corr = roster.max_correlation_with(cand_design_daily)
 
-        ok_n6, n6_msg = check_absolute_holdout_floor(cand_holdout, inc_holdout)
-        if not ok_n6:
+        def _reject_stage3d(reason_msg: str) -> ResearchProposalResult:
             return ResearchProposalResult(
                 stage_reached="stage3_holdout",
                 approved=False,
-                reason=n6_msg,
+                reason=reason_msg,
                 proposal_mode=proposal_mode,
                 candidate_class_name=cand_cls.__name__,
                 candidate_source=cand_source,
@@ -689,6 +696,7 @@ class ResearchTeamOrchestrator:
                 probe_report=probe,
                 inc_holdout_pnl=inc_holdout,
                 cand_holdout_pnl=cand_holdout,
+                cand_holdout_trades=cand_holdout_n,
                 holdout_delta=holdout_delta,
                 cumulative_trials=cum_trials,
                 cumulative_dsr=cum_dsr,
@@ -696,26 +704,26 @@ class ResearchTeamOrchestrator:
                 max_fleet_corr=max_corr,
             )
 
+        if cand_holdout_n < int(cfg.min_holdout_trades):
+            return _reject_stage3d(
+                f"N1 holdout thin sample: candidate produced {cand_holdout_n} trades "
+                f"(< min_holdout_trades={cfg.min_holdout_trades}) over {cfg.holdout_days}d holdout"
+            )
+
+        ok_n6, n6_msg = check_absolute_holdout_floor(cand_holdout, inc_holdout)
+        if not ok_n6:
+            return _reject_stage3d(n6_msg)
+
+        if cfg.enforce_dsr_gate and cum_dsr is not None and cum_dsr < float(cfg.dsr_min):
+            return _reject_stage3d(
+                f"N7 cumulative DSR gate failed: DSR={cum_dsr:.3f} < {cfg.dsr_min:.2f} "
+                f"(cumulative trials={cum_trials}, n_eff={n_eff:.1f})"
+            )
+
         if proposal_mode == "new_family" and max_corr is not None and max_corr > cfg.max_fleet_corr:
-            return ResearchProposalResult(
-                stage_reached="stage3_holdout",
-                approved=False,
-                reason=(
-                    f"Redundant new family: daily PnL correlation r={max_corr:+.2f} "
-                    f"with {corr_member} exceeds {cfg.max_fleet_corr:.2f}"
-                ),
-                proposal_mode=proposal_mode,
-                candidate_class_name=cand_cls.__name__,
-                candidate_source=cand_source,
-                brief_text=brief,
-                probe_report=probe,
-                inc_holdout_pnl=inc_holdout,
-                cand_holdout_pnl=cand_holdout,
-                holdout_delta=holdout_delta,
-                cumulative_trials=cum_trials,
-                cumulative_dsr=cum_dsr,
-                max_fleet_corr_member=corr_member,
-                max_fleet_corr=max_corr,
+            return _reject_stage3d(
+                f"Redundant new family: daily PnL correlation r={max_corr:+.2f} "
+                f"with {corr_member} exceeds {cfg.max_fleet_corr:.2f}"
             )
 
         # ── Stage 4: 1-Round Bull/Bear Devil's Advocate Critic ──
@@ -750,6 +758,7 @@ class ResearchTeamOrchestrator:
                 probe_report=probe,
                 inc_holdout_pnl=inc_holdout,
                 cand_holdout_pnl=cand_holdout,
+                cand_holdout_trades=cand_holdout_n,
                 holdout_delta=holdout_delta,
                 cumulative_trials=cum_trials,
                 cumulative_dsr=cum_dsr,
@@ -795,6 +804,7 @@ class ResearchTeamOrchestrator:
             probe_report=probe,
             inc_holdout_pnl=inc_holdout,
             cand_holdout_pnl=cand_holdout,
+            cand_holdout_trades=cand_holdout_n,
             holdout_delta=holdout_delta,
             cumulative_trials=cum_trials,
             cumulative_dsr=cum_dsr,
