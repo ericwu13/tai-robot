@@ -292,8 +292,8 @@ def evaluate_session_gene(
             best_mode = mode
             best_meta = (design_delta, holdout_delta, wins, div)
 
-    changed = best_mode != cur_mode
     if best_mode != "BOTH":
+        changed = best_mode != cur_mode
         dd, hd, wins, div = best_meta
         st = stats_by_mode[best_mode]
         reason = (
@@ -315,19 +315,22 @@ def evaluate_session_gene(
             stats_by_mode=stats_by_mode,
         )
 
+    # No DAY/NIGHT candidate cleared the gates. Keep the sleeve's current
+    # sessions: recommending BOTH here would widen a restricted sleeve back
+    # into the session that just failed the walk-forward gates.
     day_st = stats_by_mode["DAY"]
     ngt_st = stats_by_mode["NIGHT"]
     reason = (
-        f"keep BOTH (DAY design={day_st.design_pnl:+,.0f}/PF {day_st.design_pf:.2f}, "
+        f"keep {cur_mode} (DAY design={day_st.design_pnl:+,.0f}/PF {day_st.design_pf:.2f}, "
         f"NIGHT design={ngt_st.design_pnl:+,.0f}/PF {ngt_st.design_pf:.2f}; "
         f"no single-session mode cleared design+fold+holdout gates)"
     )
     return SessionGeneResult(
         sleeve_id=sleeve_id,
         current_mode=cur_mode,
-        recommended_mode="BOTH",
-        recommended_sessions=SESSION_MODES["BOTH"],
-        changed=changed,
+        recommended_mode=cur_mode,
+        recommended_sessions=SESSION_MODES[cur_mode],
+        changed=False,
         reason=reason,
         design_delta=0.0,
         holdout_delta=0.0,
