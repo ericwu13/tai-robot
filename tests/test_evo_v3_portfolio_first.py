@@ -71,6 +71,7 @@ from src.evolution.session_gene import (
 )
 from src.market_data.bar_builder import Bar
 from src.market_data.data_store import DataStore
+from src.portfolio.config_loader import load_portfolio_config
 from src.portfolio.models import (
     DEFAULT_REGIME_MULTIPLIERS,
     HARD_ZERO_REGIME_MULTIPLIERS,
@@ -78,7 +79,7 @@ from src.portfolio.models import (
     PortfolioRiskConfig,
     SleeveSpec,
 )
-from src.portfolio.overlay import compute_net_target
+from src.portfolio.overlay import _regime_multiplier, compute_net_target
 from src.strategy.indicators.atr import atr
 from src.strategy.indicators.ma import ema
 from src.strategy.indicators.rsi import rsi
@@ -925,11 +926,25 @@ _REGIMES = ("trending-up", "trending-down", "range-bound", "transitional")
 _DEFAULT_NET = (
     ("trending-up", 0.5, 1.25, 0.75, 1, 0.5),
     ("trending-down", 1.5, 0.25, -1.25, -1, 0.25),
+    ("range-bound", 0.5, 0.5, 0.0, 0, 0.5),
+    ("transitional", 1.0, 1.0, 0.0, 0, 1.0),
 )
 _HARD_ZERO_NET = (
     ("trending-up", 0.0, 1.25, 1.25, 1, 0.0),
     ("trending-down", 1.5, 0.0, -1.5, -2, 0.0),
+    ("range-bound", 0.5, 0.5, 0.0, 0, 0.5),
+    ("transitional", 1.0, 1.0, 0.0, 0, 1.0),
 )
+
+_CANONICAL_FAMILIES = frozenset({
+    "pullback_long",
+    "breakout_long",
+    "mtf_trend",
+    "breakout_short",
+    "short_other",
+    "mean_reversion",
+    "other",
+})
 
 
 def _legacy_only_multipliers(src: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
@@ -969,8 +984,8 @@ def _assert_master_net(plan, short_m: float, long_m: float, post: float, target:
     long = by_id["bb_long"]
     assert short.family == "mean_reversion_short"
     assert long.family == "breakout_both"
-    assert short.regime_mult == short_m
-    assert long.regime_mult == long_m
+    assert short.regime_mult == pytest.approx(short_m)
+    assert long.regime_mult == pytest.approx(long_m)
     assert short.effective_weight == pytest.approx(-short_m)
     assert long.effective_weight == pytest.approx(long_m)
     assert plan.raw_fractional_sum == pytest.approx(0.0)
@@ -979,28 +994,72 @@ def _assert_master_net(plan, short_m: float, long_m: float, post: float, target:
     assert plan.target_net_qty == target
 
 
+def _portfolio_yaml(path: Path, multiplier_block: str) -> None:
+    """Real sleeves, family omitted, overlay on. ``multiplier_block`` is indented under multipliers."""
+    path.write_text(
+        "portfolio:\n"
+        "  symbol: TMF00\n"
+        "  point_value: 10\n"
+        "risk:\n"
+        "  max_net_lots: 3\n"
+        "  rounding_mode: half_away_from_zero\n"
+        "regime_overlay:\n"
+        "  enabled: true\n"
+        "  multipliers:\n"
+        f"{multiplier_block}"
+        "sleeves:\n"
+        "  - id: bb_short\n"
+        '    strategy: "2.11BbandSmaShortV3"\n'
+        "    mode: real\n"
+        "    weight: 1.0\n"
+        "  - id: bb_long\n"
+        '    strategy: "BollingerBreakoutATR"\n'
+        "    mode: real\n"
+        "    weight: 1.0\n",
+        encoding="utf-8",
+    )
+
+
 class TestLiveFamilyMultiplierParity:
-    def test_new_families_copy_breakout_multipliers(self):
-        expected = (
-            (DEFAULT_REGIME_MULTIPLIERS, {
-                "trending-up": (0.5, 1.25),
-                "trending-down": (1.5, 0.25),
-                "range-bound": (0.5, 0.5),
-                "transitional": (1.0, 1.0),
-            }),
-            (HARD_ZERO_REGIME_MULTIPLIERS, {
-                "trending-up": (0.0, 1.25),
-                "trending-down": (1.5, 0.0),
-                "range-bound": (0.5, 0.5),
-                "transitional": (1.0, 1.0),
-            }),
-        )
-        for table, rows in expected:
-            assert set(rows) == set(_REGIMES)
-            for regime, (short_m, long_m) in rows.items():
+    def test_new_families_resolve_through_legacy_fallback(self):
+        """The 7-key tables do not name the new families; lookup copies the breakout keys."""
+        for table in (DEFAULT_REGIME_MULTIPLIERS, HARD_ZERO_REGIME_MULTIPLIERS):
+            assert set(table) == set(_REGIMES)
+            cfg = PortfolioRiskConfig(
+                max_net_lots=3,
+                enable_regime_overlay=True,
+                regime_multipliers={k: dict(v) for k, v in table.items()},
+            )
+            for regime in _REGIMES:
                 row = table[regime]
-                assert row["mean_reversion_short"] == row["breakout_short"] == short_m
-                assert row["breakout_both"] == row["breakout_long"] == long_m
+                assert set(row) == _CANONICAL_FAMILIES
+                assert "mean_reversion_short" not in row
+                assert "breakout_both" not in row
+                overlay = PortfolioOverlayState(regime=regime)
+                short_m = _regime_multiplier(cfg, overlay, "mean_reversion_short", True)
+                long_m = _regime_multiplier(cfg, overlay, "breakout_both", True)
+                assert short_m == row["breakout_short"]
+                assert long_m == row["breakout_long"]
+                plan = compute_net_target(
+                    {"bb_short": -1, "bb_long": 1},
+                    [
+                        SleeveSpec(
+                            "bb_short", "2.11BbandSmaShortV3",
+                            family="", execution_mode="real",
+                        ),
+                        SleeveSpec(
+                            "bb_long", "BollingerBreakoutATR",
+                            family="", execution_mode="real",
+                        ),
+                    ],
+                    cfg,
+                    overlay,
+                )
+                by_id = {c.sleeve_id: c for c in plan.contributions}
+                assert by_id["bb_short"].family == "mean_reversion_short"
+                assert by_id["bb_long"].family == "breakout_both"
+                assert by_id["bb_short"].regime_mult == short_m
+                assert by_id["bb_long"].regime_mult == long_m
 
     def test_omitted_family_keeps_master_net_targets(self):
         cases = (
@@ -1009,6 +1068,69 @@ class TestLiveFamilyMultiplierParity:
             (_legacy_only_multipliers(DEFAULT_REGIME_MULTIPLIERS), _DEFAULT_NET),
         )
         for table, expected in cases:
+            assert {row[0] for row in expected} == set(_REGIMES)
             for regime, short_m, long_m, post, target, netted in expected:
                 plan = _omitted_family_plan(regime, table)
                 _assert_master_net(plan, short_m, long_m, post, target, netted)
+
+    def test_yaml_legacy_override_reaches_new_families(self, tmp_path):
+        """A portfolio.yaml that names only the legacy keys applies those overrides."""
+        path = tmp_path / "portfolio.yaml"
+        _portfolio_yaml(
+            path,
+            "    trending-up:\n"
+            "      breakout_short: 0.0\n"
+            "      breakout_long: 0.1\n"
+            "    trending-down:\n"
+            "      breakout_short: 2.0\n"
+            "      breakout_long: 0.0\n",
+        )
+        risk, specs, _regime, _opts = load_portfolio_config(path)
+        assert risk.enable_regime_overlay is True
+        by_spec = {s.sleeve_id: s for s in specs}
+        assert "family:" not in path.read_text(encoding="utf-8")
+        assert by_spec["bb_short"].family == "mean_reversion_short"
+        assert by_spec["bb_long"].family == "breakout_both"
+        for regime in ("trending-up", "trending-down"):
+            row = risk.regime_multipliers[regime]
+            assert "mean_reversion_short" not in row
+            assert "breakout_both" not in row
+
+        up = PortfolioOverlayState(regime="trending-up")
+        assert _regime_multiplier(risk, up, "mean_reversion_short", True) == 0.0
+        assert _regime_multiplier(risk, up, "breakout_both", True) == pytest.approx(0.1)
+        _assert_master_net(
+            compute_net_target({"bb_short": -1, "bb_long": 1}, specs, risk, up),
+            0.0, 0.1, 0.1, 0, 0.0,
+        )
+
+        down = PortfolioOverlayState(regime="trending-down")
+        assert _regime_multiplier(risk, down, "mean_reversion_short", True) == 2.0
+        assert _regime_multiplier(risk, down, "breakout_both", True) == 0.0
+        _assert_master_net(
+            compute_net_target({"bb_short": -1, "bb_long": 1}, specs, risk, down),
+            2.0, 0.0, -2.0, -2, 0.0,
+        )
+
+    def test_yaml_explicit_new_family_key_wins(self, tmp_path):
+        """An explicit mean_reversion_short in the YAML beats the breakout_short fallback."""
+        path = tmp_path / "portfolio.yaml"
+        _portfolio_yaml(
+            path,
+            "    trending-up:\n"
+            "      breakout_short: 0.0\n"
+            "      mean_reversion_short: 0.25\n",
+        )
+        risk, specs, _regime, _opts = load_portfolio_config(path)
+        row = risk.regime_multipliers["trending-up"]
+        assert row["breakout_short"] == 0.0
+        assert row["mean_reversion_short"] == 0.25
+        up = PortfolioOverlayState(regime="trending-up")
+        assert _regime_multiplier(risk, up, "mean_reversion_short", True) == 0.25
+        assert _regime_multiplier(risk, up, "breakout_short", True) == 0.0
+        plan = compute_net_target(
+            {"bb_short": -1, "bb_long": 1}, specs, risk, up,
+        )
+        short = {c.sleeve_id: c for c in plan.contributions}["bb_short"]
+        assert short.family == "mean_reversion_short"
+        assert short.regime_mult == 0.25

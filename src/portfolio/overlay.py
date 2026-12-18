@@ -156,8 +156,9 @@ def _round_lots(val: float, mode: str) -> int:
     return sign * int(math.floor(abs(val) + 0.5))
 
 
-# Families added after the legacy 7-key tables. A custom regime_multipliers dict
-# that only names the old keys keeps the master breakout multiplier.
+# Single lookup for families added after the 7-key tables. Defaults and a
+# portfolio.yaml that only overrides breakout_short / breakout_long resolve
+# here; an explicit new-family key already in the table wins above.
 _LEGACY_FAMILY_FALLBACK = {
     "mean_reversion_short": "breakout_short",
     "breakout_both": "breakout_long",
