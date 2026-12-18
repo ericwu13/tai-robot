@@ -713,6 +713,13 @@ def _load_settings():
             cfg["evolution_research_team_enabled"] = _evolution_setting_bool(
                 evo.get("research_team_enabled", False)
             )
+            cfg["evolution_research_holdout_days"] = _nonneg_int(
+                evo.get("research_holdout_days", 56), 56
+            ) or 56
+            _rpm = str(evo.get("research_proposal_mode", "patch") or "patch").strip().lower()
+            cfg["evolution_research_proposal_mode"] = (
+                _rpm if _rpm in ("patch", "new_family") else "patch"
+            )
             # News/event framework (src.news). Paths are written by an
             # external n8n workflow; empty paths keep the feature inert.
             # Defaults mirror src.config.settings.NewsConfig exactly.
@@ -8119,6 +8126,58 @@ class BacktestApp:
                             "skip", "min_design_trades", refreshed["skip"])
                         return
                     context = refreshed["context"]
+
+                    # Hard Python Healthy-Winner Guard (auto_run only):
+                    # Leave genuinely thriving strategies untouched (0 LLM calls,
+                    # watermark & retire streak unchanged). Manual Evolve stays exempt.
+                    if auto_run:
+                        try:
+                            from src.evolution.paper_gate import (
+                                check_healthy_winner as _check_healthy_winner,
+                                evolution_backtest_result as _hw_bt_result,
+                                healthy_winner_config_from_mapping as _hw_cfg_from_map,
+                            )
+                            _hw_source = (
+                                {"healthy_winner_guard": self._settings["evolution_healthy_winner_guard"]}
+                                if isinstance(self._settings.get("evolution_healthy_winner_guard"), dict)
+                                else (evolution_gate_raw if isinstance(evolution_gate_raw, dict) else {})
+                            )
+                            _hw_cfg = _hw_cfg_from_map(_hw_source)
+                            if _hw_cfg.enabled:
+                                _hw_trades = list(result.trades[:design_cut_idx])
+                                _hw_as_of = None
+                                if bars and baseline_cls is not None:
+                                    _hw_cut = bars[-1].dt - timedelta(days=max(1, int(holdout_days)))
+                                    _hw_cut_str = _hw_cut.strftime("%Y-%m-%d %H:%M")
+                                    _hw_as_of = _hw_cut
+                                    _hw_res = _hw_bt_result(
+                                        baseline_cls, bars, point_value,
+                                        capital_base=capital_base,
+                                    )
+                                    if _hw_res is not None and _hw_res.trades:
+                                        _hw_bt_design = [
+                                            t for t in _hw_res.trades
+                                            if (getattr(t, "exit_dt", "") or "") < _hw_cut_str
+                                        ]
+                                        if len(_hw_bt_design) >= len(_hw_trades):
+                                            _hw_trades = _hw_bt_design
+                                _hw = _check_healthy_winner(
+                                    _hw_trades,
+                                    as_of=_hw_as_of,
+                                    capital_base=capital_base,
+                                    config=_hw_cfg,
+                                )
+                                if _hw.healthy:
+                                    _hw_msg = f"🧬 EVO (healthy winner guard): {_hw.reason}"
+                                    ui(self._append_chat, "system", _hw_msg)
+                                    ui(self.set_status, "🧬 EVO: healthy winner — skipped")
+                                    _notify_discord(_hw_msg)
+                                    _remember("skip", "healthy_winner", _hw_msg)
+                                    return
+                        except Exception as _hw_exc:
+                            _log(f"EVO healthy-winner guard check skipped: "
+                                 f"[{type(_hw_exc).__name__}] {_hw_exc}")
+
                     # ── Phase 1: grid search, or the evolution plan ──
                     # Eligible knob classes are scored on a pre-registered
                     # grid. The model does not pick the setting. llm_one and
@@ -8153,15 +8212,32 @@ class BacktestApp:
                         and strategy_source
                         and bars
                     ):
+                        from src.evolution.paper_gate import DEFAULT_RESEARCH_HOLDOUT_DAYS
                         from src.evolution.research_team import (
                             SHADOW_LEDGER_FILENAME,
                             ResearchConfig,
                             ResearchTeamOrchestrator,
                         )
+                        _rt_holdout = max(
+                            14,
+                            int(
+                                self._settings.get(
+                                    "evolution_research_holdout_days",
+                                    DEFAULT_RESEARCH_HOLDOUT_DAYS,
+                                )
+                                or DEFAULT_RESEARCH_HOLDOUT_DAYS
+                            ),
+                        )
+                        _rt_mode = str(
+                            self._settings.get("evolution_research_proposal_mode", "patch")
+                            or "patch"
+                        ).strip().lower()
+                        if _rt_mode not in ("patch", "new_family"):
+                            _rt_mode = "patch"
                         _rt_orch = ResearchTeamOrchestrator(
                             self._chat_client,
                             config=ResearchConfig(
-                                holdout_days=max(14, int(holdout_days or 56)),
+                                holdout_days=_rt_holdout,
                                 point_value=point_value,
                                 capital_base=capital_base,
                             ),
@@ -8180,8 +8256,11 @@ class BacktestApp:
                             parent_cls=baseline_cls,
                             parent_source=strategy_source,
                             bars=bars,
+                            roster_strategies=getattr(self, "_evo_roster_strategies", None),
+                            family_overrides=getattr(self, "_evo_family_overrides", None),
+                            regime_history_rows=getattr(self, "_evo_regime_history_rows", ()),
                             bot_dir=bot_dir,
-                            proposal_mode="patch",
+                            proposal_mode=_rt_mode,
                         )
                         _rt_summary = _rt_prop.format_summary()
                         ui(self._append_chat, "system", _rt_summary)
