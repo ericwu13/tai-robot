@@ -9,23 +9,35 @@ def rsi(values: list[int | float], period: int = 14) -> float | None:
     Requires at least `period + 1` values.
     Returns a value between 0 and 100, or None if insufficient data.
     """
-    if len(values) < period + 1:
+    n = len(values)
+    if n < period + 1:
         return None
 
-    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    # Wilder's smoothing decay after 40*period steps is < 1e-17 (< float64 eps).
+    tail = max(500, 40 * period) + 1
+    start = n - tail if n > tail else 0
+    first_end = start + 1 + period
 
-    # Initial average gain/loss over the first `period` changes
-    gains = [max(c, 0) for c in changes[:period]]
-    losses = [max(-c, 0) for c in changes[:period]]
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
+    gain_sum = 0.0
+    loss_sum = 0.0
+    for i in range(start + 1, first_end):
+        c = values[i] - values[i - 1]
+        if c > 0:
+            gain_sum += c
+        elif c < 0:
+            loss_sum -= c
+
+    avg_gain = gain_sum / period
+    avg_loss = loss_sum / period
+    p_minus_1 = period - 1
 
     # Wilder's smoothing for remaining changes
-    for c in changes[period:]:
-        gain = max(c, 0)
-        loss = max(-c, 0)
-        avg_gain = (avg_gain * (period - 1) + gain) / period
-        avg_loss = (avg_loss * (period - 1) + loss) / period
+    for i in range(first_end, n):
+        c = values[i] - values[i - 1]
+        gain = c if c > 0 else 0.0
+        loss = -c if c < 0 else 0.0
+        avg_gain = (avg_gain * p_minus_1 + gain) / period
+        avg_loss = (avg_loss * p_minus_1 + loss) / period
 
     if avg_loss == 0:
         return 100.0

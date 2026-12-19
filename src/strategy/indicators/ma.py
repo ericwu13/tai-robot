@@ -22,11 +22,16 @@ def ema(values: list[int | float], period: int) -> float | None:
     Uses the standard multiplier: 2 / (period + 1).
     Returns None if not enough data.
     """
-    if len(values) < period:
+    n = len(values)
+    if n < period:
         return None
+    # EMA decay after 20*period steps is < e^-38 (< float64 epsilon).
+    tail = max(250, 20 * period)
+    start = n - tail if n > tail else 0
     multiplier = 2.0 / (period + 1)
-    # Seed with SMA of the first `period` values
-    result = sum(values[:period]) / period
-    for v in values[period:]:
+    # Seed with SMA of the first `period` values in the window
+    seed_end = start + period
+    result = sum(values[start:seed_end]) / period
+    for v in values[seed_end:]:
         result = (v - result) * multiplier + result
     return result

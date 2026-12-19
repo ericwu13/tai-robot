@@ -152,6 +152,8 @@ class SleevePlan:
     state_dir: str
     kwargs: dict = field(default_factory=dict)
     skip: str = ""
+    family: str = ""
+    allowed_sessions: tuple[str, ...] = ("DAY", "NIGHT")
 
 
 def plan_sleeves(specs, opts: dict, state_root: str,
@@ -186,6 +188,10 @@ def plan_sleeves(specs, opts: dict, state_root: str,
             state_dir=os.path.join(state_root, spec.sleeve_id),
             kwargs=dict(spec.strategy_kwargs or {}),
             skip=skip,
+            family=str(getattr(spec, "family", "") or ""),
+            allowed_sessions=tuple(
+                getattr(spec, "allowed_sessions", None) or ("DAY", "NIGHT")
+            ),
         ))
     return out
 
@@ -624,7 +630,9 @@ class PortfolioEvolutionHost:
 
     def __init__(self, *, runner: OfflineSleeveRunner, settings: dict,
                  display_name: str, sleeve_id: str, strategy_store,
-                 source_map: dict[str, str], chat_client=None, log=None):
+                 source_map: dict[str, str], chat_client=None, log=None,
+                 roster_strategies: dict[str, type] | None = None,
+                 family_overrides: dict[str, str] | None = None):
         import run_backtest as rb
         self._rb = rb
         self._live_runner = runner
@@ -643,6 +651,9 @@ class PortfolioEvolutionHost:
         self._source_map = dict(source_map)
         self._evolution_cancel = False
         self._evo_sample_snapshot = None
+        self._evo_roster_strategies = dict(roster_strategies) if roster_strategies else None
+        self._evo_family_overrides = dict(family_overrides) if family_overrides else None
+        self._evo_regime_history_rows: tuple = ()
         self.strategy_var = _Var(display_name)
         self.root = _InlineRoot()
         self.btn_send = self.btn_api = self.btn_tv = _Widget()
@@ -933,6 +944,10 @@ def run_job(opts: JobOptions, *, now_fn=None, real_clock=None,
             log(f"EVO portfolio: unknown --sleeve {', '.join(unknown)}")
         shutil.rmtree(snap_root, ignore_errors=True)
         bars_dirs: dict[str, str] = {}
+        bars_1m_by_symbol: dict[str, list] = {}
+        roster_by_symbol: dict[str, dict[str, type]] = {}
+        family_overrides_by_symbol: dict[str, dict[str, str]] = {}
+        from src.live.live_runner import load_1m_bars_from_csvs
         for symbol in sorted({p.symbol for p in plans if not p.skip}):
             dest = os.path.join(snap_root, f"bars_{symbol}")
             os.makedirs(dest, exist_ok=True)
@@ -940,6 +955,87 @@ def run_job(opts: JobOptions, *, now_fn=None, real_clock=None,
             n = snapshot_bars([p.sleeve_dir for p in every if p.symbol == symbol], dest)
             bars_dirs[symbol] = dest
             log(f"EVO portfolio: {symbol} 1-min snapshot: {n} day files")
+            sym_bars = load_1m_bars_from_csvs(dest, symbol) if n > 0 else []
+            bars_1m_by_symbol[symbol] = sym_bars
+
+            # Layer 1 (zero LLM): portfolio-level family roster, N4 shadow
+            # allocations, and deterministic Session Gene (DAY/NIGHT/BOTH).
+            sym_roster: dict[str, type] = {}
+            sym_fams: dict[str, str] = {}
+            sym_sessions: dict[str, tuple[str, ...]] = {}
+            sym_kwargs: dict[str, dict] = {}
+            for p in every:
+                if p.skip or p.symbol != symbol:
+                    continue
+                scls = catalog.get(p.strategy_name)
+                if scls is not None:
+                    sym_roster[p.sleeve_id] = scls
+                    if p.family:
+                        sym_fams[p.sleeve_id] = p.family
+                    sym_sessions[p.sleeve_id] = p.allowed_sessions
+                    if p.kwargs:
+                        sym_kwargs[p.sleeve_id] = dict(p.kwargs)
+            roster_by_symbol[symbol] = sym_roster
+            family_overrides_by_symbol[symbol] = sym_fams
+            if sym_bars and sym_roster:
+                try:
+                    from src.evolution.family_roster import (
+                        build_market_family_brief,
+                        score_family_roster,
+                    )
+                    from src.evolution.paper_gate import DEFAULT_RESEARCH_HOLDOUT_DAYS
+                    from src.evolution.session_gene import (
+                        evaluate_fleet_session_genes,
+                        format_session_gene_summary,
+                    )
+                    cap_base = int(settings.get("evolution_capital_base_twd", 100_000) or 100_000)
+                    rt_holdout = int(
+                        settings.get("evolution_research_holdout_days", DEFAULT_RESEARCH_HOLDOUT_DAYS)
+                        or DEFAULT_RESEARCH_HOLDOUT_DAYS
+                    )
+                    roster_rep = score_family_roster(
+                        sym_roster,
+                        sym_bars,
+                        point_value=risk_cfg.point_value,
+                        capital_base=cap_base,
+                        family_overrides=sym_fams,
+                        param_overrides_by_name=sym_kwargs,
+                    )
+                    trades_map = {
+                        e.name: e.trades for e in roster_rep.entries if not e.error
+                    }
+                    sg_rep = evaluate_fleet_session_genes(
+                        trades_map,
+                        current_sessions_by_sleeve=sym_sessions,
+                        as_of=sym_bars[-1].dt,
+                        holdout_days=rt_holdout,
+                        capital_base=cap_base,
+                    )
+                    sg_line = format_session_gene_summary(sg_rep)
+                    brief_md = build_market_family_brief(roster_rep) + "\n" + sg_line + "\n"
+                    _write_bytes(
+                        os.path.join(root, f"portfolio_roster_{symbol}.json"),
+                        json.dumps(roster_rep.to_dict(), indent=2, ensure_ascii=False).encode("utf-8"),
+                    )
+                    _write_bytes(
+                        os.path.join(root, f"session_gene_report_{symbol}.json"),
+                        json.dumps(sg_rep.to_dict(), indent=2, ensure_ascii=False).encode("utf-8"),
+                    )
+                    _write_bytes(
+                        os.path.join(root, f"market_family_brief_{symbol}.md"),
+                        brief_md.encode("utf-8"),
+                    )
+                    n4_brief = ", ".join(
+                        f"{a.family}:{a.recommended_lots}lot({a.trailing_pnl:+,.0f})"
+                        for a in roster_rep.family_allocations
+                    )
+                    if n4_brief:
+                        log(f"EVO portfolio Layer 1 [{symbol}] N4 shadow: {n4_brief}")
+                    for line in sg_line.splitlines():
+                        log(f"EVO portfolio Layer 1 [{symbol}] {line}")
+                except Exception as l1_exc:
+                    log(f"EVO portfolio Layer 1 [{symbol}] failed (non-fatal): "
+                        f"[{type(l1_exc).__name__}] {l1_exc}")
 
         log(f"EVO portfolio: {week} start {start:%Y-%m-%d %H:%M} TPE, "
             f"{len(plans)} sleeves, last sleeve start {last_start:%a %H:%M}, "
@@ -985,9 +1081,8 @@ def run_job(opts: JobOptions, *, now_fn=None, real_clock=None,
                     continue
                 session_path = snapshot_session(
                     plan.sleeve_dir, os.path.join(snap_root, plan.sleeve_id))
-                from src.live.live_runner import load_1m_bars_from_csvs
                 bars_dir = bars_dirs.get(plan.symbol, "")
-                bars_1m = load_1m_bars_from_csvs(bars_dir, plan.symbol) if bars_dir else []
+                bars_1m = bars_1m_by_symbol.get(plan.symbol) or []
                 runner = OfflineSleeveRunner(
                     strategy=cls(**plan.kwargs), symbol=plan.symbol,
                     point_value=risk_cfg.point_value, state_dir=plan.state_dir,
@@ -999,7 +1094,9 @@ def run_job(opts: JobOptions, *, now_fn=None, real_clock=None,
                     sleeve_id=plan.sleeve_id, strategy_store=store,
                     source_map=sources,
                     chat_client=(chat_factory(plan.sleeve_id) if chat_factory else None),
-                    log=log)
+                    log=log,
+                    roster_strategies=roster_by_symbol.get(plan.symbol),
+                    family_overrides=family_overrides_by_symbol.get(plan.symbol))
                 if opts.discord:
                     notifier = (notifier_factory(plan.sleeve_id, plan.symbol)
                                 if notifier_factory else

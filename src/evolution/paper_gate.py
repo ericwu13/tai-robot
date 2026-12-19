@@ -64,10 +64,16 @@ DEFAULT_EFFECT_SIZE_SIGMA = 0.25
 DEFAULT_MIN_POST_BACKFILL_FOLDS = 2
 DEFAULT_RETIRE_MIN_TRADES = 150
 DEFAULT_RETIRE_PF_BELOW = 0.95
+DEFAULT_RETIRE_NOT_IMPROVABLE_PF_BELOW = 1.05
 DEFAULT_RETIRE_UPPER_Q = 0.90
 DEFAULT_RETIRE_CONSECUTIVE_WEEKS = 4
 DEFAULT_RETIRE_IDLE_DAYS = 7
 DEFAULT_RETIRE_STRUCTURAL_QUIET_DAYS = 60
+DEFAULT_HEALTHY_MIN_TRADES = 30
+DEFAULT_HEALTHY_MIN_PF = 1.35
+DEFAULT_HEALTHY_MIN_WIN_RATE = 0.45
+DEFAULT_HEALTHY_MAX_DD_PCT = 20.0
+DEFAULT_HEALTHY_TRAILING_DAYS = 60
 DEFAULT_FOLD_DAYS = 14
 # Same width as the design/walk-forward holdout. A selection fold
 # narrower than that window overlaps the OOS bars.
@@ -135,6 +141,7 @@ class RetireConfig:
 
     min_trades: int = DEFAULT_RETIRE_MIN_TRADES
     pf_below: float = DEFAULT_RETIRE_PF_BELOW
+    not_improvable_pf_below: float = DEFAULT_RETIRE_NOT_IMPROVABLE_PF_BELOW
     upper_q: float = DEFAULT_RETIRE_UPPER_Q
     consecutive_weeks: int = DEFAULT_RETIRE_CONSECUTIVE_WEEKS
     min_eligible_trades: int = MIN_TRADES
@@ -143,6 +150,32 @@ class RetireConfig:
     bootstrap_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES
     bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED
     fold_days: int = DEFAULT_FOLD_DAYS
+
+
+@dataclass(frozen=True)
+class HealthyWinnerConfig:
+    """Hard degradation guard: skip LLM mutation on thriving strategies.
+
+    Prevents single-shot LLM runs from degrading strong strategies (e.g. PF > 2.0)
+    or wasting API quota on healthy winners. Applies to automatic runs only.
+    """
+
+    enabled: bool = True
+    min_trades: int = DEFAULT_HEALTHY_MIN_TRADES
+    min_pf: float = DEFAULT_HEALTHY_MIN_PF
+    min_win_rate: float = DEFAULT_HEALTHY_MIN_WIN_RATE
+    max_dd_pct: float = DEFAULT_HEALTHY_MAX_DD_PCT
+    trailing_days: int = DEFAULT_HEALTHY_TRAILING_DAYS
+    require_trailing_positive: bool = True
+
+
+@dataclass(frozen=True)
+class HealthyWinnerCheck:
+    """Result of evaluating whether an incumbent is healthy enough to leave untouched."""
+
+    healthy: bool
+    reason: str
+    metrics: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -476,6 +509,9 @@ def evolution_gate_config_from_mapping(evo: dict | None) -> EvolutionGateConfig:
                 ret.get("min_trades"), DEFAULT_RETIRE_MIN_TRADES, minimum=1),
             pf_below=_float_or(
                 ret.get("pf_below"), DEFAULT_RETIRE_PF_BELOW, lo=0.0, hi=100.0),
+            not_improvable_pf_below=_float_or(
+                ret.get("not_improvable_pf_below"),
+                DEFAULT_RETIRE_NOT_IMPROVABLE_PF_BELOW, lo=0.0, hi=100.0),
             upper_q=_float_or(
                 ret.get("upper_q"), DEFAULT_RETIRE_UPPER_Q, lo=0.0, hi=1.0),
             consecutive_weeks=_int_or(
@@ -1002,11 +1038,17 @@ def assemble_promotion_verdict(
     )
 
 
+def _trade_dt(trade) -> datetime | None:
+    ed = getattr(trade, "exit_dt", "") or ""
+    if not ed:
+        return None
+    return _parse_dt(str(ed))
+
+
 def _dated_trades(trades: list) -> list:
     dated = []
     for t in trades or []:
-        ed = getattr(t, "exit_dt", "") or ""
-        if ed and _parse_dt(ed) is not None:
+        if _trade_dt(t) is not None:
             dated.append(t)
     dated.sort(key=lambda t: getattr(t, "exit_dt", "") or "")
     return dated
@@ -1146,11 +1188,22 @@ def assess_retirement(
     )
     graduated = structural_graduation_recent(
         structural_graduations, moment, cfg.structural_quiet_days)
-    condition_b = eligible and streak and not graduated
+    # A profitable winner (PF >= not_improvable_pf_below) is hard to beat by
+    # random mutation — consecutive failed mutations must NEVER recommend
+    # retiring a winning strategy (observed 2026-12-12 on PF 2.0+ winners).
+    eval_stats = window_stats(window) if window else None
+    eval_pf = None if eval_stats is None else eval_stats.profit_factor
+    underperforming = (
+        eval_pf is not None
+        and eval_pf != float("inf")
+        and eval_pf < cfg.not_improvable_pf_below
+    )
+    condition_b = eligible and streak and not graduated and underperforming
 
     thresholds = {
         "min_trades": cfg.min_trades,
         "pf_below": cfg.pf_below,
+        "not_improvable_pf_below": cfg.not_improvable_pf_below,
         "upper_q": cfg.upper_q,
         "consecutive_weeks": cfg.consecutive_weeks,
         "min_eligible_trades": cfg.min_eligible_trades,
@@ -1163,6 +1216,8 @@ def assess_retirement(
         "n_closed": n_closed,
         "last_n": cfg.min_trades,
         "last_pf": last_pf,
+        "eval_pf": eval_pf,
+        "underperforming": underperforming,
         "mean_pnl_upper_bound": bound,
         "bootstrap_seed": cfg.bootstrap_seed,
         "bootstrap_resamples": cfg.bootstrap_resamples,
@@ -1188,8 +1243,9 @@ def assess_retirement(
             f"upper_bound={bound if bound is not None else 'n/a'}")
     if condition_b:
         reasons.append(
-            f"not improvable: relative gate failed {cfg.consecutive_weeks} "
-            f"consecutive evaluated Saturdays "
+            f"not improvable: PF {_fmt_pf(eval_pf)} < "
+            f"{cfg.not_improvable_pf_below:g} and relative gate failed "
+            f"{cfg.consecutive_weeks} consecutive evaluated Saturdays "
             f"{[w.at for w in tail]}; no structural-lane graduation in the "
             f"last {cfg.structural_quiet_days} days on record")
     else:
@@ -1197,6 +1253,9 @@ def assess_retirement(
             "not-improvable rule not met: "
             f"eligible={eligible} idle={idle} "
             f"evaluated={len(evaluated)} streak={streak} "
+            f"underperforming={underperforming} "
+            f"(pf={_fmt_pf(eval_pf) if eval_pf is not None else 'n/a'} "
+            f"vs <{cfg.not_improvable_pf_below:g}) "
             f"structural_graduation_recent={graduated}")
     return RetireRecommendation(
         recommend=bool(condition_a or condition_b),
@@ -1262,6 +1321,124 @@ def emit_retire_recommendation(
             change_summary=text,
             initiated_by="ai",
         )
+
+
+def healthy_winner_config_from_mapping(evo: dict | None) -> HealthyWinnerConfig:
+    """Parse ``evolution.healthy_winner_guard`` block (defaults to enabled)."""
+    evo = _mapping(evo)
+    raw = _mapping(evo.get("healthy_winner_guard"))
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        enabled = True
+    req_trail = raw.get("require_trailing_positive", True)
+    if not isinstance(req_trail, bool):
+        req_trail = True
+    return HealthyWinnerConfig(
+        enabled=enabled,
+        min_trades=_int_or(
+            raw.get("min_trades"), DEFAULT_HEALTHY_MIN_TRADES, minimum=1),
+        min_pf=_float_or(
+            raw.get("min_pf"), DEFAULT_HEALTHY_MIN_PF, lo=0.0, hi=100.0),
+        min_win_rate=_float_or(
+            raw.get("min_win_rate"), DEFAULT_HEALTHY_MIN_WIN_RATE,
+            lo=0.0, hi=1.0),
+        max_dd_pct=_float_or(
+            raw.get("max_dd_pct"), DEFAULT_HEALTHY_MAX_DD_PCT,
+            lo=0.0, hi=100.0),
+        trailing_days=_int_or(
+            raw.get("trailing_days"), DEFAULT_HEALTHY_TRAILING_DAYS, minimum=1),
+        require_trailing_positive=req_trail,
+    )
+
+
+def check_healthy_winner(
+    trades: list,
+    *,
+    as_of: datetime | None = None,
+    capital_base: int = 100_000,
+    config: HealthyWinnerConfig | None = None,
+) -> HealthyWinnerCheck:
+    """Hard deterministic guard: leave genuinely strong strategies untouched.
+
+    Returns ``healthy=True`` only when ALL hold:
+    - ``enabled`` is True
+    - ``total_trades >= min_trades``
+    - ``profit_factor >= min_pf`` (inf passes)
+    - ``win_rate >= min_win_rate`` (0..1 fraction)
+    - ``max_drawdown_pct < max_dd_pct`` (against ``capital_base``)
+    - trailing ``trailing_days`` P&L > 0 (when ``require_trailing_positive``
+      and at least one trade exited in the trailing window)
+    """
+    cfg = config or HealthyWinnerConfig()
+    if not cfg.enabled:
+        return HealthyWinnerCheck(False, "healthy_winner_guard disabled")
+    dated = _dated_trades(trades)
+    n = len(dated)
+    if n < cfg.min_trades:
+        return HealthyWinnerCheck(
+            False, f"sample {n} < min_trades {cfg.min_trades}", {"trades": n})
+
+    from ..backtest.metrics import calculate_metrics
+
+    eq: list[int] = []
+    cum = 0
+    for t in dated:
+        cum += int(getattr(t, "pnl", 0) or 0)
+        eq.append(cum)
+    base = int(capital_base) if int(capital_base or 0) > 0 else 100_000
+    m = calculate_metrics(dated, eq, initial_balance=base)
+
+    anchor = as_of or _last_exit(dated)
+    trailing_pnl = 0.0
+    trailing_trades = 0
+    if anchor is not None:
+        cutoff = anchor - timedelta(days=cfg.trailing_days)
+        for t in dated:
+            dt = _trade_dt(t)
+            if dt is not None and dt >= cutoff:
+                trailing_pnl += float(getattr(t, "pnl", 0) or 0)
+                trailing_trades += 1
+
+    pf_ok = math.isinf(m.profit_factor) or m.profit_factor >= cfg.min_pf
+    wr_ok = m.win_rate >= cfg.min_win_rate
+    dd_ok = m.max_drawdown_pct < cfg.max_dd_pct
+    trail_ok = (
+        not cfg.require_trailing_positive
+        or (trailing_trades > 0 and trailing_pnl > 0.0)
+    )
+    info = {
+        "trades": n,
+        "profit_factor": m.profit_factor,
+        "win_rate": m.win_rate,
+        "max_drawdown_pct": m.max_drawdown_pct,
+        "total_pnl": m.total_pnl,
+        "trailing_days": cfg.trailing_days,
+        "trailing_trades": trailing_trades,
+        "trailing_pnl": trailing_pnl,
+    }
+    if pf_ok and wr_ok and dd_ok and trail_ok:
+        return HealthyWinnerCheck(
+            True,
+            (
+                f"healthy winner guard: n={n}, PF={_fmt_pf(m.profit_factor)} "
+                f"(>= {cfg.min_pf:g}), WR={m.win_rate * 100:.1f}% "
+                f"(>= {cfg.min_win_rate * 100:.0f}%), "
+                f"MaxDD={m.max_drawdown_pct:.1f}% (< {cfg.max_dd_pct:g}%), "
+                f"trail{cfg.trailing_days}d={trailing_pnl:+,.0f} ({trailing_trades}t) "
+                "— keep running without LLM mutation"
+            ),
+            info,
+        )
+    misses = []
+    if not pf_ok:
+        misses.append(f"PF {_fmt_pf(m.profit_factor)} < {cfg.min_pf:g}")
+    if not wr_ok:
+        misses.append(f"WR {m.win_rate * 100:.1f}% < {cfg.min_win_rate * 100:.0f}%")
+    if not dd_ok:
+        misses.append(f"MaxDD {m.max_drawdown_pct:.1f}% >= {cfg.max_dd_pct:g}%")
+    if not trail_ok:
+        misses.append(f"trail{cfg.trailing_days}d {trailing_pnl:+,.0f} ({trailing_trades}t) <= 0")
+    return HealthyWinnerCheck(False, "; ".join(misses), info)
 
 
 def check_absolute_holdout_floor(

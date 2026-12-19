@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections import deque
+from itertools import islice
 from pathlib import Path
 
 from .models import Bar
@@ -20,6 +21,9 @@ class DataStore:
 
     def __init__(self, max_bars: int = 5000, db_path: str | None = None):
         self._bars: deque[Bar] = deque(maxlen=max_bars)
+        self._closes: deque[int] = deque(maxlen=max_bars)
+        self._highs: deque[int] = deque(maxlen=max_bars)
+        self._lows: deque[int] = deque(maxlen=max_bars)
         self._max_bars = max_bars
         # Higher-timeframe (HTF) stores keyed by interval in seconds.
         # Empty for single-TF strategies — zero-cost when unused.
@@ -50,6 +54,9 @@ class DataStore:
 
     def add_bar(self, bar: Bar) -> None:
         self._bars.append(bar)
+        self._closes.append(bar.close)
+        self._highs.append(bar.high)
+        self._lows.append(bar.low)
         if self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -58,26 +65,32 @@ class DataStore:
             )
             self._conn.commit()
 
+    @staticmethod
+    def _tail(buf: deque, n: int | None) -> list:
+        if n is None:
+            return list(buf)
+        if n <= 0:
+            return list(buf)[-n:] if n < 0 else list(buf)
+        start = len(buf) - n
+        if start <= 0:
+            return list(buf)
+        return list(islice(buf, start, None))
+
     def get_bars(self, n: int | None = None) -> list[Bar]:
         """Return the last n bars (or all if n is None)."""
-        if n is None:
-            return list(self._bars)
-        return list(self._bars)[-n:]
+        return self._tail(self._bars, n)
 
     def get_closes(self, n: int | None = None) -> list[int]:
         """Return the last n close prices."""
-        bars = self.get_bars(n)
-        return [b.close for b in bars]
+        return self._tail(self._closes, n)
 
     def get_highs(self, n: int | None = None) -> list[int]:
         """Return the last n high prices."""
-        bars = self.get_bars(n)
-        return [b.high for b in bars]
+        return self._tail(self._highs, n)
 
     def get_lows(self, n: int | None = None) -> list[int]:
         """Return the last n low prices."""
-        bars = self.get_bars(n)
-        return [b.low for b in bars]
+        return self._tail(self._lows, n)
 
     def __len__(self) -> int:
         return len(self._bars)
@@ -149,6 +162,9 @@ class DataStore:
                 volume=row[6], interval=row[7],
             )
             self._bars.append(bar)
+            self._closes.append(bar.close)
+            self._highs.append(bar.high)
+            self._lows.append(bar.low)
         logger.info("Loaded %d bars from database for %s/%ds", len(rows), symbol, interval)
         return len(rows)
 
