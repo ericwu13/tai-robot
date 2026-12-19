@@ -44,6 +44,64 @@ from src.evolution.research_team import (
     ResearchTeamOrchestrator,
     ShadowLedger,
 )
+from src.evolution.session_gene import evaluate_fleet_session_genes, format_session_gene_summary
+
+_KNOWN_INTERVALS_S = (60, 300, 900, 1800, 3600, 14400, 86400)
+
+
+def detect_bar_interval_seconds(bars: list) -> int:
+    """Infer native bar spacing in seconds from consecutive bar timestamps.
+
+    Prevents ``load_bars_from_csv``'s default ``interval=14400`` from causing
+    ``bars_for_strategy`` to silently skip 1-min -> 15m/30m/60m aggregation.
+    """
+    if len(bars) < 2:
+        return 60
+    min_delta: float | None = None
+    sample_limit = min(len(bars), 500)
+    for i in range(1, sample_limit):
+        d1 = getattr(bars[i - 1], "dt", None)
+        d2 = getattr(bars[i], "dt", None)
+        if d1 is None or d2 is None:
+            continue
+        sec = (d2 - d1).total_seconds()
+        if sec > 0 and (min_delta is None or sec < min_delta):
+            min_delta = sec
+            if min_delta <= 60:
+                return 60
+    if min_delta is None:
+        return 60
+    return min(_KNOWN_INTERVALS_S, key=lambda k: abs(k - min_delta))
+
+
+def load_bars_auto(path_str: str, *, interval: int = 0) -> list:
+    """Load bars from a CSV file OR a directory of ``bars_1m_*.csv`` files.
+
+    When ``interval <= 0``, auto-detects the true bar interval from timestamps
+    and stamps ``bar.interval`` so downstream ``bars_for_strategy`` aggregates
+    1-minute feeds accurately to 15m/30m/60m strategies.
+    """
+    from dataclasses import replace
+
+    p = Path(path_str)
+    if p.is_dir():
+        csvs = sorted(p.glob("bars_1m_*.csv")) or sorted(p.glob("*.csv"))
+        by_dt = {}
+        eff_interval = int(interval) if int(interval or 0) > 0 else 60
+        for fp in csvs:
+            for b in load_bars_from_csv(fp, interval=eff_interval):
+                by_dt[b.dt] = b
+        bars = [by_dt[k] for k in sorted(by_dt.keys())]
+    else:
+        raw_interval = int(interval) if int(interval or 0) > 0 else 60
+        bars = load_bars_from_csv(p, interval=raw_interval)
+        if int(interval or 0) <= 0 and bars:
+            detected = detect_bar_interval_seconds(bars)
+            if detected != raw_interval:
+                # Re-load with true interval so COM close-time normalization matches
+                bars = load_bars_from_csv(p, interval=detected)
+                bars = [replace(b, interval=detected) for b in bars]
+    return bars
 
 
 def _load_strategies_from_dir(strategies_dir: Path) -> tuple[dict[str, type], dict[str, str]]:
@@ -81,7 +139,8 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--mode", choices=("ledger", "roster", "shadow", "propose", "full"), default="full")
     parser.add_argument("--bots-dir", default="", help="Bot dir or parent dir containing bot subdirs")
     parser.add_argument("--strategies-dir", default="strategies", help="Directory of strategy .py files")
-    parser.add_argument("--bars", required=True, help="Path to 1-min (or native) OHLCV CSV bars")
+    parser.add_argument("--bars", required=True, help="Path to 1-min (or native) OHLCV CSV file or dir of bars_1m_*.csv")
+    parser.add_argument("--interval", type=int, default=0, help="Bar interval in seconds (0 = auto-detect from timestamps)")
     parser.add_argument("--out", default="", help="Output directory for JSON/markdown research reports")
     parser.add_argument("--point-value", type=int, default=10, help="Contract point value (10=TMF, 50=MTX, 200=TX)")
     parser.add_argument("--holdout-days", type=int, default=56, help="N1 untouched holdout days (default 56)")
@@ -93,12 +152,16 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--dry-run", action="store_true", help="Skip LLM calls (Stages 1 & deterministic checks only)")
     args = parser.parse_args(argv)
 
-    bars = load_bars_from_csv(args.bars)
+    bars = load_bars_auto(args.bars, interval=args.interval)
     out_dir = Path(args.out) if args.out else Path("data") / "evo_research"
     out_dir.mkdir(parents=True, exist_ok=True)
     strategies_dir = Path(args.strategies_dir)
 
-    result: dict[str, Any] = {"mode": args.mode, "bars_loaded": len(bars)}
+    result: dict[str, Any] = {
+        "mode": args.mode,
+        "bars_loaded": len(bars),
+        "bar_interval_s": bars[0].interval if bars else 0,
+    }
     combined_memory = ""
 
     # 1. Phase 2 Forward Ledger
@@ -134,9 +197,22 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
             lookback_days=args.lookback_days,
         )
         brief = build_market_family_brief(roster, memory_md=combined_memory)
+        # Deterministic Session Gene (DAY / NIGHT / BOTH) reusing roster trades
+        trades_by_strat = {e.name: e.trades for e in roster.entries if not e.error}
+        sg_report = evaluate_fleet_session_genes(
+            trades_by_strat,
+            as_of=(bars[-1].dt if bars else None),
+            holdout_days=args.holdout_days,
+        )
+        sg_summary = format_session_gene_summary(sg_report)
+        brief = brief + "\n" + sg_summary + "\n"
         result["roster"] = roster.to_dict()
+        result["session_gene"] = sg_report.to_dict()
         (out_dir / "family_roster.json").write_text(
             json.dumps(roster.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (out_dir / "session_gene_report.json").write_text(
+            json.dumps(sg_report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
         )
         (out_dir / "market_family_brief.md").write_text(brief, encoding="utf-8")
 

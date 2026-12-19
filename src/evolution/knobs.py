@@ -65,9 +65,40 @@ DYNAMIC_EXIT_PULLBACK_GRID: dict[str, tuple] = {
     "atr_buffer_mult": (0.3, 0.5, 0.8),
 }
 
+# Pre-registered discrete grids for winning 60m / 30m families so Saturday
+# grid_batch (DSR + PBO + Plateau) covers the profitable core, not only 15m DEP.
+BOLLINGER_BREAKOUT_ATR_GRID: dict[str, tuple] = {
+    "bb_period": (14, 20, 26, 30),
+    "bb_std": (1.5, 2.0, 2.5),
+    "trend_period": (30, 40, 52, 65, 80),
+    "atr_multiplier": (1.5, 2.0, 2.5, 3.0),
+    "rr_ratio": (1.2, 1.5, 2.0, 2.5),
+}
+
+BBAND_SMA_SHORT_GRID: dict[str, tuple] = {
+    "bb_period": (14, 20, 26, 30),
+    "bb_std": (1.5, 2.0, 2.5),
+    "sma_period": (30, 40, 50, 60, 80),
+    "atr_sl_mult": (0.1, 0.25, 0.5, 0.75),
+}
+
+DONCHIAN_BREAKOUT_GRID: dict[str, tuple] = {
+    "sma_period": (100, 150, 200, 250),
+    "donchian_entry": (12, 16, 20, 25, 30),
+    "donchian_exit": (6, 8, 10, 14),
+    "atr_multiplier": (1.5, 2.0, 2.5, 3.0),
+}
+
 _EMA_OUT_OF_AUTO = (80, 90)
 _ESCALATE = "structural/codegen escalate, not auto"
-_FLOAT_KNOBS = ("atr_stop_mult", "atr_buffer_mult")
+_FLOAT_KNOBS = (
+    "atr_stop_mult",
+    "atr_buffer_mult",
+    "bb_std",
+    "atr_multiplier",
+    "rr_ratio",
+    "atr_sl_mult",
+)
 
 # Option (iii): one persisted outcome per (class name, source hash).
 KNOB_NOT_APPLICABLE = "not applicable"
@@ -76,8 +107,16 @@ _TZ_TAIPEI = timezone(timedelta(hours=8))
 
 
 def knob_grid_for(class_name: str | None) -> dict[str, tuple] | None:
-    if class_name and "DynamicExitPullback" in class_name:
+    if not class_name:
+        return None
+    if "DynamicExitPullback" in class_name:
         return DYNAMIC_EXIT_PULLBACK_GRID
+    if "BollingerBreakoutATR" in class_name:
+        return BOLLINGER_BREAKOUT_ATR_GRID
+    if "BbandSmaShort" in class_name:
+        return BBAND_SMA_SHORT_GRID
+    if "DonchianBreakout" in class_name:
+        return DONCHIAN_BREAKOUT_GRID
     return None
 
 
@@ -95,7 +134,9 @@ def _in_options(value, options) -> bool:
 def render_knob_default(key: str, value) -> str:
     fv = float(value)
     if key in _FLOAT_KNOBS:
-        return f"{fv:.1f}"
+        if abs(fv * 10 - round(fv * 10)) < 1e-9:
+            return f"{fv:.1f}"
+        return f"{fv:g}"
     if abs(fv - round(fv)) < 1e-9:
         return str(int(round(fv)))
     return f"{fv:g}"

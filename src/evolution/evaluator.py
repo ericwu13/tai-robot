@@ -457,7 +457,14 @@ def monte_carlo_robustness(
                 capital_base=capital_base,
                 model=model,
             )
-            fit = compute_fitness(result)
+            # Use un-gated continuous composite so low-frequency (60m) strategies
+            # hovering near MIN_TRADES=30 do not suffer a binary 0.55->0.0 cliff
+            # that creates false CV > 0.30 fragility alarms. Zero-trade trials
+            # still score 0.0 and count as fragile.
+            try:
+                fit = compute_fitness(result, gate_min_trades=False)
+            except TypeError:
+                fit = compute_fitness(result)
             composites.append(fit.composite)
         except Exception:
             # A perturbation that crashes the strategy IS fragility —

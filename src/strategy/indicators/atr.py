@@ -15,21 +15,26 @@ def atr(
 
     Returns the current ATR value, or None if insufficient data.
     """
-    if len(highs) < period + 1:
+    n = len(highs)
+    if n < period + 1:
         return None
 
-    # Calculate true ranges (need prev_close, so start from index 1)
-    trs = []
-    for i in range(1, len(highs)):
-        trs.append(true_range(highs[i], lows[i], closes[i - 1]))
+    # Wilder's RMA decay after k steps is (1 - 1/period)^k; at k = 40*period
+    # (min 500 bars) the weight of earlier history is < 1e-17 (< float64 eps).
+    # Slicing avoids O(N^2) backtests on long 15m/1m series with identical output.
+    tail = max(500, 40 * period) + 1
+    start = n - tail if n > tail else 0
 
-    if len(trs) < period:
-        return None
+    first_end = start + 1 + period
+    tr_sum = 0
+    for i in range(start + 1, first_end):
+        tr_sum += true_range(highs[i], lows[i], closes[i - 1])
 
-    # RMA (Wilder's smoothing): first value is SMA, then exponential
-    rma = sum(trs[:period]) / period
+    rma = tr_sum / period
     alpha = 1.0 / period
-    for i in range(period, len(trs)):
-        rma = alpha * trs[i] + (1 - alpha) * rma
+    inv_alpha = 1.0 - alpha
+    for i in range(first_end, n):
+        tr = true_range(highs[i], lows[i], closes[i - 1])
+        rma = alpha * tr + inv_alpha * rma
 
     return rma
