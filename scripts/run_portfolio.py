@@ -47,6 +47,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from src.backtest.data_loader import load_bars_from_csv
+from src.live.headless import ABOVE_NORMAL_PRIORITY_CLASS, set_process_priority_class
 from src.live.live_runner import LiveRunner
 from src.portfolio.catalog import build_strategy_catalog  # noqa: F401  (re-export)
 from src.portfolio.config_loader import load_portfolio_config
@@ -2238,6 +2239,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     raw = list(sys.argv[1:] if argv is None else argv)
+    # Task Scheduler starts this process below normal. Raise it before the
+    # live loop so the quote pump wins against normal-priority load.
+    # None (not Windows) and True stay quiet; only a failed call is logged.
+    if set_process_priority_class(ABOVE_NORMAL_PRIORITY_CLASS) is False:
+        logger.warning("[PORTFOLIO] could not set ABOVE_NORMAL priority; continuing")
     return _run_live_single_skcom(
         args.config, args.mode, login_timeout_s=args.login_timeout,
         wait_for_pid=int(args.wait_for_pid or 0),

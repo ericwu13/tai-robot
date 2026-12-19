@@ -1962,3 +1962,184 @@ def test_two_real_holders_keep_the_session_entry(tmp_path):
                      _sleeve("Other", "real", -1)], net=-2, avg=38530)
     pos = snapshot.bot_summary(NOW, str(bot), pid_alive_fn=_alive)["position"]
     assert pos["real_entry_price"] == 0
+
+
+def _cache_get(cache, key, build, timeout=1.0):
+    """``cache.get`` on a daemon thread. Fails if it is still blocked."""
+    box = {}
+
+    def run():
+        try:
+            box["body"] = cache.get(key, build)
+        except Exception as exc:  # noqa: BLE001 — the assertion reports it
+            box["err"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    assert not worker.is_alive(), f"get({key!r}) still blocked after {timeout}s"
+    if "err" in box:
+        raise box["err"]
+    return box["body"]
+
+
+def test_cache_other_keys_are_not_blocked_by_a_slow_build():
+    """A fleet rebuild in progress must not stall news or portfolio."""
+    cache = server._Cache(30.0)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_fleet():
+        started.set()
+        assert release.wait(2.0)
+        return b"fleet"
+
+    holder = {}
+
+    def run_fleet():
+        try:
+            holder["body"] = cache.get("fleet", slow_fleet)
+        except Exception as exc:  # noqa: BLE001
+            holder["err"] = exc
+
+    worker = threading.Thread(target=run_fleet, daemon=True)
+    worker.start()
+    assert started.wait(2.0)
+    try:
+        assert _cache_get(cache, "news:pulse", lambda: b"news") == b"news"
+        assert _cache_get(cache, "portfolio", lambda: b"port") == b"port"
+    finally:
+        release.set()
+        worker.join(2.0)
+    assert holder.get("body") == b"fleet"
+    assert "err" not in holder
+
+
+def test_cache_same_missing_key_builds_once():
+    cache = server._Cache(30.0)
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def build():
+        calls.append(1)
+        entered.set()
+        assert release.wait(2.0)
+        return b"once"
+
+    results = []
+    errors = []
+
+    def run():
+        try:
+            results.append(cache.get("k", build))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    workers = [threading.Thread(target=run, daemon=True) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    assert entered.wait(2.0)
+    release.set()
+    for worker in workers:
+        worker.join(2.0)
+        assert not worker.is_alive()
+    assert errors == []
+    assert calls == [1]
+    assert sorted(results) == [b"once", b"once"]
+
+
+def test_cache_raising_build_stores_nothing_and_the_next_get_rebuilds():
+    cache = server._Cache(30.0)
+
+    def boom():
+        raise RuntimeError("nope")
+
+    with pytest.raises(RuntimeError, match="nope"):
+        cache.get("k", boom)
+    assert cache._items == {}
+    assert "k" in cache._key_locks
+    assert _cache_get(cache, "k", lambda: b"ok") == b"ok"
+    assert cache._items["k"][1] == b"ok"
+
+
+def test_cache_clear_during_build_drops_the_result_and_the_next_get_rebuilds():
+    cache = server._Cache(30.0)
+    started = threading.Event()
+    release = threading.Event()
+
+    def build():
+        started.set()
+        assert release.wait(2.0)
+        return b"built"
+
+    holder = {}
+
+    def run():
+        try:
+            holder["body"] = cache.get("k", build)
+        except Exception as exc:  # noqa: BLE001
+            holder["err"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert started.wait(2.0)
+    cache.clear()
+    assert "k" in cache._key_locks
+    release.set()
+    worker.join(2.0)
+    assert not worker.is_alive()
+    assert holder.get("body") == b"built"
+    assert "err" not in holder
+    assert "k" not in cache._items
+    calls = []
+
+    def rebuild():
+        calls.append(1)
+        return b"next"
+
+    assert cache.get("k", rebuild) == b"next"
+    assert calls == [1]
+    assert cache._items["k"][1] == b"next"
+
+
+def test_cache_ttl_hit_skips_build_and_zero_ttl_never_hits():
+    cache = server._Cache(60.0)
+    calls = []
+
+    def build():
+        calls.append(1)
+        return b"a"
+
+    assert cache.get("k", build) == b"a"
+    assert cache.get("k", build) == b"a"
+    assert calls == [1]
+
+    zero = server._Cache(0)
+    zcalls = []
+
+    def zbuild():
+        zcalls.append(1)
+        return b"z"
+
+    assert zero.get("k", zbuild) == b"z"
+    assert zero.get("k", zbuild) == b"z"
+    assert zcalls == [1, 1]
+
+
+def test_cache_evicts_when_more_than_64_keys_are_stored():
+    cache = server._Cache(60.0)
+    for i in range(65):
+        body = str(i).encode()
+        assert cache.get(str(i), lambda body=body: body) == body
+    assert len(cache._items) == 65
+    assert cache.get("65", lambda: b"65") == b"65"
+    assert set(cache._items) == {"65"}
+    calls = []
+
+    def rebuild():
+        calls.append(1)
+        return b"again"
+
+    assert cache.get("0", rebuild) == b"again"
+    assert calls == [1]
