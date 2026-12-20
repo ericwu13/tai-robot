@@ -321,6 +321,71 @@ def context_read(votes: list[dict], trend_state: str) -> dict:
             "disagree": sum(1 for r in rows if r["agrees"] is False)}
 
 
+_SOURCES = ("W2", "W3", "W4")
+
+
+def _vote_status(v: dict | None) -> str:
+    """active | unknown | failing | stale | expired | no_vote, first match wins."""
+    if v is None or not v.get("known"):
+        return "unknown"
+    if v.get("failing"):
+        return "failing"
+    if v.get("stale"):
+        return "stale"
+    if (v.get("vote") or "") in _DIRS:
+        return "active"
+    if v.get("vote_expired"):
+        return "expired"
+    return "no_vote"
+
+
+def fused_read(votes: list[dict], price_state: str, event: dict | None = None) -> dict:
+    """Advisory fused view: each live W2/W3/W4 vote counts once, no weights.
+
+    Price up/down: label stays the price state; votes only qualify it.
+    Price mixed: label follows the vote majority (tie = mixed).
+    """
+    rows: dict[str, dict] = {}
+    for v in votes or []:
+        rows.setdefault(v.get("source", ""), v)  # first row per source
+    parts = []
+    for src in _SOURCES:
+        v = rows.get(src)
+        status = _vote_status(v)
+        parts.append({
+            "source": src,
+            "vote": (v.get("vote") or "") if v else "",
+            "active": status == "active",
+            "status": status,
+        })
+    up = sum(1 for p in parts if p["active"] and p["vote"] == "trending-up")
+    down = sum(1 for p in parts if p["active"] and p["vote"] == "trending-down")
+    label, qualifier = price_state, None
+    if price_state in ("up", "down"):
+        agree, oppose = (up, down) if price_state == "up" else (down, up)
+        if agree > oppose:
+            qualifier = "aligned"
+        elif oppose > agree:
+            qualifier = "divergent"
+    elif price_state == "mixed":
+        label = "up" if up > down else "down" if down > up else "mixed"
+    else:
+        label = "unknown"
+    ev = (
+        {"name": str(event.get("name", "")), "when": event.get("when", "now")}
+        if event
+        else None
+    )
+    return {
+        "label": label,
+        "qualifier": qualifier,
+        "tally": {"up": up, "down": down, "active": up + down},
+        "price_state": price_state,
+        "parts": parts,
+        "event": ev,
+    }
+
+
 def market_bias(days: list[DailyBar], *, symbol: str = "", votes: list[dict] | None = None,
                 event: dict | None = None, w2_fire: dict | None = None) -> dict:
     trend = trend_read(days)
@@ -334,4 +399,5 @@ def market_bias(days: list[DailyBar], *, symbol: str = "", votes: list[dict] | N
         "trend": trend,
         "risk": risk_read(days, event=event, w2_fire=w2_fire),
         "context": context_read(votes or [], trend["state"]),
+        "fused": fused_read(votes or [], trend["state"], event),
     }
