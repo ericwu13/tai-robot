@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
+
 from scripts.dashboard import market_bias as dash
 from scripts.dashboard import news_pulse
 from src.market_data.holidays import is_taifex_holiday
@@ -360,3 +362,218 @@ def test_pulse_carries_bias_and_survives_without_base_dir(tmp_path):
     out = news_pulse.pulse(datetime(2026, 8, 20, 21, 0, tzinfo=TPE), None, None,
                            lambda p: None, base_dir=str(base))
     assert out["bias"]["available"] and out["bias"]["trend"]["basis"] == "ma20"
+
+
+# ── fused view ───────────────────────────────────────────────────────────
+
+def _vote(source, vote="", **kw):
+    row = {"source": source, "vote": vote, "known": True, "stale": False,
+           "failing": False, "vote_expired": False}
+    row.update(kw)
+    return row
+
+
+def _live(source, side):
+    return _vote(source, "trending-up" if side == "up" else "trending-down")
+
+
+def _layer1_votes(price, kind):
+    agree, oppose = price, ("down" if price == "up" else "up")
+    table = {
+        "none": [],
+        "1_agree": [_live("W2", agree)],
+        "2_agree": [_live("W2", agree), _live("W3", agree)],
+        "3_agree": [_live("W2", agree), _live("W3", agree), _live("W4", agree)],
+        "1_oppose": [_live("W2", oppose)],
+        "2_oppose": [_live("W2", oppose), _live("W3", oppose)],
+        "3_oppose": [_live("W2", oppose), _live("W3", oppose), _live("W4", oppose)],
+        "1_1": [_live("W2", agree), _live("W3", oppose)],
+        "2_1_agree": [_live("W2", agree), _live("W3", agree), _live("W4", oppose)],
+        "1_2_oppose": [_live("W2", agree), _live("W3", oppose), _live("W4", oppose)],
+    }
+    if kind not in table:
+        raise AssertionError(kind)
+    return table[kind]
+
+
+_LAYER1 = [
+    ("none", None),
+    ("1_agree", "aligned"),
+    ("2_agree", "aligned"),
+    ("3_agree", "aligned"),
+    ("1_oppose", "divergent"),
+    ("2_oppose", "divergent"),
+    ("3_oppose", "divergent"),
+    ("1_1", None),
+    ("2_1_agree", "aligned"),
+    ("1_2_oppose", "divergent"),
+]
+
+
+@pytest.mark.parametrize("price", ["up", "down"])
+@pytest.mark.parametrize("kind,qualifier", _LAYER1)
+def test_fused_layer1_never_flips_and_marks_majority(price, kind, qualifier):
+    votes = _layer1_votes(price, kind)
+    out = mb.fused_read(votes, price)
+    assert out["label"] == price
+    assert out["qualifier"] == qualifier
+    assert out["price_state"] == price
+    up = sum(1 for v in votes if v["vote"] == "trending-up")
+    down = sum(1 for v in votes if v["vote"] == "trending-down")
+    assert out["tally"] == {"up": up, "down": down, "active": up + down}
+
+
+_LAYER2 = [
+    ("none", [], "mixed"),
+    ("1_up", [_live("W2", "up")], "up"),
+    ("2_up", [_live("W2", "up"), _live("W3", "up")], "up"),
+    ("3_up", [_live("W2", "up"), _live("W3", "up"), _live("W4", "up")], "up"),
+    ("1_down", [_live("W2", "down")], "down"),
+    ("2_down", [_live("W2", "down"), _live("W3", "down")], "down"),
+    ("3_down", [_live("W2", "down"), _live("W3", "down"), _live("W4", "down")], "down"),
+    ("1_1", [_live("W2", "up"), _live("W3", "down")], "mixed"),
+    ("2_1", [_live("W2", "up"), _live("W3", "up"), _live("W4", "down")], "up"),
+    ("1_2", [_live("W2", "up"), _live("W3", "down"), _live("W4", "down")], "down"),
+]
+
+
+@pytest.mark.parametrize("kind,votes,label", _LAYER2)
+def test_fused_layer2_mixed_follows_vote_majority(kind, votes, label):
+    out = mb.fused_read(votes, "mixed")
+    assert out["label"] == label
+    assert out["qualifier"] is None
+    assert out["price_state"] == "mixed"
+
+
+@pytest.mark.parametrize("votes", [
+    [],
+    [_live("W2", "up")],
+    [_live("W2", "up"), _live("W3", "up"), _live("W4", "down")],
+    [_live("W2", "down"), _live("W3", "down"), _live("W4", "down")],
+])
+def test_fused_unknown_price_stays_unknown(votes):
+    out = mb.fused_read(votes, "unknown")
+    assert out["label"] == "unknown"
+    assert out["qualifier"] is None
+    assert out["price_state"] == "unknown"
+
+
+def test_fused_ignores_stale_failing_unknown_expired_and_missing_votes():
+    missing = mb.fused_read([], "up")
+    assert [p["source"] for p in missing["parts"]] == ["W2", "W3", "W4"]
+    assert [p["status"] for p in missing["parts"]] == ["unknown", "unknown", "unknown"]
+    assert all(not p["active"] for p in missing["parts"])
+    assert missing["label"] == "up" and missing["qualifier"] is None
+    assert missing["tally"] == {"up": 0, "down": 0, "active": 0}
+
+    votes = [
+        _vote("W2", "trending-up", known=False, failing=True, stale=True, vote_expired=True),
+        _vote("W3", "trending-down", failing=True, stale=True, vote_expired=True),
+        _vote("W4", "trending-up", stale=True, vote_expired=True),
+        _live("W1", "up"),
+        _live("WX", "down"),
+        _live("W2", "down"),  # later duplicate ignored; first row wins
+    ]
+    out = mb.fused_read(votes, "down")
+    assert [p["source"] for p in out["parts"]] == ["W2", "W3", "W4"]
+    assert [p["status"] for p in out["parts"]] == ["unknown", "failing", "stale"]
+    assert all(not p["active"] for p in out["parts"])
+    assert out["label"] == "down" and out["qualifier"] is None
+    assert out["tally"] == {"up": 0, "down": 0, "active": 0}
+
+    expired = mb.fused_read([
+        _vote("W2", "", vote_expired=True),
+        _vote("W3", ""),
+        _vote("W4", "trending-up", known=False),
+    ], "mixed")
+    assert [p["status"] for p in expired["parts"]] == ["expired", "no_vote", "unknown"]
+    assert expired["label"] == "mixed" and expired["qualifier"] is None
+
+    # unknown > failing > stale > expired > no_vote, first match wins
+    assert mb._vote_status(None) == "unknown"
+    assert mb._vote_status(_vote("W2", "trending-up", known=False, failing=True, stale=True)) == "unknown"
+    assert mb._vote_status(_vote("W2", "trending-up", failing=True, stale=True)) == "failing"
+    assert mb._vote_status(_vote("W2", "", stale=True, vote_expired=True)) == "stale"
+    assert mb._vote_status(_vote("W2", "", vote_expired=True)) == "expired"
+    assert mb._vote_status(_vote("W2", "")) == "no_vote"
+    assert mb._vote_status(_vote("W2", "trending-up")) == "active"
+
+
+@pytest.mark.parametrize("votes", [
+    [
+        _vote("W2", "trending-up"),
+        _vote("W3", "trending-down"),
+        _vote("W4", "trending-up"),
+    ],
+    [
+        _vote("W2", "trending-up"),
+        _vote("W3", "trending-down", stale=True),
+        _vote("W4", "trending-up", failing=True),
+    ],
+    [
+        _vote("W2", "trending-down", known=False),
+        _vote("W3", ""),
+        _vote("W4", "", vote_expired=True),
+    ],
+        [
+            _vote("W2", "trending-up", stale=True, failing=True),
+            _vote("W3", "trending-up"),
+            _vote("W4", "trending-down"),
+        ],
+])
+def test_fused_active_set_matches_context_read(votes):
+    fused = mb.fused_read(votes, "up")
+    ctx = mb.context_read(votes, "up")
+    assert {p["source"] for p in fused["parts"] if p["active"]} == {v["source"] for v in ctx["votes"]}
+
+
+def test_fused_event_is_copied_and_never_changes_tally():
+    votes = [_live("W2", "up"), _live("W3", "down")]
+    none = mb.fused_read(votes, "up")
+    assert none["event"] is None
+    ev = {"name": "CPI", "when": "next", "extra": 1}
+    with_ev = mb.fused_read(votes, "up", ev)
+    assert with_ev["event"] == {"name": "CPI", "when": "next"}
+    assert with_ev["event"] is not ev
+    ev["name"] = "mutated"
+    ev["when"] = "now"
+    assert with_ev["event"] == {"name": "CPI", "when": "next"}
+    for key in ("label", "qualifier", "tally"):
+        assert with_ev[key] == none[key]
+
+
+def test_fused_does_not_change_trend_risk_or_context():
+    days = _days([100 + i for i in range(60)])
+    votes = [_live("W2", "up"), _vote("W3", "trending-down", stale=True), _live("W4", "down")]
+    event = {"name": "CPI", "when": "now"}
+    w2_fire = {"age_min": 10, "labels": ["SOX"]}
+    out = mb.market_bias(days, votes=votes, event=event, w2_fire=w2_fire)
+    assert out["trend"] == mb.trend_read(days)
+    assert out["risk"] == mb.risk_read(days, event=event, w2_fire=w2_fire)
+    assert out["context"] == mb.context_read(votes, out["trend"]["state"])
+    assert out["fused"] == mb.fused_read(votes, out["trend"]["state"], event)
+
+
+def test_bias_payload_carries_fused_with_event(tmp_path):
+    base = tmp_path / "data" / "live"
+    _bot(base, "TMF00_x", _open_days(date(2026, 7, 1), 25), lambda i: 40000)
+    events = {"version": 1, "events": [{"date": "2026-08-04", "name": "CPI", "severity": "high",
+                          "sessions": ["NIGHT"]}]}
+    path = tmp_path / "events.json"
+    path.write_text(json.dumps(events), encoding="utf-8")
+    read = lambda p: json.loads(open(p, encoding="utf-8").read())   # noqa: E731
+    now = datetime(2026, 8, 4, 21, 0, tzinfo=TPE)
+    out = dash.bias(now, str(base), {"events_path": str(path)}, read, [], {})
+    assert out["fused"]["event"] == {"name": "CPI", "when": "now"}
+    assert set(out["fused"]) == {"label", "qualifier", "tally", "price_state", "parts", "event"}
+
+
+def test_pulse_carries_fused(tmp_path):
+    out = news_pulse.pulse(datetime(2026, 8, 4, 21, 0, tzinfo=TPE), None, None, lambda p: None)
+    assert out["bias"] == {"available": False}
+    base = tmp_path / "data" / "live"
+    _bot(base, "TMF00_x", _open_days(date(2026, 7, 1), 25), lambda i: 40000)
+    out = news_pulse.pulse(datetime(2026, 8, 20, 21, 0, tzinfo=TPE), None, None,
+                           lambda p: None, base_dir=str(base))
+    assert out["bias"]["available"] and "fused" in out["bias"]
+    assert set(out["bias"]["fused"]) == {"label", "qualifier", "tally", "price_state", "parts", "event"}

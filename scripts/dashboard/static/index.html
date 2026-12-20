@@ -202,6 +202,7 @@ pre.log .P3 { color: var(--muted); }
 .mb-cell .mb-big { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .mb-cell ul { margin: 0; padding-left: 18px; }
 .mb-cell .num { font-variant-numeric: tabular-nums; }
+.mb-view { font-size: 12px; }
 .news-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
 .trend-panel { margin-bottom: 16px; }
 .trend-sym { font-size: 12px; font-weight: 400; margin-left: 8px; }
@@ -623,6 +624,17 @@ function readLang() {
   } catch (e) { /* private mode */ }
   return DEFAULT_LANG;
 }
+const MB_VIEW_KEY = "mbView";
+let MB_VIEW_MEM = null;
+function readMbView() {
+  if (MB_VIEW_MEM) return MB_VIEW_MEM;
+  try { if (localStorage.getItem(MB_VIEW_KEY) === "fused") return "fused"; } catch (e) { /* private mode */ }
+  return "pure";
+}
+function writeMbView(v) {
+  MB_VIEW_MEM = v;
+  try { localStorage.setItem(MB_VIEW_KEY, v); } catch (e) { /* private mode */ }
+}
 function t(key, params) {
   const bag = I18N[LANG] || I18N.en;
   let s = bag[key];
@@ -900,6 +912,19 @@ const I18N = {
     "mb.agree": "同向",
     "mb.disagree": "反向",
     "mb.no_side": "背景未定",
+    "mb.view.pure": "純價格",
+    "mb.view.fused": "融合",
+    "mb.fused": "融合方向",
+    "mb.fused.aligned": "訊號共振",
+    "mb.fused.divergent": "訊號分歧",
+    "mb.fused.tally": "↑{p0} · ↓{p1}",
+    "mb.fused.price_ref": "純價格：{p0}",
+    "mb.fused.votes": "投票明細",
+    "mb.fused.hint": "每張有效投票算一票，不加權重；僅供參考，不影響任何下單",
+    "mb.st.no_vote": "無投票",
+    "mb.st.stale": "過舊",
+    "mb.st.failing": "失敗",
+    "mb.st.unknown": "未知",
     "pulse.peak_prefix": "本盤峰值 ",
     "pulse.no_file": "W3 狀態檔不存在",
     "pulse.hold": "休市・評分中、投票暫緩",
@@ -1488,6 +1513,19 @@ const I18N = {
     "mb.agree": "Agrees",
     "mb.disagree": "Disagrees",
     "mb.no_side": "No backdrop",
+    "mb.view.pure": "Pure price",
+    "mb.view.fused": "Fused",
+    "mb.fused": "Fused direction",
+    "mb.fused.aligned": "Signals aligned",
+    "mb.fused.divergent": "Signals divergent",
+    "mb.fused.tally": "↑{p0} · ↓{p1}",
+    "mb.fused.price_ref": "Pure price: {p0}",
+    "mb.fused.votes": "Vote breakdown",
+    "mb.fused.hint": "Each live vote counts once, no weights; advisory only, places no orders",
+    "mb.st.no_vote": "No vote",
+    "mb.st.stale": "Stale",
+    "mb.st.failing": "Failing",
+    "mb.st.unknown": "Unknown",
     "pulse.peak_prefix": "Session peak ",
     "pulse.no_file": "W3 state file is missing",
     "pulse.hold": "Closed · scoring, vote on hold",
@@ -2781,21 +2819,20 @@ const App = {
     const tr = b.trend || {}, rk = b.risk || {}, cx = b.context || {};
     const num = (v) => (typeof v === "number" ? v.toLocaleString("zh-TW", { maximumFractionDigits: 0 }) : "—");
     const pct = (v) => (typeof v === "number" ? (v > 0 ? "+" : "") + v.toFixed(2) : "—");
+    const view = b.fused ? readMbView() : "pure";
 
     const TREND = { up: ["rg up", "mb.trend.up"], down: ["rg down", "mb.trend.down"],
       mixed: ["rg trans", "mb.trend.mixed"] };
-    const [trendCls, trendKey] = TREND[tr.state] || ["chip s-off", "mb.trend.unknown"];
-    const trendRows = [el("div", { class: "mb-big" }, el("b", null, t("mb.trend")),
-      el("span", { class: trendCls }, t(trendKey)))];
+    const priceLines = [];
     if (tr.basis === "ma60") {
-      trendRows.push(el("div", { class: "num" }, t("mb.trend_line", {p0: num(tr.close), p1: num(tr.ma20), p2: num(tr.ma60), p3: pct(tr.dist_pct)})));
+      priceLines.push(el("div", { class: "num" }, t("mb.trend_line", {p0: num(tr.close), p1: num(tr.ma20), p2: num(tr.ma60), p3: pct(tr.dist_pct)})));
     } else if (tr.basis === "ma20") {
-      trendRows.push(el("div", { class: "num" }, t("mb.trend_line20", {p0: num(tr.close), p1: num(tr.ma20), p2: pct(tr.dist_pct)})),
+      priceLines.push(el("div", { class: "num" }, t("mb.trend_line20", {p0: num(tr.close), p1: num(tr.ma20), p2: pct(tr.dist_pct)})),
         el("div", { class: "sub" }, t("mb.ma20_only", {p0: tr.days})));
     } else {
-      trendRows.push(el("div", { class: "sub" }, t("mb.need_days", {p0: tr.days || 0})));
+      priceLines.push(el("div", { class: "sub" }, t("mb.need_days", {p0: tr.days || 0})));
     }
-    trendRows.push(el("div", { class: "sub" }, t("mb.trend_hint")));
+    priceLines.push(el("div", { class: "sub" }, t("mb.trend_hint")));
 
     const RISK = { high: ["chip s-warn", "mb.risk.high"], normal: ["chip s-ok", "mb.risk.normal"] };
     const [riskCls, riskKey] = RISK[rk.level] || ["chip s-off", "mb.risk.unknown"];
@@ -2814,20 +2851,78 @@ const App = {
     if (reasons.length) riskRows.push(el("ul", null, ...reasons.map((r) => el("li", null, why(r)))));
     riskRows.push(el("div", { class: "sub" }, t(rk.level === "high" ? "mb.risk_hint_high" : "mb.risk_hint")));
 
-    const votes = (cx.votes || []).map((v) => el("div", { class: "mb-big" },
-      el("span", null, mapLabel(W_LABEL, v.source) || v.source),
-      el("span", { class: "rg " + (VOTE_DIR[v.vote] || ["", ""])[1] }, t((VOTE_DIR[v.vote] || ["vote.none"])[0])),
-      v.agrees === null || v.agrees === undefined ? el("span", { class: "muted" }, t("mb.no_side"))
-        : el("span", { class: "chip " + (v.agrees ? "s-ok" : "s-warn") }, t(v.agrees ? "mb.agree" : "mb.disagree"))));
-    const ctxRows = [el("b", null, t("mb.ctx")),
-      ...(votes.length ? votes : [el("div", { class: "muted" }, t("mb.ctx_none"))]),
-      el("div", { class: "sub" }, t("mb.ctx_hint"))];
+    let trendRows, ctxRows;
+    if (view === "fused") {
+      const f = b.fused;
+      const [fusedCls, fusedKey] = TREND[f.label] || ["chip s-off", "mb.trend.unknown"];
+      const PL = TREND[f.price_state] || ["chip s-off", "mb.trend.unknown"];
+      const fusedKids = [
+        el("b", null, t("mb.fused")),
+        el("span", { class: fusedCls }, t(fusedKey)),
+      ];
+      if (f.qualifier) {
+        fusedKids.push(el("span", { class: "chip " + (f.qualifier === "aligned" ? "s-ok" : "s-warn") },
+          t(f.qualifier === "aligned" ? "mb.fused.aligned" : "mb.fused.divergent")));
+      }
+      if ((f.tally && f.tally.active > 0) || f.price_state === "mixed") {
+        fusedKids.push(el("span", { class: "sub num" }, t("mb.fused.tally", { p0: f.tally.up, p1: f.tally.down })));
+      }
+      fusedKids.push(el("span", { class: "sub" }, t("mb.fused.price_ref", { p0: t(PL[1]) })));
+      trendRows = [el("div", { class: "mb-big" }, ...fusedKids), ...priceLines];
+
+      const MB_STATUS = {
+        no_vote: "mb.st.no_vote",
+        expired: "pulse.expired",
+        stale: "mb.st.stale",
+        failing: "mb.st.failing",
+        unknown: "mb.st.unknown",
+      };
+      ctxRows = [
+        el("b", null, t("mb.fused.votes")),
+        el("div", { class: "mb-big" }, ...(f.parts || []).flatMap((p, i) => [
+          i ? el("span", { class: "muted" }, "·") : null,
+          el("span", null, mapLabel(W_LABEL, p.source) || p.source),
+          p.active && VOTE_DIR[p.vote]
+            ? el("span", { class: "rg " + VOTE_DIR[p.vote][1] }, t(VOTE_DIR[p.vote][0]))
+            : el("span", { class: "muted" }, t(MB_STATUS[p.status] || "mb.st.no_vote")),
+        ])),
+        el("div", { class: "sub" }, t("mb.fused.hint")),
+      ];
+    } else {
+      const [trendCls, trendKey] = TREND[tr.state] || ["chip s-off", "mb.trend.unknown"];
+      trendRows = [el("div", { class: "mb-big" }, el("b", null, t("mb.trend")),
+        el("span", { class: trendCls }, t(trendKey))), ...priceLines];
+
+      const votes = (cx.votes || []).map((v) => el("div", { class: "mb-big" },
+        el("span", null, mapLabel(W_LABEL, v.source) || v.source),
+        el("span", { class: "rg " + (VOTE_DIR[v.vote] || ["", ""])[1] }, t((VOTE_DIR[v.vote] || ["vote.none"])[0])),
+        v.agrees === null || v.agrees === undefined ? el("span", { class: "muted" }, t("mb.no_side"))
+          : el("span", { class: "chip " + (v.agrees ? "s-ok" : "s-warn") }, t(v.agrees ? "mb.agree" : "mb.disagree"))));
+      ctxRows = [el("b", null, t("mb.ctx")),
+        ...(votes.length ? votes : [el("div", { class: "muted" }, t("mb.ctx_none"))]),
+        el("div", { class: "sub" }, t("mb.ctx_hint"))];
+    }
+
+    const head = [
+      el("span", { class: "mb-title" }, t("mb.title")),
+      el("span", { class: "sub" }, t("mb.span", {p0: b.symbol, p1: b.first_day, p2: b.last_day, p3: tr.days || 0}) +
+        (b.in_progress ? t("mb.in_progress") : "")),
+      el("span", { class: "legend" }, t("mb.note")),
+      el("span", { class: "seg mb-view", role: "group" },
+        ...["pure", "fused"].map((v) => el("button", {
+          type: "button",
+          class: view === v ? "on" : "",
+          "aria-pressed": String(view === v),
+          onclick: () => { writeMbView(v); this.renderBias(b); },
+        }, t(v === "fused" ? "mb.view.fused" : "mb.view.pure")))),
+    ];
+    if (view === "fused" && b.fused && b.fused.event) {
+      const ev = b.fused.event;
+      head.push(el("span", { class: "chip s-warn" }, "⚠ " + t(ev.when === "now" ? "mb.r.event_now" : "mb.r.event_next", { p0: ev.name })));
+    }
 
     box.replaceChildren(
-      el("div", { class: "mb-head" }, el("span", { class: "mb-title" }, t("mb.title")),
-        el("span", { class: "sub" }, t("mb.span", {p0: b.symbol, p1: b.first_day, p2: b.last_day, p3: tr.days || 0}) +
-          (b.in_progress ? t("mb.in_progress") : "")),
-        el("span", { class: "legend" }, t("mb.note"))),
+      el("div", { class: "mb-head" }, ...head),
       el("div", { class: "mb-grid" },
         el("div", { class: "mb-cell" }, ...trendRows),
         el("div", { class: "mb-cell" }, ...riskRows),
