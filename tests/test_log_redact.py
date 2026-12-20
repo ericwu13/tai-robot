@@ -336,8 +336,10 @@ class TestRedactReportText:
         raw_f = redact_report_text("999,系統發生錯誤F123456789-7654321")
         assert "F123456789" not in raw_f
         assert "6789" not in raw_f
+        assert "7654321" not in raw_f
+        assert "4321" not in raw_f
         assert "F***" in raw_f
-        assert raw_f == "999,系統發生錯誤F***-7654321"
+        assert raw_f == "999,系統發生錯誤F***-***"
 
         raw_l = redact_report_text("帳號L987654321")
         assert "L987654321" not in raw_l
@@ -351,3 +353,40 @@ class TestRedactReportText:
     def test_ascii_prefixed_and_short_cjk_tokens_stay_intact(self):
         for text in ("AF123456", "系統F4", "L12"):
             assert redact_report_text(text) == text
+
+    def test_five_digit_lf_tokens_redact_four_digit_stay(self):
+        assert redact_report_text("L12345") == "L***"
+        assert redact_report_text("F54321") == "F***"
+        assert redact_report_text("L1234") == "L1234"
+        assert redact_report_text("F1234") == "F1234"
+
+    def test_onnewdata_field5_account_redacted_with_seq(self):
+        raw = "2315551234567,TF,N,N,F020000,7654321,BNIDD,TW,TMF2026,B,1"
+        out = redact_report_text(raw)
+        assert "7654321" not in out
+        assert "4321" not in out
+        assert "F020000" not in out
+        parts = out.split(",")
+        assert parts[0] == "2315551234567"
+        assert parts[1] == "TF"
+        assert parts[2] == "N"
+        assert parts[3] == "N"
+        assert parts[4] == "F***"
+        assert parts[5] == "***"
+        assert parts[6:] == ["BNIDD", "TW", "TMF2026", "B", "1"]
+        assert out.count(",") == raw.count(",")
+
+    def test_onnewdata_field5_account_redacted_without_seq(self):
+        raw = ",TF,D,N,F020000,7654321,BNIDD,TW,TMF2026"
+        out = redact_report_text(raw)
+        assert "7654321" not in out
+        assert "4321" not in out
+        parts = out.split(",")
+        assert parts[0] == ""
+        assert parts[1] == "TF"
+        assert parts[2] == "D"
+        assert parts[3] == "N"
+        assert parts[4] == "F***"
+        assert parts[5] == "***"
+        assert parts[6:] == ["BNIDD", "TW", "TMF2026"]
+        assert out.count(",") == raw.count(",")

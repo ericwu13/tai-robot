@@ -122,6 +122,12 @@ _RE_REPORT_LONG_TOKEN = re.compile(r"[A-Za-z0-9._\-]{50,}")
 _RE_REPORT_MASKED_LF = re.compile(r"(?<![A-Za-z0-9])([LF])\*{3}\d{4}(?!\d)")
 _RE_REPORT_LAST4_MASK = re.compile(r"\*{3,}\d{4}(?!\d)")
 _RE_REPORT_RAW_LF = re.compile(r"(?<![A-Za-z0-9])([LF])\d{5,}(?!\d)")
+# After L/F ids are normalized to L***/F***, strip the bare account that
+# still sits in two log shapes mask_new_data_row does not cover.
+_RE_REPORT_LF_ACCOUNT_SUFFIX = re.compile(
+    r"(?<![A-Za-z0-9])([LF])\*{3}-\d{5,}(?!\d)")
+_RE_REPORT_ONNEWDATA_ACCOUNT = re.compile(
+    r"(,(?:TF|TS|OF|OS),[^,\n]*,[^,\n]*,(?:[LF]?\*{3}),)\d{5,}(?=,)")
 _RE_REPORT_TW_ID = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][1289]\d{8}(?!\d)")
 _RE_REPORT_SNOWFLAKE = re.compile(r"(?<!\d)\d{17,20}(?!\d)")
 
@@ -147,6 +153,8 @@ def redact_report_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
     out = _RE_REPORT_MASKED_LF.sub(r"\1***", out)
     out = _RE_REPORT_LAST4_MASK.sub("***", out)
     out = _RE_REPORT_RAW_LF.sub(r"\1***", out)
+    out = _RE_REPORT_LF_ACCOUNT_SUFFIX.sub(r"\1***-***", out)
+    out = _RE_REPORT_ONNEWDATA_ACCOUNT.sub(r"\1***", out)
     out = _RE_REPORT_TW_ID.sub("<id>", out)
     out = _RE_REPORT_SNOWFLAKE.sub("<id>", out)
     return out
