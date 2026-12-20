@@ -7,6 +7,10 @@ source code.
 
 from __future__ import annotations
 
+import csv
+import io
+import json
+
 import pytest
 
 from src.utils.log_redact import (
@@ -14,6 +18,7 @@ from src.utils.log_redact import (
     scrub_ids,
     redact_open_interest,
     redact_future_rights,
+    redact_report_text,
 )
 
 
@@ -141,3 +146,187 @@ class TestPartiallyRedactedPayloads:
         out = redact_future_rights(raw)
         for leak in (FAKE_CLIENT, FAKE_ACCT):
             assert leak not in out, f"{leak} leaked in output: {out}"
+
+
+# Synthetic bug-report fixtures. Distinct last-4 groups so a leftover
+# fragment cannot hide inside an unrelated price or timestamp.
+FAKE_TW_ID = "A123456789"
+FAKE_TW_ID_LOWER = "f111111111"
+FAKE_TW_RESIDENT = "A812345678"
+FAKE_LAST4_ACCT = "***6789"
+FAKE_MASKED_F = "F***2222"
+FAKE_MASKED_L = "L***4444"
+FAKE_STAR_MASK = "**********1234"
+FAKE_SNOWFLAKE = "123456789012345678"  # 18 digits
+FAKE_WEBHOOK = (
+    "https://discord.com/api/webhooks/123456789012345678/"
+    "synthetictokenvalue_notreal"
+)
+FAKE_WEBHOOK_CANARY = (
+    "https://canary.discord.com/api/v10/webhooks/123456789012345678/"
+    "synthetictokenvalue_notreal"
+)
+FAKE_SK_KEY = "sk-ant-api03-SYNTHETICKEYVALUE0001"
+FAKE_AIZA_KEY = "AIzaSySYNTHETICKEYVALUE0000000001"
+FAKE_BOT_TOKEN = "Bot abcdefghijklmnopqrstuvwxyz0123"
+FAKE_BEARER_TOKEN = "Bearer abcdefghijklmnopqrstuvwxyz0123"
+FAKE_LONG_TOKEN = "A" * 55
+FAKE_EXTRA_SECRET = "synthetic-extra-secret-value"
+AUTO_MODE_BANNER = "*** 全自動模式 AUTO MODE — 模擬成交後自動下單 ***"
+JSON_BAR_ROW = (
+    '{"dt":"2026-12-20 08:45:01","open":23456,"high":23480,'
+    '"low":23440,"close":23470,"volume":128}'
+)
+
+
+class TestRedactReportText:
+    def test_tw_citizen_id_upper(self):
+        out = redact_report_text(f"user={FAKE_TW_ID} ok")
+        assert FAKE_TW_ID not in out
+        assert "6789" not in out
+        assert "<id>" in out
+
+    def test_tw_id_lower_case(self):
+        out = redact_report_text(f"user={FAKE_TW_ID_LOWER}")
+        assert FAKE_TW_ID_LOWER not in out
+        assert "<id>" in out
+
+    def test_tw_resident_id(self):
+        out = redact_report_text(f"user={FAKE_TW_RESIDENT}")
+        assert FAKE_TW_RESIDENT not in out
+        assert "<id>" in out
+
+    def test_last4_star_mask_drops_digits(self):
+        out = redact_report_text(f"acct={FAKE_LAST4_ACCT}")
+        assert FAKE_LAST4_ACCT not in out
+        assert "6789" not in out
+        assert "***" in out
+
+    def test_raw_f_and_l_ids_keep_prefix_only(self):
+        out = redact_report_text(f"acct={FAKE_ACCT} client={FAKE_CLIENT}")
+        assert FAKE_ACCT not in out
+        assert FAKE_CLIENT not in out
+        assert "2222" not in out
+        assert "4444" not in out
+        assert "F***" in out
+        assert "L***" in out
+
+    def test_already_masked_lf_ids_drop_last4(self):
+        out = redact_report_text(f"acct={FAKE_MASKED_F} client={FAKE_MASKED_L}")
+        assert FAKE_MASKED_F not in out
+        assert FAKE_MASKED_L not in out
+        assert "2222" not in out
+        assert "4444" not in out
+        assert "F***" in out
+        assert "L***" in out
+
+    def test_long_star_mask_drops_last4(self):
+        out = redact_report_text(f"acct={FAKE_STAR_MASK}")
+        assert FAKE_STAR_MASK not in out
+        assert "1234" not in out
+        assert out == "acct=***"
+
+    def test_discord_snowflake(self):
+        out = redact_report_text(f"channel={FAKE_SNOWFLAKE}")
+        assert FAKE_SNOWFLAKE not in out
+        assert "<id>" in out
+
+    def test_discord_webhook(self):
+        out = redact_report_text(f"hook={FAKE_WEBHOOK} done")
+        assert FAKE_WEBHOOK not in out
+        assert "synthetictokenvalue_notreal" not in out
+        assert "<webhook>" in out
+
+    def test_discord_webhook_canary_v10(self):
+        out = redact_report_text(FAKE_WEBHOOK_CANARY)
+        assert FAKE_WEBHOOK_CANARY not in out
+        assert out == "<webhook>"
+
+    def test_vendor_api_keys(self):
+        out = redact_report_text(f"a={FAKE_SK_KEY} b={FAKE_AIZA_KEY}")
+        assert FAKE_SK_KEY not in out
+        assert FAKE_AIZA_KEY not in out
+        assert out.count("<key>") == 2
+
+    def test_bot_and_bearer_tokens(self):
+        out = redact_report_text(f"{FAKE_BOT_TOKEN} / {FAKE_BEARER_TOKEN}")
+        assert "abcdefghijklmnopqrstuvwxyz0123" not in out
+        assert "Bot <token>" in out
+        assert "Bearer <token>" in out
+
+    def test_key_value_secrets(self):
+        text = "password=hunter2secret token=abcd1234secret api_key=xyz987secret"
+        out = redact_report_text(text)
+        assert "hunter2secret" not in out
+        assert "abcd1234secret" not in out
+        assert "xyz987secret" not in out
+        assert "password=***" in out
+        assert "token=***" in out
+        assert "api_key=***" in out
+
+    def test_long_token_run(self):
+        out = redact_report_text(f"blob={FAKE_LONG_TOKEN}")
+        assert FAKE_LONG_TOKEN not in out
+        assert "<token>" in out
+
+    def test_extra_secrets_longest_first(self):
+        short = "secret"
+        long = "secret-value-xyz"
+        out = redact_report_text(
+            f"got {long} here", extra_secrets=(short, long))
+        assert long not in out
+        assert "-value-xyz" not in out
+        assert out == "got *** here"
+
+    def test_extra_secrets_skip_short_and_empty(self):
+        out = redact_report_text(
+            "abc keep", extra_secrets=("", "abc", "xy"))
+        assert out == "abc keep"
+
+    def test_extra_secrets_applied(self):
+        out = redact_report_text(
+            f"pwd={FAKE_EXTRA_SECRET}", extra_secrets=(FAKE_EXTRA_SECRET,))
+        assert FAKE_EXTRA_SECRET not in out
+        assert "***" in out
+
+    def test_json_stays_valid_with_webhook_and_keys(self):
+        raw = json.dumps({
+            "webhook": FAKE_WEBHOOK,
+            "api_key": FAKE_SK_KEY,
+            "password": "hunter2secret",
+            "user": FAKE_TW_ID,
+            "acct": FAKE_ACCT,
+        })
+        out = redact_report_text(raw)
+        parsed = json.loads(out)
+        blob = json.dumps(parsed)
+        assert FAKE_WEBHOOK not in blob
+        assert FAKE_SK_KEY not in blob
+        assert "hunter2secret" not in blob
+        assert FAKE_TW_ID not in blob
+        assert FAKE_ACCT not in blob
+        assert "6789" not in blob
+        assert "2222" not in blob
+
+    def test_csv_stays_valid_with_webhook_and_secrets(self):
+        raw = (
+            "time,note,secret\n"
+            f"2026-12-20 08:45:01,{FAKE_WEBHOOK},password=hunter2secret\n"
+        )
+        out = redact_report_text(raw)
+        rows = list(csv.reader(io.StringIO(out)))
+        assert len(rows) == 2
+        assert rows[0] == ["time", "note", "secret"]
+        assert FAKE_WEBHOOK not in out
+        assert "hunter2secret" not in out
+        assert rows[1][0] == "2026-12-20 08:45:01"
+
+    def test_unchanged_banner_timestamp_price_bar_and_short_tokens(self):
+        for text in (
+            AUTO_MODE_BANNER,
+            "2026-12-20 08:45:01",
+            "price=23470",
+            JSON_BAR_ROW,
+            "LIVE mode F4 L12",
+        ):
+            assert redact_report_text(text) == text

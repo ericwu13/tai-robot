@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import zipfile
 from datetime import datetime
@@ -162,3 +163,190 @@ class TestBuildBugReport:
         )
         assert report is not None
         assert report.files_added == 4  # same as before, subdir ignored
+
+
+# Synthetic IDs/secrets for zip redaction tests. Last-4 groups are unique
+# so a leftover fragment cannot hide in a timestamp or price.
+_RAW_TW = "A123456789"
+_RAW_F = "F1111111112222"
+_RAW_L = "L3333344444"
+_MASK_F = "F***2222"
+_MASK_L = "L***4444"
+_MASK_ACCT = "***6789"
+_ENV_USER = "A123456789"
+_ENV_TAI_PWD = "tai-env-password-xyz"
+_ENV_CAPITAL_PWD = "capital-env-password-xyz"
+_WEBHOOK = (
+    "https://discord.com/api/webhooks/123456789012345678/"
+    "synthetictokenvalue_notreal"
+)
+_SK_KEY = "sk-ant-api03-SYNTHETICKEYVALUE0001"
+_STRATEGY = (
+    "class Leak:\n"
+    f"    user = '{_RAW_TW}'\n"
+    f"    hook = '{_WEBHOOK}'\n"
+    f"    key = '{_SK_KEY}'\n"
+)
+_FAIL_MSG = "[bug_reporter] redaction failed; content omitted"
+
+
+def _secret_bot_dir(tmp_path):
+    d = tmp_path / "TMF1_secret_bot"
+    d.mkdir()
+    (d / "session.json").write_text(
+        '{"strategy": "test", "user": "%s", "acct": "%s", "hook": "%s"}'
+        % (_RAW_TW, _RAW_F, _WEBHOOK),
+        encoding="utf-8",
+    )
+    (d / "decisions.csv").write_text(
+        "time,action,note\n"
+        f"12:00,ENTRY,{_RAW_L} {_MASK_L} {_MASK_ACCT}\n",
+        encoding="utf-8",
+    )
+    (d / "debug.log").write_text(
+        f"login {_RAW_TW} last4 {_MASK_ACCT} acct {_RAW_F} {_MASK_F} "
+        f"pwd {_ENV_TAI_PWD} cap {_ENV_CAPITAL_PWD} key {_SK_KEY}\n",
+        encoding="utf-8",
+    )
+    (d / "notes.txt").write_text("not collected", encoding="utf-8")
+    (d / "bug_report_old.zip").write_bytes(b"old zip")
+    return d
+
+
+def _zip_texts(zip_path):
+    with zipfile.ZipFile(zip_path) as zf:
+        return {name: zf.read(name).decode("utf-8") for name in zf.namelist()}
+
+
+class TestBugReportRedaction:
+    def test_zip_members_redact_ids_and_secrets(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TAI_USER_ID", _ENV_USER)
+        monkeypatch.setenv("TAI_PASSWORD", _ENV_TAI_PWD)
+        monkeypatch.setenv("CAPITAL_API_PASSWORD", _ENV_CAPITAL_PWD)
+        bot_dir = _secret_bot_dir(tmp_path)
+        report = build_bug_report(
+            bot_dir=str(bot_dir),
+            strategy="Test",
+            symbol="TMF00",
+            mode="paper",
+            position=0,
+            strategy_code=_STRATEGY,
+            now=datetime(2026, 3, 25, 13, 30, 0),
+        )
+        assert report is not None
+        members = _zip_texts(report.zip_path)
+        combined = "\n".join(members.values())
+        leaks = (
+            _RAW_TW, _RAW_F, _RAW_L, _MASK_F, _MASK_L, _MASK_ACCT,
+            "6789", "2222", "4444",
+            _ENV_TAI_PWD, _ENV_CAPITAL_PWD, _WEBHOOK, _SK_KEY,
+            "synthetictokenvalue_notreal",
+        )
+        for leak in leaks:
+            assert leak not in combined, f"{leak!r} leaked in zip: {combined}"
+        parsed = json.loads(members["session.json"])
+        assert parsed["strategy"] == "test"
+        assert "strategy_code.py" in members
+
+    def test_source_files_byte_identical_after_build(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TAI_USER_ID", _ENV_USER)
+        monkeypatch.setenv("TAI_PASSWORD", _ENV_TAI_PWD)
+        monkeypatch.setenv("CAPITAL_API_PASSWORD", _ENV_CAPITAL_PWD)
+        bot_dir = _secret_bot_dir(tmp_path)
+        before = {
+            name: (bot_dir / name).read_bytes()
+            for name in os.listdir(bot_dir)
+            if (bot_dir / name).is_file()
+        }
+        report = build_bug_report(
+            bot_dir=str(bot_dir),
+            strategy="Test",
+            symbol="TMF00",
+            mode="paper",
+            position=0,
+            now=datetime(2026, 3, 25, 13, 30, 0),
+        )
+        assert report is not None
+        after_names = [
+            name for name in os.listdir(bot_dir)
+            if (bot_dir / name).is_file() and not name.startswith("bug_report_")
+        ]
+        for name, data in before.items():
+            if name.startswith("bug_report_"):
+                continue
+            assert (bot_dir / name).read_bytes() == data
+        assert set(after_names) == {
+            name for name in before if not name.startswith("bug_report_")
+        }
+
+    def test_member_names_and_count_match_master_collection(self, bot_dir):
+        report = build_bug_report(
+            bot_dir=bot_dir,
+            strategy="SMA Cross",
+            symbol="TMF00",
+            mode="semi_auto",
+            position=1,
+            strategy_code="class MyStrategy: pass",
+            now=datetime(2026, 3, 25, 13, 30, 0),
+        )
+        assert report is not None
+        assert report.files_added == 5
+        with zipfile.ZipFile(report.zip_path) as zf:
+            names = set(zf.namelist())
+        assert names == {
+            "session.json",
+            "decisions.csv",
+            "bars_1m_20260325.csv",
+            "debug.log",
+            "strategy_code.py",
+        }
+
+    def test_invalid_utf8_does_not_crash(self, tmp_path):
+        d = tmp_path / "TMF1_bad_utf8"
+        d.mkdir()
+        (d / "debug.log").write_bytes(b"ok\xff\xfe line\n")
+        report = build_bug_report(
+            bot_dir=str(d),
+            strategy="Test",
+            symbol="TX00",
+            mode="paper",
+            position=0,
+            now=datetime(2026, 3, 25, 13, 30, 0),
+        )
+        assert report is not None
+        with zipfile.ZipFile(report.zip_path) as zf:
+            text = zf.read("debug.log").decode("utf-8")
+        assert "ok" in text
+        assert "line" in text
+
+    def test_redaction_failure_omits_raw_bytes(self, tmp_path, monkeypatch):
+        d = tmp_path / "TMF1_fail_closed"
+        d.mkdir()
+        raw = f"SECRETLEAK {_RAW_TW} {_RAW_F}\n"
+        (d / "debug.log").write_text(raw, encoding="utf-8")
+
+        def _boom(text, extra_secrets=()):
+            raise RuntimeError("synthetic redaction failure")
+
+        monkeypatch.setattr(
+            "src.live.bug_reporter.redact_report_text", _boom)
+        report = build_bug_report(
+            bot_dir=str(d),
+            strategy="Test",
+            symbol="TX00",
+            mode="paper",
+            position=0,
+            strategy_code=f"password = '{_ENV_TAI_PWD}'",
+            now=datetime(2026, 3, 25, 13, 30, 0),
+        )
+        assert report is not None
+        assert report.files_added == 2
+        members = _zip_texts(report.zip_path)
+        assert members["debug.log"] == _FAIL_MSG
+        assert members["strategy_code.py"] == _FAIL_MSG
+        combined = "\n".join(members.values())
+        assert "SECRETLEAK" not in combined
+        assert _RAW_TW not in combined
+        assert _RAW_F not in combined
+        assert _ENV_TAI_PWD not in combined
+        assert raw not in combined
