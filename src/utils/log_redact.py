@@ -117,9 +117,11 @@ _RE_REPORT_KV_SECRET = re.compile(
     r"([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}&]+)"
 )
 _RE_REPORT_LONG_TOKEN = re.compile(r"[A-Za-z0-9._\-]{50,}")
-_RE_REPORT_MASKED_LF = re.compile(r"\b([LF])\*{3}\d{4}\b")
+# ASCII alnum lookaround, not \b: CJK letters are \w in Python re, so \b
+# never matches between a Chinese character and F/L (e.g. 錯誤F123456789).
+_RE_REPORT_MASKED_LF = re.compile(r"(?<![A-Za-z0-9])([LF])\*{3}\d{4}(?!\d)")
 _RE_REPORT_LAST4_MASK = re.compile(r"\*{3,}\d{4}(?!\d)")
-_RE_REPORT_RAW_LF = re.compile(r"\b([LF])\d{5,}\b")
+_RE_REPORT_RAW_LF = re.compile(r"(?<![A-Za-z0-9])([LF])\d{5,}(?!\d)")
 _RE_REPORT_TW_ID = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][1289]\d{8}(?!\d)")
 _RE_REPORT_SNOWFLAKE = re.compile(r"(?<!\d)\d{17,20}(?!\d)")
 

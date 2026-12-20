@@ -350,3 +350,25 @@ class TestBugReportRedaction:
         assert _RAW_F not in combined
         assert _ENV_TAI_PWD not in combined
         assert raw not in combined
+
+    def test_cjk_adjacent_futures_id_redacted_in_zip(self, tmp_path):
+        d = tmp_path / "TMF1_cjk_id"
+        d.mkdir()
+        (d / "debug.log").write_text(
+            "999,系統發生錯誤F123456789-7654321\n",
+            encoding="utf-8",
+        )
+        report = build_bug_report(
+            bot_dir=str(d),
+            strategy="Test",
+            symbol="TX00",
+            mode="paper",
+            position=0,
+            now=datetime(2026, 3, 25, 13, 30, 0),
+        )
+        assert report is not None
+        members = _zip_texts(report.zip_path)
+        text = members["debug.log"]
+        assert "F123456789" not in text
+        assert "6789" not in text
+        assert "F***" in text

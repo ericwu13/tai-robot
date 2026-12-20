@@ -330,3 +330,24 @@ class TestRedactReportText:
             "LIVE mode F4 L12",
         ):
             assert redact_report_text(text) == text
+
+    def test_cjk_adjacent_lf_ids_are_redacted(self):
+        """Python \\b does not fire between CJK and F/L; ASCII lookaround must."""
+        raw_f = redact_report_text("999,系統發生錯誤F123456789-7654321")
+        assert "F123456789" not in raw_f
+        assert "6789" not in raw_f
+        assert "F***" in raw_f
+        assert raw_f == "999,系統發生錯誤F***-7654321"
+
+        raw_l = redact_report_text("帳號L987654321")
+        assert "L987654321" not in raw_l
+        assert "4321" not in raw_l
+        assert raw_l == "帳號L***"
+
+        masked = redact_report_text("系統F***1234")
+        assert "1234" not in masked
+        assert masked == "系統F***"
+
+    def test_ascii_prefixed_and_short_cjk_tokens_stay_intact(self):
+        for text in ("AF123456", "系統F4", "L12"):
+            assert redact_report_text(text) == text
