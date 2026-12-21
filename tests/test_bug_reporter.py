@@ -355,7 +355,7 @@ class TestBugReportRedaction:
         d = tmp_path / "TMF1_cjk_id"
         d.mkdir()
         (d / "debug.log").write_text(
-            "999,系統發生錯誤F123456789-7654321\n"
+            "999,系統發生錯誤F020000-7654321\n"
             "2315551234567,TF,N,N,F020000,7654321,BNIDD,TW,TMF2026\n",
             encoding="utf-8",
         )
@@ -370,8 +370,8 @@ class TestBugReportRedaction:
         assert report is not None
         members = _zip_texts(report.zip_path)
         text = members["debug.log"]
-        assert "F123456789" not in text
-        assert "6789" not in text
+        assert "F020000" not in text
+        assert "0000" not in text
         assert "7654321" not in text
         assert "4321" not in text
         assert "F***" in text

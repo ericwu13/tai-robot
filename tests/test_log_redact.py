@@ -333,9 +333,9 @@ class TestRedactReportText:
 
     def test_cjk_adjacent_lf_ids_are_redacted(self):
         """Python \\b does not fire between CJK and F/L; ASCII lookaround must."""
-        raw_f = redact_report_text("999,系統發生錯誤F123456789-7654321")
-        assert "F123456789" not in raw_f
-        assert "6789" not in raw_f
+        raw_f = redact_report_text("999,系統發生錯誤F020000-7654321")
+        assert "F020000" not in raw_f
+        assert "0000" not in raw_f
         assert "7654321" not in raw_f
         assert "4321" not in raw_f
         assert "F***" in raw_f
@@ -390,3 +390,26 @@ class TestRedactReportText:
         assert parts[5] == "***"
         assert parts[6:] == ["BNIDD", "TW", "TMF2026"]
         assert out.count(",") == raw.count(",")
+
+    def test_onnewdata_field5_account_redacted_of_os_ts_and_plain_mask(self):
+        cases = (
+            (",OF,N,N,F020000,7654321,BNIDD,", ",OF,N,N,F***,***,BNIDD,"),
+            (",OS,N,N,F020000,7654321,BNIDD,", ",OS,N,N,F***,***,BNIDD,"),
+            (",TS,N,N,***,7654321,BNIDD,", ",TS,N,N,***,***,BNIDD,"),
+        )
+        for raw, expected in cases:
+            out = redact_report_text(raw)
+            assert "7654321" not in out
+            assert "4321" not in out
+            assert out == expected
+            assert out.count(",") == raw.count(",")
+
+    def test_bare_account_patterns_five_digit_minimum(self):
+        assert redact_report_text("999,系統發生錯誤F020000-12345") == (
+            "999,系統發生錯誤F***-***")
+        assert redact_report_text("999,系統發生錯誤F020000-1234") == (
+            "999,系統發生錯誤F***-1234")
+        assert redact_report_text(",TF,N,N,F020000,12345,BNIDD,") == (
+            ",TF,N,N,F***,***,BNIDD,")
+        assert redact_report_text(",TF,N,N,F020000,1234,BNIDD,") == (
+            ",TF,N,N,F***,1234,BNIDD,")
