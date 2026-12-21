@@ -12,6 +12,21 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from src.utils.log_redact import redact_report_text
+
+_REDACTION_FAILED = "[bug_reporter] redaction failed; content omitted"
+_ENV_SECRET_KEYS = ("TAI_USER_ID", "TAI_PASSWORD", "CAPITAL_API_PASSWORD")
+
+
+def _extra_secrets_from_env() -> tuple[str, ...]:
+    """Read-only env secrets for bug-report redaction. Never reads settings.yaml."""
+    secrets: list[str] = []
+    for key in _ENV_SECRET_KEYS:
+        value = os.environ.get(key)
+        if value:
+            secrets.append(value)
+    return tuple(secrets)
+
 
 @dataclass
 class BugReport:
@@ -51,7 +66,9 @@ def build_bug_report(
         os.makedirs("data", exist_ok=True)
         zip_path = os.path.join("data", f"bug_report_{ts}.zip")
 
-    # Collect files into zip
+    # Collect files into zip. Source files are read-only; redaction is
+    # fail-closed so a read/decode/redact error never copies raw bytes.
+    extra_secrets = _extra_secrets_from_env()
     files_added = 0
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         if bot_dir and os.path.isdir(bot_dir):
@@ -60,11 +77,29 @@ def build_bug_report(
                 if not os.path.isfile(fpath):
                     continue
                 if fname.endswith((".log", ".csv", ".json")) and not fname.startswith("bug_report"):
-                    zf.write(fpath, fname)
+                    try:
+                        with open(fpath, "rb") as src:
+                            raw = src.read()
+                        text = raw.decode("utf-8", errors="replace")
+                        redacted = redact_report_text(
+                            text, extra_secrets=extra_secrets)
+                        zi = zipfile.ZipInfo.from_file(fpath, fname)
+                        zi.compress_type = zipfile.ZIP_DEFLATED
+                        zf.writestr(zi, redacted.encode("utf-8"))
+                    except Exception:
+                        zf.writestr(
+                            fname,
+                            _REDACTION_FAILED,
+                        )
                     files_added += 1
 
         if strategy_code:
-            zf.writestr("strategy_code.py", strategy_code)
+            try:
+                redacted_code = redact_report_text(
+                    strategy_code, extra_secrets=extra_secrets)
+            except Exception:
+                redacted_code = _REDACTION_FAILED
+            zf.writestr("strategy_code.py", redacted_code)
             files_added += 1
 
     if files_added == 0:

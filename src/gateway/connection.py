@@ -90,7 +90,7 @@ class ConnectionManager:
         cred = self._config.credentials
         password = cred.get_password()
 
-        logger.info("Logging in as %s (authority_flag=%d)...", cred.user_id, cred.authority_flag)
+        logger.info("Logging in (authority_flag=%d)...", cred.authority_flag)
         result = sk.Login(cred.user_id, password, cred.authority_flag)
 
         if result.Code != 0:
@@ -99,15 +99,14 @@ class ConnectionManager:
 
         self._login_result = result
         self._login_id = cred.user_id
-        logger.info("Login successful. TF accounts: %s",
-                     [a.FullAccount for a in result.TFAccounts])
+        logger.info("Login successful. TF accounts: %d", len(result.TFAccounts))
 
         # Auto-fill account config if empty
         acct = self._config.account
         if not acct.branch and result.TFAccounts:
             acct.branch = result.TFAccounts[0].Branch
             acct.account = result.TFAccounts[0].Account
-            logger.info("Auto-selected account: %s", acct.full_account)
+            logger.info("Auto-selected futures account.")
 
     def connect_services(self) -> None:
         """Steps 2-6: Connect reply, quote, proxy order services and load commodities."""
@@ -157,7 +156,7 @@ class ConnectionManager:
     def _on_connection(self, login_id: str, code: int) -> None:
         """DLL callback for connection status changes."""
         status = CONNECTION_STATUS.get(code, f"unknown({code})")
-        logger.info("Connection event: login_id=%s, status=%s", login_id, status)
+        logger.info("Connection event: status=%s", status)
 
         self._event_bus.publish(Event(
             type=EventType.CONNECTION_STATUS,
