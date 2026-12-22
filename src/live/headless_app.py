@@ -466,7 +466,10 @@ class DeployDriver(_Driver):
         if isinstance(outcome, RestartDecision) and not halted:
             self._begin_degraded_restart(outcome)
         elif isinstance(outcome, RestartDecision) and halted:
-            self._alert_restart_skipped(AlertOnly(outcome.session_key, "halted"))
+            skipped = self._restart_policy_or_new()._alert_once(
+                outcome.session_key, "halted")
+            if isinstance(skipped, AlertOnly):
+                self._alert_restart_skipped(skipped)
         elif isinstance(outcome, AlertOnly):
             self._alert_restart_skipped(outcome)
         else:

@@ -831,5 +831,9 @@ def test_single_bot_already_restarted_halts_and_does_not_spawn_next_session(
         minutes_left_fn=lambda _symbol=None: 100,
     )
     driver._poll_once()
+    driver._poll_once()
     assert driver._pending_restart_cmd is None
     assert app._trading_guard.halted is True
+    halted_skips = [
+        note for note in driver._discord.skipped if note.get("reason") == "halted"]
+    assert len(halted_skips) == 1
