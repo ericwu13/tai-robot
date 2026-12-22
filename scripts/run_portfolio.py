@@ -203,7 +203,14 @@ def portfolio_fill_poll_query(
     if not (com_available and broker is not None and futures_account):
         return None
     gen = monitor.begin_oi_query()
-    broker.get_open_interest(user_id, futures_account, 1)
+    code = broker.get_open_interest(user_id, futures_account, 1)
+    try:
+        import run_backtest as rb
+        app = getattr(rb, "_app", None)
+        if app is not None:
+            rb._maybe_note_sk_return(app, "GetOpenInterestGW", code)
+    except Exception:
+        pass
     return gen
 
 
@@ -465,6 +472,7 @@ def query_portfolio_open_interest(app) -> str:
         monitor.begin_oi_query()
         code = rb._broker.get_open_interest(user_id, account, 1)
         rb._log(f"[PORTFOLIO] Pre-start GetOpenInterestGW: code={code}")
+        rb._maybe_note_sk_return(app, "GetOpenInterestGW", code)
         if open_interest_query_rejected(code):
             rb._log(
                 f"[PORTFOLIO] Pre-start GetOpenInterestGW rejected: code={code} "
@@ -473,12 +481,14 @@ def query_portfolio_open_interest(app) -> str:
             monitor.begin_oi_query()
             code = rb._broker.get_open_interest(user_id, account, 1)
             rb._log(f"[PORTFOLIO] Pre-start GetOpenInterestGW retry: code={code}")
+            rb._maybe_note_sk_return(app, "GetOpenInterestGW", code)
         if open_interest_query_rejected(code):
             return f"pre-start GetOpenInterestGW code={code} — real position UNKNOWN"
     except Exception as exc:
         return f"pre-start position check failed: [{type(exc).__name__}] {exc}"
     try:
-        rb._broker.get_future_rights(user_id, account, 1)  # 1=TWD
+        rights_code = rb._broker.get_future_rights(user_id, account, 1)  # 1=TWD
+        rb._maybe_note_sk_return(app, "GetFutureRights", rights_code)
     except Exception as exc:
         rb._log(f"[PORTFOLIO] Pre-start GetFutureRights error: {exc}")
     app._wait_oi_snapshot_blocking(pump=_pump_pre_start_oi)
@@ -1055,6 +1065,8 @@ def portfolio_link_state(app, coord, mode: str) -> dict | None:
     snap = host.snapshot()
     snap["mode"] = "REAL" if mode == "auto" else "paper"
     snap["position_open"] = int(coord.current_real_net_qty) != 0
+    snap["auth_expired"] = bool(getattr(app, "_auth_expired", False))
+    snap["auth_expired_code"] = getattr(app, "_auth_expired_code", None)
     return snap
 
 
@@ -1319,6 +1331,10 @@ def place_portfolio_net_order(
         rb._log("[PORTFOLIO] Order skipped: COM or futures account unavailable")
         _decline("no_com", "COM 或期貨帳號不可用 COM or futures account unavailable")
         return None
+    app = getattr(rb, "_app", None)
+    if app is not None and getattr(app, "_auth_expired", False):
+        rb._log("[PORTFOLIO] Order skipped: SKCOM auth expired")
+        return None
     order_symbol = rb.resolve_order_symbol(intent.symbol)
     rights = getattr(account_monitor, "rights", None) if account_monitor is not None else None
     if not intent.is_risk_reducing and rights:
@@ -1355,7 +1371,13 @@ def place_portfolio_net_order(
             f"[PORTFOLIO ORDER] {intent.buy_sell} x{o_order.nQty} {o_order.bstrStockNo} "
             f"code={code} msg={msg}"
         )
+        auth_hit = False
+        if app is not None:
+            auth_hit = rb._maybe_note_sk_return(
+                app, "SendFutureOrderCLR", code, msg)
         if code != 0:
+            if auth_hit:
+                return None
             try:
                 err = rb._return_code_text(code)
             except Exception:
@@ -1943,6 +1965,20 @@ def _run_live_single_skcom(
         spawned = spawn_portfolio_replacement(cmd, str(opts["state_dir"]))
         if spawned:
             code = spawned
+            if getattr(app, "_auth_expired", False):
+                fail = getattr(app, "_fail_closed_auth_expired", None)
+                if callable(fail):
+                    fail("spawn_failed")
+                else:
+                    try:
+                        if not coord.guard.halted:
+                            coord.guard.on_position_unknown(
+                                "auth_expired spawn_failed")
+                        coord.persist_state()
+                    except Exception as exc:
+                        rb._log(
+                            f"[PORTFOLIO] auth-expiry spawn-fail halt failed: "
+                            f"[{type(exc).__name__}] {exc}")
     return code
 
 

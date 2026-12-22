@@ -56,6 +56,7 @@ _HELD_SLOTS: dict[str, int] = {}
 @dataclass(frozen=True)
 class RestartDecision:
     session_key: str
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -302,7 +303,8 @@ class DegradedRestartPolicy:
 
     def observe_app(self, app, *, bot_dir: str):
         now = float(self._now())
-        if not _snapshot_degraded(app):
+        auth_expired = bool(getattr(app, "_auth_expired", False))
+        if not auth_expired and not _snapshot_degraded(app):
             self.degraded_open_since = None
             return Noop("not_degraded")
         session_key = self._session_for(self._now_dt())
@@ -321,21 +323,22 @@ class DegradedRestartPolicy:
                 or mins_left <= MIN_MINUTES_LEFT_FOR_RESTART):
             self.degraded_open_since = None
             return Noop("closed_or_near_close")
-        fresh = _fresh_tick_at(app)
-        if (self.degraded_open_since is not None
-                and fresh > self.degraded_open_since):
-            # A tick after the clock started means the quote is alive,
-            # even if the link machine is still DEGRADED (reply-only).
-            # Do not re-arm in this same call: the next poll starts a
-            # new 300s wait, so the open after an overnight DEGRADED
-            # cannot restart on the first tick.
-            self.degraded_open_since = None
-            return Noop("fresh_tick")
-        if self.degraded_open_since is None:
-            self.degraded_open_since = now
-            return Noop("clock_started")
-        if now - self.degraded_open_since < self.restart_after_s:
-            return Noop("waiting")
+        if not auth_expired:
+            fresh = _fresh_tick_at(app)
+            if (self.degraded_open_since is not None
+                    and fresh > self.degraded_open_since):
+                # A tick after the clock started means the quote is alive,
+                # even if the link machine is still DEGRADED (reply-only).
+                # Do not re-arm in this same call: the next poll starts a
+                # new 300s wait, so the open after an overnight DEGRADED
+                # cannot restart on the first tick.
+                self.degraded_open_since = None
+                return Noop("fresh_tick")
+            if self.degraded_open_since is None:
+                self.degraded_open_since = now
+                return Noop("clock_started")
+            if now - self.degraded_open_since < self.restart_after_s:
+                return Noop("waiting")
         if _fill_is_pending(app):
             return Defer("fill_pending")
         mode = str(getattr(app, "_trading_mode", "") or "")
@@ -347,6 +350,11 @@ class DegradedRestartPolicy:
         recorded = load_auto_restart(bot_dir)
         if recorded is not None and recorded.get("session_key") == session_key:
             return self._alert_once(session_key, "already_restarted")
+        if auth_expired:
+            # Quote ticks can still be fresh and IsConnectedByID can stay 1
+            # after SKOrderLib's token expires (issue #483). Skip the
+            # quote-zombie wait; keep every other restart guard.
+            return RestartDecision(session_key, reason="auth_expired_507")
         return RestartDecision(session_key)
 
     def _alert_once(self, session_key: str, reason: str):

@@ -1,10 +1,11 @@
 """Portfolio quote-zombie restart. The per-bot policy is used as-is.
 
-``DegradedRestartPolicy`` is not modified. This module only adds the
-coordinator's pending order and halt, then the same save / command /
-relogin-slot / recovery notify the headless bot uses. A halt alerts
-once and does not spawn. The command never adds ``--allow-unknown-position``,
-``--clear-halt``, or ``--confirm-net``.
+This module adds the coordinator's pending order and halt, then the same
+save / command / relogin-slot / recovery notify the headless bot uses.
+A halt alerts once and does not spawn. Auth-expiry (#483) reuses the
+same once-per-session keep-position path; if that restart is not
+eligible the coordinator halt is persisted. The command never adds
+``--allow-unknown-position``, ``--clear-halt``, or ``--confirm-net``.
 """
 
 from __future__ import annotations
@@ -141,10 +142,52 @@ def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
         save_auto_restart(state_dir, outcome.session_key, old_pid=os.getpid())
         notify_restart_starting(coord, mode, outcome.session_key)
         app._pending_restart_cmd = cmd
+        _flush_auth_discord()
         driver.finish(EXIT_OK, "degraded auto-restart")
         return
     if isinstance(outcome, AlertOnly):
         notify_restart_skipped(mode, outcome.session_key, outcome.reason)
+    if (getattr(app, "_auth_expired", False)
+            and not isinstance(outcome, (RestartDecision, Defer))):
+        fail = getattr(app, "_fail_closed_auth_expired", None)
+        reason = str(getattr(outcome, "reason", "") or "restart_ineligible")
+        if callable(fail):
+            fail(reason)
+        else:
+            _fail_closed_portfolio_auth(coord, reason)
+
+
+def _flush_auth_discord() -> None:
+    import run_backtest as rb
+    discord = getattr(rb, "_discord", None)
+    flush = getattr(discord, "flush", None)
+    if not callable(flush):
+        return
+    try:
+        from src.live.discord_notify import FLUSH_EXIT_TIMEOUT_S
+        flush(FLUSH_EXIT_TIMEOUT_S)
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] auth-expiry discord flush failed: "
+                f"[{type(exc).__name__}] {exc}")
+
+
+def _fail_closed_portfolio_auth(coord, reason: str) -> None:
+    """Persist the coordinator halt after an auth-expiry restart is refused."""
+    import run_backtest as rb
+
+    halt_reason = (
+        f"auth_expired code={getattr(coord, '_auth_expired_code', '')} "
+        f"({reason})"
+    )
+    if not getattr(coord.guard, "halted", False):
+        coord.guard.on_position_unknown(halt_reason)
+    try:
+        coord.persist_state()
+    except Exception as exc:
+        rb._log(f"[PORTFOLIO] auth-expiry halt persist failed: "
+                f"[{type(exc).__name__}] {exc}")
+    rb._log(f"[PORTFOLIO] auth-expiry fail-closed: {halt_reason}")
+    _flush_auth_discord()
 
 
 def on_portfolio_ticks_live(app, symbol: str) -> None:
@@ -252,4 +295,5 @@ def spawn_portfolio_replacement(cmd: list[str], state_dir: str):
         rb._log(f"[PORTFOLIO] spawn failed: [{type(exc).__name__}] {exc}")
         return EXIT_BOT_STOPPED
     rb._log(f"[PORTFOLIO] spawned replacement pid={proc.pid}")
+    _flush_auth_discord()
     return EXIT_OK

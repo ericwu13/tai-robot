@@ -1700,6 +1700,14 @@ class PortfolioCoordinator:
     def _dispatch_intent(self, intent: NetOrderIntent, moment: datetime) -> NetOrderIntent | None:
         """Send one net order. An accept is not a fill unless the executor says so."""
         seq_no = ""
+        if getattr(self, "_auth_expired", False):
+            self._stats["blocked_orders"] += 1
+            self._emit(
+                "on_status",
+                "[PORTFOLIO] Executor declined net order: SKCOM auth expired",
+            )
+            self.persist_state(now=moment)
+            return None
         if self.execution_mode == "auto" and self._executor is not None:
             res_seq, simulate = self._send_to_executor(intent)
             if not res_seq:
