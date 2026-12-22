@@ -337,7 +337,10 @@ def test_glossary_english_and_no_today_word():
         assert zv in zh_to_en, zv
         assert zh_to_en[zv] == ev
     assert "今日" not in html
-    assert "Today" not in html
+    # Real Book range "Today" is the current TAIFEX trading day from the
+    # backend, not the viewer's calendar date. No other Today label.
+    assert html.count("Today") == 1
+    assert '"rb.range_today": "Today"' in html
 
 
 def test_every_t_and_data_i18n_key_exists():
