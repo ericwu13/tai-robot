@@ -35,7 +35,8 @@ import run_backtest as rb
 from src.backtest.report import export_trades_csv, format_report
 from src.live.deploy_request import DeployRequest
 from src.live.degraded_restart import (
-    AlertOnly, Defer, DegradedRestartPolicy, RestartDecision, save_auto_restart,
+    AlertOnly, Defer, DegradedRestartPolicy, RestartDecision,
+    auth_restart_refused, save_auto_restart,
 )
 from src.live.headless import (
     EXIT_BACKTEST_FAILED, EXIT_BOT_STOPPED, EXIT_DEPLOY_REFUSED, EXIT_LOGIN,
@@ -458,14 +459,16 @@ class DeployDriver(_Driver):
             return
         outcome = self._restart_policy_or_new().observe_app(
             app, bot_dir=self.bot_dir)
-        if isinstance(outcome, RestartDecision):
+        halted = bool(getattr(getattr(app, "_trading_guard", None), "halted", False))
+        if isinstance(outcome, RestartDecision) and not halted:
             self._begin_degraded_restart(outcome)
+        elif isinstance(outcome, RestartDecision) and halted:
+            self._alert_restart_skipped(AlertOnly(outcome.session_key, "halted"))
         elif isinstance(outcome, AlertOnly):
             self._alert_restart_skipped(outcome)
         else:
             self._log_restart_outcome(outcome)
-        if (getattr(app, "_auth_expired", False)
-                and not isinstance(outcome, (RestartDecision, Defer))):
+        if getattr(app, "_auth_expired", False) and auth_restart_refused(outcome):
             fail = getattr(app, "_fail_closed_auth_expired", None)
             if callable(fail):
                 fail(str(getattr(outcome, "reason", "") or "restart_ineligible"))

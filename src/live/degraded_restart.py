@@ -80,6 +80,19 @@ class Noop:
     reason: str = ""
 
 
+def auth_restart_refused(outcome) -> bool:
+    """True when an auth-expiry restart is refused, not merely waiting.
+
+    A closed market waits for the next open. Fill-pending defers. A
+    near-close skip, a spent budget, or a non-restartable mode fail-closes.
+    """
+    if isinstance(outcome, (RestartDecision, Defer)):
+        return False
+    if isinstance(outcome, Noop) and outcome.reason in ("closed", "not_degraded", ""):
+        return False
+    return True
+
+
 def _taipei_now() -> datetime:
     return datetime.now(_TZ_TAIPEI)
 
@@ -362,9 +375,10 @@ class DegradedRestartPolicy:
             and mins_left > 0
             and holding_open_position(app)
         )
-        if (session_key is None or mins_left is None
-                or (mins_left <= MIN_MINUTES_LEFT_FOR_RESTART
-                    and not auth_near_close_ok)):
+        if session_key is None or mins_left is None or mins_left <= 0:
+            self.degraded_open_since = None
+            return Noop("closed")
+        if mins_left <= MIN_MINUTES_LEFT_FOR_RESTART and not auth_near_close_ok:
             self.degraded_open_since = None
             return Noop("closed_or_near_close")
         if not auth_expired:

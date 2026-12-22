@@ -152,8 +152,8 @@ def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
         return
     if isinstance(outcome, AlertOnly):
         notify_restart_skipped(mode, outcome.session_key, outcome.reason)
-    if (getattr(app, "_auth_expired", False)
-            and not isinstance(outcome, (RestartDecision, Defer))):
+    from src.live.degraded_restart import auth_restart_refused
+    if getattr(app, "_auth_expired", False) and auth_restart_refused(outcome):
         fail = getattr(app, "_fail_closed_auth_expired", None)
         reason = str(getattr(outcome, "reason", "") or "restart_ineligible")
         if callable(fail):

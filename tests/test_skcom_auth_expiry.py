@@ -483,6 +483,8 @@ def test_auth_expired_near_close_restarts_only_when_holding(tmp_path):
     still_open = _app_view_auth(fresh=clock.now, position_size=1)
     closed = policy.observe_app(still_open, bot_dir=str(tmp_path / "closed"))
     assert isinstance(closed, dr.Noop)
+    assert closed.reason == "closed"
+    assert dr.auth_restart_refused(closed) is False
 
 
 def test_non_auth_degraded_restart_still_skips_near_close(tmp_path):
@@ -632,6 +634,25 @@ def _app_view_auth(*, fresh, fill_pending=False, position_size=0):
         _tick_watchdog=SimpleNamespace(order_symbol="TM0000"),
         _portfolio_coord=None,
     )
+
+
+def test_auth_expiry_while_market_closed_waits_instead_of_halting(
+        tmp_path, monkeypatch):
+    runner = _runner(tmp_path, "auto")
+    app, _discord = _headless_app(monkeypatch, runner, "auto")
+    driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto", size=1, confirmed=True)
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    app._last_fresh_tick_at = 1_700_000_100.0
+    driver._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: None,
+        minutes_left_fn=lambda _symbol=None: None,
+    )
+    driver._poll_once()
+    assert driver._pending_restart_cmd is None
+    assert app._trading_guard.halted is False
+    assert app._trading_guard.real_entry_confirmed is True
 
 
 def test_single_bot_resume_flattens_inside_session_end_window_without_new_bar(
