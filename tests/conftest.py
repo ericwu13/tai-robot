@@ -25,6 +25,8 @@ def _isolate_ai_usage_log(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("TAI_EVO_GRID_SLOT", str(slot_dir / "evo_grid.slot"))
     # TAIFEX margin cache (src/live/margin_table.py) stays off data/ too.
     monkeypatch.setenv("TAI_MARGIN_CACHE", str(tmp_path / "taifex_margin.json"))
+    # Futures balance snapshot (src/live/account_balance.py) stays off data/.
+    monkeypatch.setenv("TAI_ACCOUNT_BALANCE", str(tmp_path / "account_balance.json"))
     # Reset the one-time stderr notice so each test starts from a clean state.
     from src.ai import chat_client as _cc
     monkeypatch.setattr(_cc, "_usage_log_notified", False)

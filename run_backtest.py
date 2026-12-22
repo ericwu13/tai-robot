@@ -134,6 +134,7 @@ from src.live.account_monitor import (
     OI_QUERY_MIN_INTERVAL_S, open_interest_query_rejected,
     sleep_open_interest_interval, wait_open_interest_spacing,
 )
+from src.live.account_balance import persist_from_rights as _persist_account_balance
 from src.live.connection_monitor import ConnectionMonitor
 from src.live.broker_port import DEFAULT_BROKER_MODE, require_inprocess
 from src.live.com_broker_port import ComBrokerPort
@@ -2198,6 +2199,14 @@ class BacktestApp:
                             self._equity_refresh_retry_at = None
                             self._apply_link_gate()
                     _log(f"權益數 FutureRights: {_redact_future_rights(data)}")
+                    # Dashboard snapshot only. Runs after update_pnl and
+                    # the entry-hold release; persist_from_rights never
+                    # raises, and this guard keeps a future bug off the
+                    # UI queue.
+                    try:
+                        _persist_account_balance(parsed)
+                    except Exception:
+                        pass
                 elif kind == "new_data":
                     try:
                         self._on_new_data(data)
