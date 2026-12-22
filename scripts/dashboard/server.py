@@ -9,6 +9,8 @@ Serves one page plus two JSON endpoints built from ``snapshot``:
     GET /api/portfolio           實單帳本: the coordinator's account net, guard
                                  and broker orders joined to sleeve legs
                                  (available: false on a per-bot install)
+    GET /api/account             futures equity and available balance from
+                                 the last valid GetFutureRights snapshot
     GET /api/bot?id=<dir>        one bot: trades, decisions, log, regime
     GET /api/bars?id=<dir>[&before=YYYYMMDD|&after=YYYYMMDD][&days=N]
                                  stitched 1-min candles + trade markers
@@ -74,8 +76,8 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from scripts.dashboard import (  # noqa: E402
-    chips_trend, control, news_feed, news_pulse, news_trend, pnl_history, position_log_view,
-    real_book, snapshot, workflows)
+    account_balance, chips_trend, control, news_feed, news_pulse, news_trend,
+    pnl_history, position_log_view, real_book, snapshot, workflows)
 from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
@@ -315,6 +317,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif url.path == "/api/portfolio":
                 body = self.cache.get("portfolio", lambda: _json(
                     real_book.real_book(now_tpe(), self.base_dir)))
+                self._send(200, body, "application/json; charset=utf-8")
+            elif url.path == "/api/account":
+                body = self.cache.get("account", lambda: _json(
+                    account_balance.read_account_balance(
+                        now_tpe(), self.base_dir)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/bot":
                 bot_id = (query.get("id") or [""])[0]

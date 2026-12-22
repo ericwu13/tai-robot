@@ -329,6 +329,9 @@ details.pnl[open] > summary::before { content: "▾"; }
 .pnl-opts { padding: 0 2px 6px; }
 .filter-chip { display: inline-flex; gap: 6px; align-items: center; padding: 1px 8px; border-radius: 6px;
   background: var(--ok-bg); color: var(--ok); font-size: 12px; font-weight: 700; cursor: pointer; }
+/* Futures account balance, shown beside 實單帳本 even when the book is empty. */
+.acct-head { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; font-weight: 400; }
+.acct-head b { font-variant-numeric: tabular-nums; }
 /* 實單帳本. 對沖 is information, not P&L or a fault: blue. */
 .rb-head { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; font-weight: 400; }
 .rb-head b { font-variant-numeric: tabular-nums; }
@@ -395,6 +398,10 @@ details.pnl[open] > summary::before { content: "▾"; }
 
   <section id="fleet-view">
     <div class="tiles" id="tiles"></div>
+    <div class="panel" id="acct-box" style="margin-bottom:16px">
+      <div class="section-title"><span data-i18n="acct.title"></span>
+        <span class="acct-head" id="acct-head"></span></div>
+    </div>
     <details class="panel pnl" id="rb-box" open hidden style="margin-bottom:16px">
       <summary class="section-title"><span data-i18n="rb.title"></span>
         <span class="rb-head" id="rb-head"></span></summary>
@@ -686,6 +693,12 @@ function t(key, params) {
 }
 const I18N = {
   zh: {
+    "acct.title": "期貨帳戶餘額",
+    "acct.equity": "權益數",
+    "acct.available": "可用餘額",
+    "acct.updated": "更新 {p0}",
+    "acct.stale": "資料過舊",
+    "acct.unavailable": "無法取得",
     "rb.title": "實單帳本（券商帳戶）",
     "rb.mode": "帳本模式",
     "rb.net_now": "帳戶淨部位",
@@ -1317,6 +1330,12 @@ const I18N = {
     "pnl.pct": "（{p0}%）",
   },
   en: {
+    "acct.title": "Futures account balance",
+    "acct.equity": "Equity",
+    "acct.available": "Available",
+    "acct.updated": "Updated {p0}",
+    "acct.stale": "Stale",
+    "acct.unavailable": "Unavailable",
     "rb.title": "Real broker book (account)",
     "rb.mode": "Book mode",
     "rb.net_now": "Account net",
@@ -2075,6 +2094,21 @@ function el(tag, props, ...kids) {
   return n;
 }
 const fmtInt = (v) => Number(v).toLocaleString("zh-TW");
+const ACCT_STALE_S = 180;
+function accountBalanceState(payload, nowMs) {
+  if (!payload || payload.status === "unavailable") return { status: "unavailable" };
+  const equity = payload.equity, available = payload.available;
+  const updated = payload.updated_at;
+  if (typeof equity !== "number" || typeof available !== "number"
+      || !Number.isFinite(equity) || !Number.isFinite(available)
+      || typeof updated !== "string" || !updated) {
+    return { status: "unavailable" };
+  }
+  const at = Date.parse(updated);
+  if (!Number.isFinite(at)) return { status: "unavailable" };
+  const age = (nowMs - at) / 1000;
+  return { status: age > ACCT_STALE_S ? "stale" : "fresh", equity, available, updated_at: updated };
+}
 function money(v) {
   if (v === null || v === undefined) return el("span", { class: "muted" }, "—");
   const cls = v > 0 ? "up" : v < 0 ? "down" : "muted";
@@ -2443,7 +2477,7 @@ const App = {
   equityChart: null, equity: null, band: null, iv: 60, fitNext: true,
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
-  pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false,
+  pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, balance: null,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -2552,13 +2586,14 @@ const App = {
     try {
       // The book is optional: a failed /api/portfolio must not raise the
       // connection banner or blank the fleet; a failed poll keeps the last book.
-      const [fleet, book] = await Promise.all([this.getJson("/api/fleet"),
-        this.current ? Promise.resolve(this.book) : this.getJson("/api/portfolio").catch(() => this.book)]);
-      this.fleet = fleet; this.book = book;
+      const [fleet, book, balance] = await Promise.all([this.getJson("/api/fleet"),
+        this.current ? Promise.resolve(this.book) : this.getJson("/api/portfolio").catch(() => this.book),
+        this.getJson("/api/account").catch(() => this.balance)]);
+      this.fleet = fleet; this.book = book; this.balance = balance;
       this.lastOk = Date.now();
       $("banner").classList.remove("show");
       this.renderHeader();
-      if (!this.current) { this.renderFleet(); this.renderBook(); }
+      if (!this.current) { this.renderFleet(); this.renderBook(); this.renderBalance(); }
     } catch (e) {
       $("banner").classList.add("show");
     }
@@ -2731,6 +2766,28 @@ const App = {
       );
       return tr;
     }));
+  },
+
+  // ── Futures account balance ──
+  // Equity and available from the last valid GetFutureRights snapshot.
+  // Shown even when 實單帳本 has no data. Age is re-checked on a timer
+  // so a page left open still flips from fresh to stale.
+  renderBalance() {
+    const box = $("acct-head");
+    if (!box) return;
+    const view = accountBalanceState(this.balance, Date.now());
+    if (view.status === "unavailable") {
+      box.replaceChildren(el("span", { class: "muted" }, t("acct.unavailable")));
+      return;
+    }
+    const when = view.updated_at.replace("T", " ").slice(0, 19);
+    const kids = [
+      el("span", null, t("acct.equity") + " ", el("b", null, fmtInt(view.equity))),
+      el("span", null, t("acct.available") + " ", el("b", null, fmtInt(view.available))),
+      el("span", { class: "sub" }, t("acct.updated", {p0: when})),
+    ];
+    if (view.status === "stale") kids.push(el("span", { class: "chip s-warn" }, t("acct.stale")));
+    box.replaceChildren(...kids);
   },
 
   // ── 實單帳本 ──
@@ -3747,7 +3804,7 @@ const App = {
       this.refreshDetail().then(() => this.loadBars("initial"));
       this.refreshPnl();
     }
-    else if (this.fleet) { this.renderFleet(); this.renderBook(); this.refreshFleetPnl(); }
+    else if (this.fleet) { this.renderFleet(); this.renderBook(); this.renderBalance(); this.refreshFleetPnl(); }
     window.scrollTo(0, 0);
   },
 
@@ -4270,6 +4327,7 @@ const App = {
     } else if (this.fleet) {
       this.renderFleet();
       this.renderBook();
+      this.renderBalance();
       if (this.fleetPnl) this.drawFleetPnl();
     }
     // Server labels are in the payloads. Refetch so the switch is not
@@ -4284,6 +4342,7 @@ const App = {
   },
 
   init() {
+    this.renderBalance();
     for (const [id, key] of [["show-retired", "showRetired"], ["real-only", "fleetRealOnly"]]) {
       try { $(id).checked = localStorage.getItem(key) === "1"; } catch (e) {}
       $(id).addEventListener("change", (e) => {
@@ -4348,6 +4407,7 @@ const App = {
     setInterval(() => this.refreshNews(), 60000);
     setInterval(() => this.refreshWorkflows(), 30000);
     setInterval(() => this.renderUpdated(), 1000);
+    setInterval(() => this.renderBalance(), 1000);
   },
 };
 window.App = App;
