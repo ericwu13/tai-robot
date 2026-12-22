@@ -255,7 +255,13 @@ def _settle_price(order: dict) -> None:
         parts = [p for p in parts if p[2] != "estimate"] + [(p, q, "deal") for p, q in late]
     priced = [(p, q) for p, q, _s in parts if p > 0 and q > 0]
     qty = sum(q for _p, q in priced)
-    order["price"] = round(sum(p * q for p, q in priced) / qty) if qty else None
+    # Keep the lot-weighted fill unrounded. P&L uses this value; the page
+    # rounds only when it draws the price.
+    if qty:
+        avg = sum(p * q for p, q in priced) / qty
+        order["price"] = int(avg) if avg == int(avg) else avg
+    else:
+        order["price"] = None
     sources = {s for p, q, s in parts if p > 0 and q > 0}
     if not sources:
         order["price_source"] = ""

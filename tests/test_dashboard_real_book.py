@@ -17,7 +17,7 @@ from datetime import datetime
 
 import pytest
 
-from scripts.dashboard import fileio, real_book, server, snapshot
+from scripts.dashboard import fileio, real_book, real_pnl, server, snapshot
 from scripts.monitor.common import TZ_TPE
 from src.utils import sleeve_book
 
@@ -459,9 +459,11 @@ def test_partial_fill_scale_in_and_scale_out(tmp_path):
     got = real_book.real_book(NOW, str(live))
     assert got["open_episode"] is None
     row = got["trips"][0]
-    # entry (40000+40100+40200)/3 = 40100; exit (40300*2+40400)/3 = 40333
-    assert row["lots"] == 3 and row["entry_price"] == 40100 and row["exit_price"] == 40333
-    assert row["gross_pnl"] == (40333 - 40100) * 3 * 10
+    # Partial fills 40000+40100 average 40050; scale-in 40200 → entry 40100.
+    # Exits 40300*2+40400 = 121000 over 3 lots. Gross uses those notionals.
+    assert row["lots"] == 3 and row["entry_price"] == 40100
+    assert row["exit_price"] == 121000 / 3
+    assert row["gross_pnl"] == 7000
 
 
 def test_open_episode_has_no_row_and_partial_exit_is_held(tmp_path):
@@ -611,6 +613,62 @@ def test_pre_92_session_price_is_estimated(tmp_path):
     row = [r for r in real_book.real_book(NOW, str(live))["trips"]
            if r["era"] == "pre_cutover"][0]
     assert row["estimated"] is True and row["gross_pnl"] == 880
+    assert (row["entry_price"], row["exit_price"]) == (45100, 45012)
+
+
+def test_unrounded_partial_fill_pnl_from_the_coordinator_log(tmp_path):
+    """1@39000 + 1@39001 closed at 39010 is +190, not +200 after rounding."""
+    from src.portfolio.coordinator import PortfolioCoordinator
+    from src.portfolio.models import NetOrderIntent, PortfolioRiskConfig
+
+    live, state_dir = _book(tmp_path, orders=None, sessions=False)
+    coord = PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(symbol="TMF00", point_value=10),
+        specs=[], sleeves={}, state_dir=state_dir, execution_mode="auto")
+
+    def write(seq, cur, tgt, price, qty, when):
+        intent = NetOrderIntent(
+            symbol="TMF00", current_net_qty=cur, target_net_qty=tgt,
+            delta_qty=tgt - cur, buy_sell="BUY" if tgt > cur else "SELL",
+            qty=abs(tgt - cur), is_risk_reducing=abs(tgt) < abs(cur),
+            price_hint=price, reason="bar_close: rebalance",
+            ts=when.replace(" ", "T") + "+08:00")
+        coord._append_net_order_log(
+            intent, seq_no=seq, fill_price=price, fill_qty=qty,
+            fill_time=when, price_source="deal")
+
+    write("W1", 0, 2, 39000, 1, "2026-12-09 10:00:00")
+    write("W1", 0, 2, 39001, 1, "2026-12-09 10:00:04")
+    write("W2", 2, 0, 39010, 2, "2026-12-09 10:30:00")
+    got = real_book.real_book(NOW, str(live))
+    order = [r for r in got["orders"] if r["seq"] == "W1"][0]
+    assert order["price"] == 39000.5
+    row = got["trips"][0]
+    assert row["lots"] == 2 and row["entry_price"] == 39000.5
+    assert row["exit_price"] == 39010 and row["gross_pnl"] == 190
+    assert row["gross_pnl"] != 200
+
+
+def test_pre_92_display_prices_match_classify(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("C1", 0, 1, 39000, "2026-12-07 10:00:00"),
+        _order("C2", 1, 0, 39010, "2026-12-07 11:00:00"),
+    ], sessions=False)
+    trade = {
+        "side": "LONG", "qty": 1, "entry_price": 45000, "exit_price": 45100,
+        "entry_dt": "2026-06-26 15:01", "exit_dt": "2026-06-27 04:58",
+        "pnl": 1000, "real_entry_price": 41, "real_exit_price": 133,
+        "source": "real", "real_entry_dt": "2026-06-26 15:01:02",
+        "real_exit_dt": "2026-06-27 04:58:38",
+    }
+    _sleeve_session(live, "old_real", [trade])
+    row = [r for r in real_book.real_book(NOW, str(live))["trips"]
+           if r["era"] == "pre_cutover"][0]
+    classified = real_pnl.classify(trade, 10)
+    assert classified["status"] == "estimated" and classified["real_pnl"] == 1000
+    assert (row["entry_price"], row["exit_price"]) == (45000, 45100)
+    assert row["entry_price"] != 41 and row["exit_price"] != 133
+    assert row["gross_pnl"] == classified["real_pnl"] and row["estimated"] is True
 
 
 def test_paper_coordinator_orders_are_not_round_trips(tmp_path):

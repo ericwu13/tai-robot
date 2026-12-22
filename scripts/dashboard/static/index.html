@@ -2885,7 +2885,7 @@ const App = {
   tripRow(r) {
     const px = (v, missing, est) => missing || v == null
       ? el("span", { class: "muted" }, t("rb.missing_px"))
-      : el("span", null, fmtInt(v), est ? el("span", { class: "sub" }, " " + t("rb.est")) : null);
+      : el("span", null, fmtInt(Math.round(Number(v))), est ? el("span", { class: "sub" }, " " + t("rb.est")) : null);
     const result = r.missing ? t("rb.missing_px")
       : r.result === "win" ? t("rb.win") : r.result === "loss" ? t("rb.loss_trip")
       : r.result === "flat" ? t("rb.flat_trip") : "—";
@@ -2918,7 +2918,7 @@ const App = {
           title: t(rb.action === "entry" ? "rb.hedge_close" : "rb.hedge_open", {p0: move}) }, t("rb.hedge")) : null);
     }) : [el("span", { class: "muted", title: t("rb.unmatched_title") }, t("rb.unmatched"))];
     const price = o.price ? el("span", { title: o.price_source === "paper" ? t("rb.paper_title")
-      : o.estimated ? t("rb.est_title") : "" }, fmtInt(o.price),
+      : o.estimated ? t("rb.est_title") : "" }, fmtInt(Math.round(Number(o.price))),
       o.estimated ? el("span", { class: "sub" }, " " + t("rb.est")) : null)
       : el("span", { class: "muted" }, "—");
     const eff = o.effect ? mapLabel(EFFECT, o.effect) : "";

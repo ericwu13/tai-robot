@@ -101,10 +101,15 @@ def _day_key(text: str) -> str:
     return trading_day_key(when) if when is not None else ""
 
 
-def _weighted(notional: float, qty: int) -> int | None:
+def _weighted(notional: float, qty: int) -> float | None:
     if qty <= 0:
         return None
-    return int(round(notional / qty))
+    avg = notional / qty
+    return int(avg) if avg == int(avg) else avg
+
+
+def _as_pnl(value: float) -> int | float:
+    return int(value) if value == int(value) else value
 
 
 def _leg_price(legs: list[dict], effect: str) -> tuple[int | None, bool]:
@@ -134,7 +139,7 @@ def settle_order_price(order: dict, legs: list[dict]) -> dict:
     """Copy of ``order`` with a P&L price. Log price wins; else one leg price."""
     out = dict(order)
     price = order.get("price")
-    if isinstance(price, int) and price > 0:
+    if isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0:
         out["pnl_price"] = price
         out["pnl_estimated"] = order.get("estimated") is True
         out["pnl_price_source"] = order.get("price_source") or ""
@@ -180,7 +185,7 @@ class _Episode:
         self.estimated = False
         self.partial_exit = False
 
-    def add_entry(self, qty: int, price: int | None, estimated: bool, when: str) -> None:
+    def add_entry(self, qty: int, price: float | None, estimated: bool, when: str) -> None:
         if not self.entry_time:
             self.entry_time = when
         self.entry_qty += qty
@@ -190,7 +195,7 @@ class _Episode:
             self.entry_notional += price * qty
         self.estimated = self.estimated or estimated
 
-    def add_exit(self, qty: int, price: int | None, estimated: bool, when: str) -> None:
+    def add_exit(self, qty: int, price: float | None, estimated: bool, when: str) -> None:
         self.exit_time = when
         self.exit_qty += qty
         if price is None or price <= 0:
@@ -212,8 +217,13 @@ def _close_row(ep: _Episode, point_value: int | None, cost_rt: float) -> dict:
         missing = True
     gross = None
     net = None
-    if not missing and point_value is not None and entry is not None and exit_ is not None:
-        gross = (exit_ - entry) * ep.side * lots * point_value
+    if (not missing and point_value is not None
+            and ep.entry_qty > 0 and ep.exit_qty > 0):
+        # Unrounded notionals: rounding the averages first turns
+        # 1@39000 + 1@39001 closed at 39010 into +200 instead of +190.
+        # lots == entry_qty == exit_qty, so this is the unrounded average
+        # difference times lots, without dividing first.
+        gross = _as_pnl((ep.exit_notional - ep.entry_notional) * ep.side * point_value)
         net = gross - cost_rt * lots
     result = ""
     if gross is not None:
@@ -447,6 +457,35 @@ def pre_cutover_trips(
     return trips, meta
 
 
+def _effective_session_prices(trade: dict) -> tuple[int | None, int | None]:
+    """The prices ``real_pnl.classify`` uses for P&L.
+
+    Confirmed pre-#92 real prices are replaced, then a missing side falls
+    back to the simulated price. Display must match that, or a row can
+    show 41 → 133 while gross P&L was computed from the sim fills.
+    """
+    sim_entry = real_pnl._int(trade.get("entry_price"))
+    sim_exit = real_pnl._int(trade.get("exit_price"))
+    real_entry = real_pnl._int(trade.get("real_entry_price"))
+    real_exit = real_pnl._int(trade.get("real_exit_price"))
+    confirmed = str(trade.get("source") or "") == "real"
+    if real_entry:
+        why = real_pnl._price_check(
+            real_entry, sim_entry,
+            real_pnl._parse(trade.get("real_entry_dt")) or real_pnl._parse(trade.get("entry_dt")))
+        if why == real_pnl.PRE_92 and confirmed:
+            real_entry = 0
+    if real_exit:
+        why = real_pnl._price_check(
+            real_exit, sim_exit,
+            real_pnl._parse(trade.get("real_exit_dt")) or real_pnl._parse(trade.get("exit_dt")))
+        if why == real_pnl.PRE_92 and confirmed:
+            real_exit = 0
+    entry = real_entry or sim_entry or None
+    exit_ = real_exit or sim_exit or None
+    return entry, exit_
+
+
 def _session_row(trade: dict, classified: dict, source: str,
                  point_value: int | None, cost_rt: float) -> dict:
     status = classified.get("status") or ""
@@ -467,12 +506,9 @@ def _session_row(trade: dict, classified: dict, source: str,
     missing = status in ("missing", "unreliable") or classified.get("real_pnl") is None
     estimated = status == "estimated"
     entry = exit_ = None
-    if status == "real":
-        entry, exit_ = real_entry or None, real_exit or None
-    elif status == "estimated":
-        entry = real_entry or sim_entry or None
-        exit_ = real_exit or sim_exit or None
-        if not real_entry or not real_exit:
+    if status in ("real", "estimated"):
+        entry, exit_ = _effective_session_prices(trade)
+        if status == "estimated" and (not real_entry or not real_exit):
             estimated = True
     gross = classified.get("real_pnl") if not missing else None
     if gross is not None and point_value is None:
