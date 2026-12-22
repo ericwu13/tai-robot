@@ -35,6 +35,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
   position: sticky; top: 0; z-index: 5; }
 h1 { font-size: 18px; margin: 0; font-weight: 700; }
 .host { color: var(--muted); }
+.runtime { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.runtime.drift { color: var(--warn); font-weight: 700; }
 .spacer { flex: 1; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px;
   border-radius: 999px; font-size: 13px; white-space: nowrap; }
@@ -383,6 +385,7 @@ details.pnl[open] > summary::before { content: "▾"; }
   .trunc { max-width: none; }
   .chart { height: 300px; }
   .scroll.wide { overflow-x: auto; }
+  .runtime { flex: 1 1 100%; }
 }
 </style>
 </head>
@@ -393,6 +396,7 @@ details.pnl[open] > summary::before { content: "▾"; }
     <button data-view="" class="on" data-i18n="nav.bots"></button><button data-view="news" data-i18n="nav.news"></button><button data-view="workflows" data-i18n="nav.workflows"></button>
   </span>
   <span class="host" id="host"></span>
+  <span class="runtime" id="runtime" hidden></span>
   <span class="chip s-off" id="market" data-i18n="header.loading"></span>
   <span class="spacer"></span>
   <span class="seg" id="lang-switch"><button type="button" data-lang="en" data-i18n="lang.en"></button><button type="button" data-lang="zh" data-i18n="lang.zh"></button></span>
@@ -937,6 +941,9 @@ const I18N = {
     "toast.failed": "操作失敗",
     "toast.offline": "無法連線到監控伺服器",
     "header.host_prefix": "主機：",
+    "header.dashboard": "儀表板 {p0}",
+    "header.started": "啟動 {p0}",
+    "header.portfolio": "投組 {p0}",
     "mkt.degraded": "休市判斷不可用（假日曆異常）",
     "mkt.closed": "休市中",
     "trades.filter_prefix": "篩選：",
@@ -1587,6 +1594,9 @@ const I18N = {
     "toast.failed": "The action failed",
     "toast.offline": "Can't reach the monitor",
     "header.host_prefix": "Host: ",
+    "header.dashboard": "Dashboard {p0}",
+    "header.started": "started {p0}",
+    "header.portfolio": "Portfolio {p0}",
     "mkt.degraded": "Session clock unavailable (holiday calendar error)",
     "mkt.closed": "Market closed",
     "trades.filter_prefix": "Filter: ",
@@ -2131,6 +2141,39 @@ function sessionKey(key) {   // "2026-10-23|NIGHT" → "2026-10-23 夜盤"
 function regimeName(regime, empty) {
   const row = REGIME[regime];
   return row ? t(row[0]) : (regime || empty);
+}
+function runtimeVersionLabel(version, commit) {
+  if (typeof version !== "string") return "";
+  const v = version.trim();
+  if (!v) return "";
+  const bare = v.replace(/^v/i, "");
+  const c = (typeof commit === "string" && /^[0-9a-f]{4,40}$/i.test(commit.trim()))
+    ? commit.trim() : "";
+  return c ? ("v" + bare + " · " + c) : ("v" + bare);
+}
+function runtimeStartedLabel(started) {
+  if (typeof started !== "string" || !started) return "";
+  const s = started.replace("T", " ");
+  return s.length >= 16 ? s.slice(5, 16) : s.slice(0, 19);
+}
+function runtimeHeaderText(fleet, book) {
+  const dash = fleet && fleet.dashboard && typeof fleet.dashboard === "object"
+    ? fleet.dashboard : null;
+  const parts = [];
+  if (dash) {
+    const ver = runtimeVersionLabel(dash.version, dash.commit);
+    if (ver) {
+      let bit = t("header.dashboard", {p0: ver});
+      const started = runtimeStartedLabel(dash.started_at);
+      if (started) bit += " · " + t("header.started", {p0: started});
+      parts.push(bit);
+    }
+  }
+  if (book && book.available === true) {
+    const pver = runtimeVersionLabel(book.app_version, book.git_commit);
+    if (pver) parts.push(t("header.portfolio", {p0: pver}));
+  }
+  return parts.join(" · ");
 }
 
 const $ = (id) => document.getElementById(id);
@@ -2764,6 +2807,17 @@ const App = {
     else if (m.session === "DAY") { mk.className = "chip s-ok"; mk.textContent = t("mkt.day", {p0: m.closes_at}); }
     else if (m.session === "NIGHT") { mk.className = "chip s-ok"; mk.textContent = t("mkt.night", {p0: m.closes_at}); }
     else { mk.className = "chip s-off"; mk.textContent = t("mkt.closed"); }
+    const rt = $("runtime");
+    const text = runtimeHeaderText(f, this.book);
+    rt.textContent = text;
+    rt.hidden = !text;
+    const dash = f && f.dashboard, book = this.book;
+    const drift = !!(dash && book && book.available === true
+      && typeof dash.version === "string" && dash.version
+      && typeof book.app_version === "string" && book.app_version
+      && (dash.version !== book.app_version
+          || (dash.commit && book.git_commit && dash.commit !== book.git_commit)));
+    rt.classList.toggle("drift", drift);
   },
 
   renderUpdated() {
