@@ -6,9 +6,11 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from src.live.account_balance import (
     SNAPSHOT_NAME, finite_number, live_base_dir, persist_from_rights,
-    snapshot_path, snapshot_values,
+    snapshot_path, snapshot_values, unbind_portfolio_bots_root,
 )
 from src.live.account_monitor import parse_future_rights
 from src.paths import project_root
@@ -18,6 +20,13 @@ NOW = datetime(2026, 12, 22, 11, 0, tzinfo=TPE)
 FAKE_ACCOUNT = "F1111111112222"
 FAKE_LOGIN = "A123456789"
 FAKE_BRANCH = "F9999"
+
+
+@pytest.fixture(autouse=True)
+def _reset_portfolio_bots_root():
+    unbind_portfolio_bots_root()
+    yield
+    unbind_portfolio_bots_root()
 
 
 def _rights(**overrides):
@@ -131,6 +140,134 @@ def test_roundtrip_uses_the_real_path_functions(tmp_path, monkeypatch):
     for secret in (FAKE_ACCOUNT, FAKE_LOGIN, FAKE_BRANCH):
         assert secret not in text
         assert secret not in json.dumps(got)
+
+
+def test_gui_headless_default_location_unchanged(tmp_path, monkeypatch):
+    """GUI and a single headless bot still write under project_root()/data/live."""
+    monkeypatch.delenv("TAI_ACCOUNT_BALANCE", raising=False)
+    install = tmp_path / "install"
+    monkeypatch.setattr("src.live.account_balance.project_root", lambda: str(install))
+    from scripts.dashboard.account_balance import read_account_balance
+
+    expected = os.path.join(str(install), "data", "live")
+    assert os.path.abspath(live_base_dir()) == os.path.abspath(expected)
+    parsed = parse_future_rights(_rights())
+    assert persist_from_rights(parsed, now=NOW) is True
+    written = snapshot_path()
+    assert os.path.abspath(written) == os.path.abspath(
+        os.path.join(expected, SNAPSHOT_NAME))
+    got = read_account_balance(NOW, expected)
+    assert got["status"] == "fresh"
+    assert got["equity"] == 512000
+    assert got["available"] == 308000
+
+
+def test_portfolio_source_layout_dashboard_reads_fresh_snapshot(
+        tmp_path, monkeypatch):
+    """Code at <pf>/src, bots at <pf>/data/live: dashboard base sees the snapshot.
+
+    Goes through the real portfolio.yaml loader and the same sleeve-dir
+    resolution the coordinator uses. Fails on master, where the writer
+    lands under <pf>/src/data/live.
+    """
+    monkeypatch.delenv("TAI_ACCOUNT_BALANCE", raising=False)
+    pf = tmp_path / "pf"
+    src = pf / "src"
+    live = pf / "data" / "live"
+    state = pf / "data" / "portfolio_state"
+    src.mkdir(parents=True)
+    live.mkdir(parents=True)
+    state.mkdir(parents=True)
+    monkeypatch.setattr("src.live.account_balance.project_root", lambda: str(src))
+    monkeypatch.chdir(src)
+
+    cfg = pf / "portfolio.yaml"
+    cfg.write_text(
+        "portfolio:\n"
+        "  symbol: TMF00\n"
+        f"  log_dir: \"{live.as_posix()}\"\n"
+        f"  state_dir: \"{state.as_posix()}\"\n"
+        "sleeves:\n"
+        "  - id: s1\n"
+        "    strategy: M1SmaCrossStrategy\n"
+        "    mode: paper\n",
+        encoding="utf-8",
+    )
+
+    import inspect
+
+    from scripts.dashboard.account_balance import read_account_balance
+    from scripts.run_portfolio import (
+        _run_live_single_skcom, bind_account_balance_dir,
+        build_coordinator_from_config,
+    )
+    from src.live.account_balance import unbind_portfolio_bots_root
+    from src.portfolio.config_loader import load_portfolio_config
+
+    assert "bind_account_balance_dir(coord)" in inspect.getsource(
+        _run_live_single_skcom)
+
+    _risk, _specs, _regime, opts = load_portfolio_config(cfg)
+    assert os.path.abspath(opts["log_dir"]) == os.path.abspath(str(live))
+    coord = build_coordinator_from_config(str(cfg), mode_override="paper")
+    try:
+        assert coord._bots_roots() == [os.path.abspath(str(live))]
+        bind_account_balance_dir(coord)
+        parsed = parse_future_rights(_rights())
+        assert persist_from_rights(parsed, now=NOW) is True
+        got = read_account_balance(NOW, str(live))
+        assert got["status"] == "fresh"
+        assert got["equity"] == 512000
+        assert got["available"] == 308000
+        written = snapshot_path()
+        assert os.path.abspath(written) == os.path.abspath(
+            str(live / SNAPSHOT_NAME))
+        assert not (src / "data" / "live" / SNAPSHOT_NAME).exists()
+        repo_live = os.path.join(project_root(), "data", "live", SNAPSHOT_NAME)
+        assert os.path.abspath(written) != os.path.abspath(repo_live)
+    finally:
+        unbind_portfolio_bots_root()
+
+
+def test_portfolio_several_roots_keeps_gui_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("TAI_ACCOUNT_BALANCE", raising=False)
+    install = tmp_path / "install"
+    monkeypatch.setattr("src.live.account_balance.project_root", lambda: str(install))
+    from src.live.account_balance import (
+        bind_portfolio_bots_root, unbind_portfolio_bots_root,
+    )
+
+    try:
+        bind_portfolio_bots_root([
+            str(tmp_path / "live_a"),
+            str(tmp_path / "live_b"),
+        ])
+        assert os.path.abspath(live_base_dir()) == os.path.abspath(
+            os.path.join(str(install), "data", "live"))
+        bind_portfolio_bots_root([])
+        assert os.path.abspath(live_base_dir()) == os.path.abspath(
+            os.path.join(str(install), "data", "live"))
+    finally:
+        unbind_portfolio_bots_root()
+
+
+def test_tai_account_balance_override_wins_after_portfolio_bind(
+        tmp_path, monkeypatch):
+    override = tmp_path / "override.json"
+    monkeypatch.setenv("TAI_ACCOUNT_BALANCE", str(override))
+    from src.live.account_balance import (
+        bind_portfolio_bots_root, unbind_portfolio_bots_root,
+    )
+
+    try:
+        bind_portfolio_bots_root([str(tmp_path / "live")])
+        assert snapshot_path() == str(override)
+        parsed = parse_future_rights(_rights())
+        assert persist_from_rights(parsed, now=NOW) is True
+        assert override.is_file()
+        assert not (tmp_path / "live" / SNAPSHOT_NAME).exists()
+    finally:
+        unbind_portfolio_bots_root()
 
 
 def test_parsed_extra_fields_never_reach_the_file(tmp_path):

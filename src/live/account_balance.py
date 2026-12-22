@@ -5,11 +5,12 @@ with ``parse_future_rights``. This module writes only the two display
 numbers plus a timezone-aware timestamp. It adds no broker query and
 does not change polling, guards, fills, or mode requests.
 
-The file lives under the same ``data/live`` directory the dashboard
-reads. Several GUI processes may write it; each write uses a unique
-temp file and ``os.replace``. A failed write is swallowed so the Tk
-event loop never sees it. An invalid reply leaves the last good file
-untouched.
+The file lives under the same bots directory the dashboard reads.
+GUI and a single headless bot use ``<install>/data/live``. A portfolio
+process writes under the parent of its sleeve dirs. Several GUI
+processes may write it; each write uses a unique temp file and
+``os.replace``. A failed write is swallowed so the Tk event loop never
+sees it. An invalid reply leaves the last good file untouched.
 """
 
 from __future__ import annotations
@@ -28,10 +29,48 @@ STALE_AFTER_S = 180
 _TPE = timezone(timedelta(hours=8))
 _ENV_OVERRIDE = "TAI_ACCOUNT_BALANCE"
 _REJECT = frozenset({"", "nan", "none", "null", "--", "inf", "+inf", "-inf"})
+# Portfolio process only. GUI and a single headless bot leave this unset.
+_portfolio_bots_root: str | None = None
+
+
+def bind_portfolio_bots_root(roots) -> None:
+    """Point later snapshot writes at the portfolio's single bots root.
+
+    ``roots`` is ``PortfolioCoordinator._bots_roots()``: the parent of
+    each sleeve dir, resolved with ``os.path.abspath`` the same way the
+    sleeves themselves are resolved. One distinct root binds that
+    directory. Zero roots or several roots leave the GUI/headless
+    default. Never raises.
+    """
+    global _portfolio_bots_root
+    try:
+        cleaned: list[str] = []
+        for raw in roots or ():
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            resolved = os.path.abspath(text)
+            if resolved not in cleaned:
+                cleaned.append(resolved)
+        _portfolio_bots_root = cleaned[0] if len(cleaned) == 1 else None
+    except Exception:
+        _portfolio_bots_root = None
+
+
+def unbind_portfolio_bots_root() -> None:
+    """Drop a portfolio bind so the GUI/headless default applies again."""
+    global _portfolio_bots_root
+    _portfolio_bots_root = None
 
 
 def live_base_dir() -> str:
-    """``<install>/data/live`` — the directory the dashboard calls base_dir."""
+    """Bots root the dashboard calls base_dir.
+
+    A portfolio bind wins when it named exactly one root. Otherwise
+    ``<install>/data/live``.
+    """
+    if _portfolio_bots_root:
+        return _portfolio_bots_root
     return os.path.join(project_root(), "data", "live")
 
 
