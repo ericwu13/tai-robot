@@ -455,8 +455,43 @@ def test_single_bot_policy_defers_fill_pending_and_skips_near_close(tmp_path):
     pending = _app_view_auth(fresh=clock.now, fill_pending=True)
     assert isinstance(policy.observe_app(pending, bot_dir=str(tmp_path)), dr.Defer)
     clock.mins = dr.MIN_MINUTES_LEFT_FOR_RESTART
-    open_app = _app_view_auth(fresh=clock.now)
-    skipped = policy.observe_app(open_app, bot_dir=str(tmp_path))
+    flat = _app_view_auth(fresh=clock.now, position_size=0)
+    skipped = policy.observe_app(flat, bot_dir=str(tmp_path))
+    assert isinstance(skipped, dr.Noop)
+    assert skipped.reason == "closed_or_near_close"
+
+
+def test_auth_expired_near_close_restarts_only_when_holding(tmp_path):
+    """mins_left=5 is inside MIN_MINUTES_LEFT_FOR_RESTART.
+
+    An open book still restarts so the child can flatten. A flat book
+    skips and the caller fail-closes.
+    """
+    clock, policy = _auth_policy()
+    clock.mins = 5
+    holding = _app_view_auth(fresh=clock.now, position_size=1)
+    decision = policy.observe_app(holding, bot_dir=str(tmp_path / "held"))
+    assert isinstance(decision, dr.RestartDecision)
+    assert decision.reason == "auth_expired_507"
+
+    flat = _app_view_auth(fresh=clock.now, position_size=0)
+    skipped = policy.observe_app(flat, bot_dir=str(tmp_path / "flat"))
+    assert isinstance(skipped, dr.Noop)
+    assert skipped.reason == "closed_or_near_close"
+
+    clock.mins = 0
+    still_open = _app_view_auth(fresh=clock.now, position_size=1)
+    closed = policy.observe_app(still_open, bot_dir=str(tmp_path / "closed"))
+    assert isinstance(closed, dr.Noop)
+
+
+def test_non_auth_degraded_restart_still_skips_near_close(tmp_path):
+    clock, policy = _auth_policy()
+    clock.mins = 5
+    app = _app_view_auth(fresh=0.0, position_size=1)
+    app._auth_expired = False
+    app._link_host = SimpleNamespace(snapshot=lambda: {"degraded": True})
+    skipped = policy.observe_app(app, bot_dir=str(tmp_path))
     assert isinstance(skipped, dr.Noop)
     assert skipped.reason == "closed_or_near_close"
 
@@ -548,10 +583,18 @@ def test_portfolio_auth_restart_defers_fill_and_fail_closes_when_budget_spent(
     coord.guard.fill_pending = False
 
     clock = _Clock()
-    clock.mins = dr.MIN_MINUTES_LEFT_FOR_RESTART
+    clock.mins = 5
     near = clock.policy()
+    app._portfolio_coord = coord
+    coord.current_real_net_qty = 0
     skipped = observe_portfolio(near, app, coord, str(coord.state_dir))
     assert isinstance(skipped, dr.Noop)
+
+    coord.current_real_net_qty = 1
+    held = observe_portfolio(near, app, coord, str(coord.state_dir))
+    assert isinstance(held, dr.RestartDecision)
+    assert held.reason == "auth_expired_507"
+    coord.current_real_net_qty = 0
 
     dr.save_auto_restart(str(coord.state_dir), SESSION, old_pid=1)
     app._restart_policy = _Clock().policy()
@@ -570,7 +613,8 @@ def test_portfolio_auth_restart_defers_fill_and_fail_closes_when_budget_spent(
     coord.stop_all(keep_position=True)
 
 
-def _app_view_auth(*, fresh, fill_pending=False):
+def _app_view_auth(*, fresh, fill_pending=False, position_size=0):
+    side = SimpleNamespace(value="LONG") if position_size else None
     return SimpleNamespace(
         _auth_expired=True,
         _auth_expired_code=507,
@@ -578,9 +622,109 @@ def _app_view_auth(*, fresh, fill_pending=False):
         _last_fresh_tick_at=fresh,
         _trading_mode="auto",
         _trading_guard=SimpleNamespace(
-            fill_pending=fill_pending, real_entry_confirmed=True),
+            fill_pending=fill_pending, real_entry_confirmed=True, halted=False),
         _fill_poller=SimpleNamespace(active=False),
         _exit_fill_retry_ctx=None,
-        _live_runner=SimpleNamespace(symbol="TMF00"),
+        _live_runner=SimpleNamespace(
+            symbol="TMF00",
+            broker=SimpleNamespace(position_size=position_size, position_side=side),
+        ),
         _tick_watchdog=SimpleNamespace(order_symbol="TM0000"),
+        _portfolio_coord=None,
     )
+
+
+def test_single_bot_resume_flattens_inside_session_end_window_without_new_bar(
+        tmp_path, monkeypatch):
+    from datetime import datetime
+    from src.backtest.broker import OrderSide
+    from src.live.live_runner import LiveRunner
+    from tests.test_issue_235 import FlatStrategy, _kline
+
+    runner = LiveRunner(FlatStrategy(), "TX00", point_value=200, log_dir=str(tmp_path))
+    runner.feed_warmup_bars([
+        _kline("2026-11-04 08:45"),
+        _kline("2026-11-04 09:00"),
+    ])
+    runner.broker.position_size = 1
+    runner.broker.position_side = OrderSide.LONG
+    runner.broker.entry_price = 22500
+    runner.broker.entry_bar_index = max(runner._bar_index - 1, 0)
+    decisions = []
+
+    def _on_decision(decision):
+        decisions.append(decision)
+        if decision.get("action") == "FORCE_CLOSE":
+            app._handle_semi_auto_order(decision)
+
+    runner.on("on_decision", _on_decision)
+    bars_before = len(runner._aggregated_bars)
+
+    app = rb.BacktestApp.__new__(rb.BacktestApp)
+    app._live_runner = runner
+    app._trading_mode = "auto"
+    app._trading_guard = TradingGuard()
+    app._trading_guard.reset()
+    app._trading_guard.real_entry_confirmed = True
+    app._SESSION_END_CLOSE_MINUTES = 2
+    app._SETTLEMENT_END_CLOSE_MINUTES = 5
+    app._session_end_exit_pending = False
+    app._live_log_msg = lambda *a, **k: None
+    app._get_latest_price = lambda: (22510, "test")
+    sent = []
+    app._handle_semi_auto_order = lambda decision: sent.append(decision)
+    monkeypatch.setattr(rb, "minutes_until_session_close", lambda *_a, **_k: 1)
+    monkeypatch.setattr(rb, "_taipei_now", lambda: datetime(2026, 11, 4, 13, 44))
+
+    hook = getattr(app, "_flatten_session_end_after_resume", None)
+    assert callable(hook)
+    hook()
+    assert len(runner._aggregated_bars) == bars_before
+    assert runner.broker.position_size == 0
+    assert any(d["action"] == "FORCE_CLOSE" for d in decisions)
+    assert sent and sent[0]["action"] == "FORCE_CLOSE"
+
+    runner.broker.position_size = 1
+    runner.broker.position_side = OrderSide.LONG
+    app._trading_guard.halted = True
+    app._trading_guard.halt_reason = "auth_expired"
+    sent.clear()
+    decisions.clear()
+    hook()
+    assert runner.broker.position_size == 1
+    assert sent == []
+
+
+def test_portfolio_resume_flattens_inside_session_end_window_without_new_bar(
+        tmp_path):
+    from datetime import datetime
+    from src.backtest.broker import OrderSide
+
+    sent = []
+    coord, runner = _coord(tmp_path, lambda intent: sent.append(intent) or "SEQ")
+    coord.start_all()
+    runner.feed_warmup_bars([
+        "12/03/2026 04:50,41000,41010,40990,41005,50",
+        "12/03/2026 04:51,41005,41010,40990,41000,40",
+    ])
+    runner.broker.position_size = 1
+    runner.broker.position_side = OrderSide.LONG
+    runner.broker.entry_price = 41000
+    coord.current_real_net_qty = 1
+    late = datetime(2026, 12, 3, 4, 58)
+    hook = getattr(coord, "flatten_session_end_after_resume", None)
+    assert callable(hook)
+    intent = hook(now=late)
+    assert intent is not None
+    assert intent.reason.startswith("session_end")
+    assert intent.target_net_qty == 0
+    assert sent and sent[0].target_net_qty == 0
+
+    coord.guard.halted = True
+    coord.guard.halt_reason = "auth_expired"
+    coord.current_real_net_qty = 1
+    runner.broker.position_size = 1
+    sent.clear()
+    assert hook(now=late) is None
+    assert sent == []
+    coord.stop_all(keep_position=True)

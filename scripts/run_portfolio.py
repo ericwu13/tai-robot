@@ -1880,6 +1880,13 @@ def _run_live_single_skcom(
             return
         # start_all took the book: account replies may move it from here.
         app._portfolio_book_taken = True
+        try:
+            # A restart can resume inside the session-end window. Flatten
+            # now; do not wait for the next 1-min bar. Halted stays halted.
+            coord.flatten_session_end_after_resume()
+        except Exception as exc:
+            rb._log(f"[PORTFOLIO] resume session-end flatten skipped: "
+                    f"[{type(exc).__name__}] {exc}")
         clear_stale_portfolio_stop(opts["state_dir"], rb._log)
         arm_portfolio_debug_log(opts["state_dir"])
         from src.portfolio.restart import RESTART_POLL_MS

@@ -1941,6 +1941,12 @@ class PortfolioCoordinator:
         self._session_end_report_pending.discard(sid)
         runner._generate_daily_report(now=moment)
 
+    def flatten_session_end_after_resume(self, *, now: datetime | None = None) -> NetOrderIntent | None:
+        """Session-end flatten right after resume. Halted books send nothing."""
+        if self.guard.halted:
+            return None
+        return self.maybe_session_end_flatten(now=now)
+
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Force-close sleeve sims once per session, then let rebalance send the net.
 

@@ -39,6 +39,11 @@ def observe_portfolio(policy, app, coord, state_dir: str):
     ``coord.guard.fill_pending`` and ``coord._pending_order`` defer the
     restart and do not consume the session.
     """
+    if getattr(app, "_portfolio_coord", None) is None:
+        try:
+            app._portfolio_coord = coord
+        except Exception:
+            pass
     outcome = policy.observe_app(app, bot_dir=state_dir)
     if not isinstance(outcome, RestartDecision):
         return outcome

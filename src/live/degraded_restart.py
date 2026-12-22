@@ -2,7 +2,10 @@
 
 A bot is restarted only while its session is open, with more than
 ``MIN_MINUTES_LEFT_FOR_RESTART`` minutes left before the close, ``DEGRADED``,
-and with no fresh quote tick for ``restart_after_s`` (default 300s). The
+and with no fresh quote tick for ``restart_after_s`` (default 300s). An
+``auth_expired_507`` restart with an open position may proceed while
+``mins_left > 0``, including inside that near-close window, so the child
+can flatten. A flat book still skips the window. The
 fresh-tick clock is ``BacktestApp._last_fresh_tick_at`` (wall clock), never
 the watchdog's ``last_tick_time``. A fill in flight defers the restart and
 does not consume the once-per-session budget. ``semi_auto`` alerts once
@@ -277,6 +280,36 @@ def _fresh_tick_at(app) -> float:
         return 0.0
 
 
+def holding_open_position(app) -> bool:
+    """True when a restart must still be able to flatten.
+
+    Portfolio: non-zero ``current_real_net_qty`` or any sleeve still open.
+    Single-bot / EXE: non-zero broker ``position_size``.
+    """
+    coord = getattr(app, "_portfolio_coord", None)
+    if coord is not None:
+        try:
+            if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+        sleeves = getattr(coord, "sleeves", None) or {}
+        for runner in getattr(sleeves, "values", lambda: [])():
+            broker = getattr(runner, "broker", None)
+            try:
+                if int(getattr(broker, "position_size", 0) or 0) > 0:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+    runner = getattr(app, "_live_runner", None)
+    broker = getattr(runner, "broker", None) if runner is not None else None
+    try:
+        return int(getattr(broker, "position_size", 0) or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _fill_is_pending(app) -> bool:
     guard = getattr(app, "_trading_guard", None)
     if getattr(guard, "fill_pending", False):
@@ -319,8 +352,19 @@ class DegradedRestartPolicy:
             mins_left = self._minutes_left(order_symbol)
         except TypeError:
             mins_left = self._minutes_left()
+        # Auth expiry with an open book may restart while the session is
+        # still open, even inside MIN_MINUTES_LEFT_FOR_RESTART, so the
+        # child can flatten. A flat book, and every non-auth restart,
+        # still skip that near-close window.
+        auth_near_close_ok = (
+            auth_expired
+            and mins_left is not None
+            and mins_left > 0
+            and holding_open_position(app)
+        )
         if (session_key is None or mins_left is None
-                or mins_left <= MIN_MINUTES_LEFT_FOR_RESTART):
+                or (mins_left <= MIN_MINUTES_LEFT_FOR_RESTART
+                    and not auth_near_close_ok)):
             self.degraded_open_since = None
             return Noop("closed_or_near_close")
         if not auth_expired:

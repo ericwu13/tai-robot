@@ -11023,6 +11023,11 @@ class BacktestApp:
         if n_reloaded > 0:
             self._live_log_msg(
                 f"已載入歷史1分K Reloaded {n_reloaded} saved 1m bars from CSV", "status")
+        # Resume can land inside the session-end window. Flatten now;
+        # do not wait for the next 1-min bar. A persisted halt stays put.
+        flatten = getattr(self, "_flatten_session_end_after_resume", None)
+        if callable(flatten):
+            flatten()
 
         symbol = self._live_runner.symbol
         # MTX00/TMF00 use TX00 ticks (same TAIEX index prices)
@@ -11227,6 +11232,29 @@ class BacktestApp:
                 _discord.notify(msg, priority=True)
             except Exception:
                 pass
+
+    def _flatten_session_end_after_resume(self) -> None:
+        """Run the session-end flatten immediately after a resume.
+
+        A restart child can finish login and position resume already
+        inside 04:58–05:00 / 13:43–13:45 (or the settlement window).
+        This uses the existing flatten check and does not wait for a
+        new 1-min bar. A persisted halt is left untouched.
+        """
+        guard = getattr(self, "_trading_guard", None)
+        if guard is not None and getattr(guard, "halted", False):
+            return
+        runner = getattr(self, "_live_runner", None)
+        if runner is None:
+            return
+        try:
+            if int(getattr(runner.broker, "position_size", 0) or 0) <= 0:
+                return
+        except (TypeError, ValueError):
+            return
+        # The FORCE_CLOSE decision is what sends the real flatten. Live
+        # callbacks already route that decision; do not send a second order.
+        self._check_session_end_close()
 
     def _check_session_end_close(self):
         """Force-close open positions before market session ends.
