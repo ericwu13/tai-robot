@@ -346,6 +346,7 @@ details.pnl[open] > summary::before { content: "▾"; }
 .rb-sum { padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
 .rb-sum b { font-variant-numeric: tabular-nums; }
 #rb-trips td.num, #rb-days td.num { font-variant-numeric: tabular-nums; }
+#rb-trips td .trunc { max-width: 180px; }
 #rb-orders-detail { margin: 0 14px 10px; }
 #rb-orders-detail > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 [hidden] { display: none !important; }
@@ -414,7 +415,7 @@ details.pnl[open] > summary::before { content: "▾"; }
             <th data-i18n="rb.exit_time"></th><th class="num" data-i18n="rb.exit_px"></th>
             <th data-i18n="rb.trip_side"></th><th class="num" data-i18n="rb.qty"></th>
             <th class="num" data-i18n="rb.gross"></th><th class="num" data-i18n="rb.net_est"></th>
-            <th data-i18n="rb.result"></th><th data-i18n="rb.source"></th>
+            <th data-i18n="rb.result"></th><th data-i18n="rb.strategy"></th>
           </tr></thead>
           <tbody></tbody>
         </table>
@@ -746,7 +747,7 @@ const I18N = {
     "rb.gross": "毛損益",
     "rb.net_est": "淨損益（估成本）",
     "rb.result": "勝負",
-    "rb.source": "來源",
+    "rb.strategy": "策略",
     "rb.win": "勝",
     "rb.loss_trip": "負",
     "rb.flat_trip": "平",
@@ -1383,7 +1384,7 @@ const I18N = {
     "rb.gross": "Gross P&L",
     "rb.net_est": "Net P&L (est. cost)",
     "rb.result": "Result",
-    "rb.source": "Source",
+    "rb.strategy": "Strategy",
     "rb.win": "Win",
     "rb.loss_trip": "Loss",
     "rb.flat_trip": "Flat",
@@ -2900,7 +2901,7 @@ const App = {
       td(t("rb.gross"), r.missing ? el("span", { class: "muted" }, t("rb.missing_px")) : money(r.gross_pnl), "num"),
       td(t("rb.net_est"), r.missing ? el("span", { class: "muted" }, t("rb.missing_px")) : money(r.net_pnl), "num"),
       td(t("rb.result"), el("span", null, result, r.estimated ? el("span", { class: "sub" }, " " + t("rb.est")) : null)),
-      td(t("rb.source"), el("span", { class: "sub" }, r.source || "—")),
+      td(t("rb.strategy"), el("span", { class: "sub trunc", title: r.strategy || "" }, r.strategy || "—")),
     );
   },
 

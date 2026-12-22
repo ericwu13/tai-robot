@@ -239,6 +239,7 @@ def group_orders(records: list[dict]) -> list[dict]:
             "execution_mode": str(rec.get("execution_mode") or ""),
             "_parts": [(price, fill_qty, source)],
             "_late": [],
+            "_contrib": real_trips.contrib_from_record(rec),
         }
         orders.append(order)
         if seq:
@@ -288,7 +289,8 @@ def _sleeve_dirs(base_dir: str, state: dict) -> list[tuple[str, str, str]]:
             continue
         path = os.path.join(base_dir, f"{symbol}_{sid}")
         if os.path.isdir(path):
-            out.append((path, sid, str(row.get("strategy_name") or "")[:60]))
+            name = snapshot.redact_line(str(row.get("strategy_name") or "").strip())[:60]
+            out.append((path, sid, name))
     return out
 
 
@@ -314,6 +316,11 @@ def leg_index(base_dir: str, state: dict) -> dict[str, list[dict]]:
     for path, sid, strategy in _sleeve_dirs(base_dir, state):
         bot_id = os.path.basename(path)
         sess = snapshot.read_session(path)
+        # State can list a sleeve before its strategy_name is filled in.
+        # The session is already read here (stat-cached), so use its label
+        # rather than leaving the leg blank.
+        if not strategy:
+            strategy = snapshot.redact_line(snapshot._strategy_label(sess).strip())[:60]
         broker = sess.get("broker") if isinstance(sess.get("broker"), dict) else {}
         trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
         for t in trades:
@@ -378,8 +385,16 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) ->
     legs = leg_index(base_dir, state) if (orders or state.get("sleeves")) else {}
     day_start = snapshot.trading_day_start(now)
     symbol = str(state.get("symbol") or "")
+    sleeve_strategies = {}
+    for path, sid, strategy in _sleeve_dirs(base_dir, state):
+        if not strategy:
+            sess = snapshot.read_session(path)
+            strategy = snapshot.redact_line(
+                snapshot._strategy_label(sess).strip())[:60]
+        sleeve_strategies[sid] = strategy
     built = real_trips.build_trips(
-        base_dir, orders, legs, symbol=symbol, now=now)
+        base_dir, orders, legs, symbol=symbol, now=now,
+        sleeve_strategies=sleeve_strategies)
     settled = {id(src): row for src, row in zip(orders, built.pop("_settled_orders"))}
     rows = []
     for order in reversed(orders):
@@ -387,7 +402,8 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) ->
                    for leg in legs.get(order["seq"], [])] if order["seq"] else []
         when = snapshot.parse_tpe(order["time"])
         extra = settled.get(id(order), {})
-        rows.append({**order, "seq": _text(order["seq"])[:32], "legs": matched,
+        public = {k: v for k, v in order.items() if not str(k).startswith("_")}
+        rows.append({**public, "seq": _text(order["seq"])[:32], "legs": matched,
                      "matched": bool(matched),
                      "hedge": any(leg["hedge"] for leg in matched),
                      "today": when is not None and when >= day_start,

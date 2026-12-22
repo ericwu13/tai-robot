@@ -431,7 +431,8 @@ def test_close_round_trip_gross_and_estimated_net(tmp_path):
     assert (row["side"], row["lots"], row["entry_price"], row["exit_price"]) == (
         "LONG", 1, 39010, 39023)
     assert row["gross_pnl"] == 130 and row["result"] == "win"
-    assert row["net_pnl"] == 60 and row["source"] == "net_orders.jsonl"
+    assert row["net_pnl"] == 60 and row["strategy"] == ""
+    assert "source" not in row
     assert got["point_value"] == 10 and got["cost_per_rt_twd"] == 70
     assert got["period"]["gross_pnl"] == 130 and got["period"]["wins"] == 1
 
@@ -588,10 +589,11 @@ def test_pre_cutover_real_trades_are_kept_once_and_paper_is_dropped(tmp_path):
         encoding="utf-8")
     got = real_book.real_book(NOW, str(live))
     rows = _trips(got)
-    sources = [r["source"] for r in rows]
-    assert sources.count("TMF00_legacy_bot") == 1
     pre = [r for r in rows if r["era"] == "pre_cutover"]
     assert len(pre) == 1 and pre[0]["gross_pnl"] == 1000
+    assert pre[0]["strategy"] == "legacy_bot"
+    assert "TMF00_legacy_bot" not in json.dumps(pre[0])
+    assert "source" not in pre[0]
     assert got["history"]["duplicates_dropped"] == 1
     assert got["history"]["coordinator_trips"] == 1
     assert got["period"]["gross_pnl"] == 1100
@@ -726,3 +728,159 @@ console.log("ok");
     run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
     assert run.returncode == 0, run.stderr + run.stdout
     assert "ok" in run.stdout
+
+
+def test_single_strategy_coordinator_round_trip_shows_name_once(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 39010, 39010, "A1",
+        "2026-12-09 11:00", 39023, 39023, "A2")])
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["strategy"] == "DEPV2"
+    assert row["strategy"].count("DEPV2") == 1
+    assert "source" not in row
+
+
+def test_merged_coordinator_round_trip_lists_distinct_strategies(tmp_path):
+    live, _ = _book(tmp_path)
+    rows = _trips(real_book.real_book(NOW, str(live)))
+    assert [r["strategy"] for r in rows] == [
+        "ShortOnly, DEPV2", "DEPV2, ShortOnly"]
+    assert all("source" not in r for r in rows)
+
+
+def test_flip_assigns_exit_strategy_to_the_closed_trip(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("F1", 0, 1, 40000, "2026-12-09 10:00:00"),
+        _order("F2", 1, -1, 39900, "2026-12-09 10:30:00"),
+        _order("F3", -1, 0, 39800, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 40000, 40000, "F1",
+        "2026-12-09 10:30", 39900, 39900, "F2")])
+    _sleeve_session(live, "short_only", [_trade(
+        "SHORT", "2026-12-09 10:30", 39900, 39900, "F2",
+        "2026-12-09 11:00", 39800, 39800, "F3")])
+    rows = _trips(real_book.real_book(NOW, str(live)))
+    assert [r["strategy"] for r in rows] == ["DEPV2", "ShortOnly"]
+
+
+def test_coordinator_round_trip_without_matched_legs_has_empty_strategy(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["strategy"] == ""
+    dumped = json.dumps(row)
+    assert "null" not in dumped and "undefined" not in dumped
+    assert "net_orders.jsonl" not in dumped
+    assert ".json" not in (row["strategy"] or "")
+
+
+def test_coordinator_trip_uses_log_contributors_when_legs_are_unmatched(tmp_path):
+    open_ = _order("C1", 0, 1, 39010, "2026-12-09 10:00:00")
+    close = _order("C2", 1, 0, 39023, "2026-12-09 11:00:00")
+    open_["contributions"] = [
+        {"sleeve_id": "depv2", "strategy_name": "DEPV2",
+         "execution_mode": "real", "raw_position": 1, "effective_weight": 1.0},
+        {"sleeve_id": "flat", "strategy_name": "Idle",
+         "execution_mode": "real", "raw_position": 0, "effective_weight": 0.0},
+    ]
+    close["contributors"] = [{"sleeve": "depv2", "strategy": "DEPV2"}]
+    live, _ = _book(tmp_path, orders=[open_, close], sessions=False)
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["strategy"] == "DEPV2"
+
+
+def test_blank_state_strategy_falls_back_to_session_label(tmp_path):
+    live, state_dir = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 39010, 39010, "A1",
+        "2026-12-09 11:00", 39023, 39023, "A2")])
+    state = json.loads((state_dir / "portfolio_state.json").read_text(encoding="utf-8"))
+    for row in state["sleeves"]:
+        if row["sleeve_id"] == "depv2":
+            row["strategy_name"] = ""
+    (state_dir / "portfolio_state.json").write_text(json.dumps(state), encoding="utf-8")
+    sleeve_book._STAT_CACHE.clear()
+    snapshot._stat_cache.clear()
+    got = real_book.real_book(NOW, str(live))
+    assert got["trips"][0]["strategy"] == "depv2"
+    assert got["orders"][0]["legs"][0]["strategy"] == "depv2"
+
+
+def test_pre_cutover_trip_shows_session_strategy_not_filename(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("C1", 0, 1, 39000, "2026-12-07 10:00:00"),
+        _order("C2", 1, 0, 39010, "2026-12-07 11:00:00"),
+    ], sessions=False)
+    trade = {
+        "tag": "Long", "side": "LONG", "qty": 1,
+        "entry_price": 38000, "exit_price": 38100,
+        "entry_dt": "2026-12-01 10:00", "exit_dt": "2026-12-01 11:00",
+        "pnl": 1000, "real_entry_price": 38000, "real_exit_price": 38100,
+        "real_exit_estimated": False, "source": "real",
+        "entry_order_seq": "OLD1", "exit_order_seq": "OLD2",
+    }
+    named = live / "TMF00_named_bot"
+    named.mkdir()
+    (named / "session.json").write_text(json.dumps({
+        "strategy": "NamedPullback", "symbol": "TMF00", "bot_name": "named_bot",
+        "point_value": 10, "broker": {"position_size": 0, "trades": [trade]},
+    }), encoding="utf-8")
+    blank = live / "TMF00_blank_bot"
+    blank.mkdir()
+    blank_trade = dict(trade, entry_dt="2026-12-02 10:00", exit_dt="2026-12-02 11:00",
+                       entry_order_seq="OLD3", exit_order_seq="OLD4")
+    (blank / "session.json").write_text(json.dumps({
+        "strategy": "", "symbol": "TMF00", "bot_name": "blank_bot",
+        "point_value": 10, "broker": {"position_size": 0, "trades": [blank_trade]},
+    }), encoding="utf-8")
+    rows = [r for r in real_book.real_book(NOW, str(live))["trips"]
+            if r["era"] == "pre_cutover"]
+    by_entry = {r["entry_time"][:10]: r for r in rows}
+    assert by_entry["2026-12-01"]["strategy"] == "NamedPullback"
+    assert by_entry["2026-12-02"]["strategy"] == ""
+    dumped = json.dumps(rows)
+    assert "TMF00_named_bot" not in dumped and "TMF00_blank_bot" not in dumped
+    assert "session.json" not in dumped
+    assert all("source" not in r for r in rows)
+
+
+def test_trip_strategy_is_redacted(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False, state_extra={"sleeves": [
+        {"sleeve_id": "depv2", "strategy_name": f"DEPV2 {FAKE_ACCOUNT}",
+         "execution_mode": "real", "virtual_position": 0, "trades": 1},
+    ]})
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 39010, 39010, "A1",
+        "2026-12-09 11:00", 39023, 39023, "A2")])
+    body = json.dumps(real_book.real_book(NOW, str(live)), ensure_ascii=False)
+    assert FAKE_ACCOUNT not in body
+    assert "F***2222" in real_book.real_book(NOW, str(live))["trips"][0]["strategy"]
+
+
+def test_page_round_trip_table_uses_strategy_not_source():
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    table = html[html.index('<table id="rb-trips">'):html.index('<table id="rb-days">')]
+    assert 'data-i18n="rb.strategy"' in table
+    assert 'data-i18n="rb.source"' not in table
+    assert "來源" not in table
+    trip = html[html.index("  tripRow(r) {"):html.index("  bookRow(o) {")]
+    assert 't("rb.strategy")' in trip and "r.strategy" in trip
+    assert 't("rb.source")' not in trip and "r.source" not in trip
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, en = i18n_tables(html)
+    assert zh["rb.strategy"] == "策略" and en["rb.strategy"] == "Strategy"
+    assert "rb.source" not in zh and "rb.source" not in en

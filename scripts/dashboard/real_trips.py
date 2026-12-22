@@ -21,6 +21,11 @@ fee and tax. A missing price is never guessed: the trip shows no P&L.
 A matched sleeve leg may supply a deal price only when every priced
 matching leg agrees. Estimated or untrusted prices, including pre-#92
 ones from ``real_pnl``, are marked estimated.
+
+Each completed trip carries ``strategy``: the sleeve strategy names that
+opened, added to, or closed that episode, deduplicated in first-seen
+order. Pre-cutover rows use the session (or trade) strategy label. A
+missing name is ``""``; the page renders that as ``—``.
 """
 
 from __future__ import annotations
@@ -38,6 +43,9 @@ from src.portfolio.models import PortfolioRiskConfig
 _COST_RE = re.compile(
     r"(?m)^\s*cost_per_rt_twd\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(?:#.*)?$")
 _WALK_CAP = 4000
+_STRATEGY_CAP = 60
+_STRATEGY_JOIN_CAP = 200
+_CONTRIB_LIST_KEYS = ("contributions", "contributors", "sleeves", "legs")
 
 
 def point_value_for(symbol: str) -> int | None:
@@ -170,10 +178,133 @@ def _is_paper(order: dict) -> bool:
     return mode == "paper" or source == "paper"
 
 
+def clean_strategy(value) -> str:
+    """Redacted strategy label, or "" when missing. Never a filename."""
+    if value is None or isinstance(value, bool):
+        return ""
+    text = snapshot.redact_line(str(value).strip())[:_STRATEGY_CAP]
+    if not text or text.lower() in ("null", "undefined", "none"):
+        return ""
+    if text.endswith(".json") or "/" in text or "\\" in text:
+        return ""
+    return text
+
+
+def join_strategies(names: list[str]) -> str:
+    seen: list[str] = []
+    for name in names:
+        label = clean_strategy(name)
+        if label and label not in seen:
+            seen.append(label)
+    return ", ".join(seen)[:_STRATEGY_JOIN_CAP]
+
+
+def _contrib_row_active(row: dict) -> bool:
+    mode = str(row.get("execution_mode") or "").strip().lower()
+    if mode == "paper" or row.get("session_gated") is True:
+        return False
+    raw = row.get("raw_position")
+    weight = row.get("effective_weight")
+    if raw in (0, 0.0) and weight in (None, 0, 0.0):
+        return False
+    return True
+
+
+def _contrib_item(strategy, sleeve) -> dict | None:
+    name = str(strategy or "").strip()
+    sid = str(sleeve or "").strip()
+    if not name and not sid:
+        return None
+    return {"strategy": name, "sleeve": sid}
+
+
+def contrib_from_record(rec: dict) -> list[dict]:
+    """Strategy/sleeve names stamped on a ``net_orders.jsonl`` record.
+
+    Live coordinator logs currently omit these fields; ``plan_summary`` is
+    kept on the intent and not written. When a record does carry
+    ``contributions`` / ``contributors`` / sleeve rows, those names are the
+    fallback if no sleeve leg matched the order seq.
+    """
+    if not isinstance(rec, dict):
+        return []
+    out: list[dict] = []
+
+    def add(strategy, sleeve, row=None):
+        if isinstance(row, dict) and not _contrib_row_active(row):
+            return
+        item = _contrib_item(strategy, sleeve)
+        if item is not None:
+            out.append(item)
+
+    add(rec.get("strategy_name") or rec.get("strategy"),
+        rec.get("sleeve_id") or rec.get("sleeve"))
+    blobs = [rec]
+    plan = rec.get("plan_summary")
+    if isinstance(plan, dict):
+        blobs.append(plan)
+    for blob in blobs:
+        for key in _CONTRIB_LIST_KEYS:
+            rows = blob.get(key)
+            if isinstance(rows, dict):
+                converted = []
+                for sid, value in rows.items():
+                    if isinstance(value, dict):
+                        converted.append(dict(value, sleeve_id=value.get("sleeve_id") or sid))
+                    else:
+                        converted.append({"sleeve_id": sid, "strategy_name": value})
+                rows = converted
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if isinstance(row, str):
+                    add(row, "")
+                elif isinstance(row, dict):
+                    add(row.get("strategy_name") or row.get("strategy"),
+                        row.get("sleeve_id") or row.get("sleeve"), row)
+    return out
+
+
+def _leg_strategy_names(legs: list[dict], actions: set[str] | None = None) -> list[str]:
+    names = []
+    for leg in legs:
+        if actions and leg.get("action") not in actions:
+            continue
+        name = clean_strategy(leg.get("strategy"))
+        if name:
+            names.append(name)
+    return names
+
+
+def order_strategy_names(
+    order: dict,
+    legs: dict[str, list[dict]],
+    sleeve_strategies: dict[str, str] | None = None,
+    *,
+    actions: set[str] | None = None,
+) -> list[str]:
+    """Names that triggered this order: matched legs, else log contributors."""
+    seq = str(order.get("seq") or "").strip()
+    matched = legs.get(seq, []) if seq else []
+    names = _leg_strategy_names(matched, actions)
+    if names:
+        return names
+    mapping = sleeve_strategies or {}
+    for item in order.get("_contrib") or []:
+        if not isinstance(item, dict):
+            continue
+        name = clean_strategy(item.get("strategy"))
+        if not name:
+            name = clean_strategy(mapping.get(str(item.get("sleeve") or "").strip()))
+        if name:
+            names.append(name)
+    return names
+
+
 class _Episode:
-    def __init__(self, side: int, source: str):
+    def __init__(self, side: int):
         self.side = side
-        self.source = source
+        self.strategies: list[str] = []
         self.entry_time = ""
         self.exit_time = ""
         self.entry_qty = 0
@@ -184,6 +315,12 @@ class _Episode:
         self.exit_missing = False
         self.estimated = False
         self.partial_exit = False
+
+    def add_strategies(self, names: list[str]) -> None:
+        for name in names:
+            label = clean_strategy(name)
+            if label and label not in self.strategies:
+                self.strategies.append(label)
 
     def add_entry(self, qty: int, price: float | None, estimated: bool, when: str) -> None:
         if not self.entry_time:
@@ -241,7 +378,7 @@ def _close_row(ep: _Episode, point_value: int | None, cost_rt: float) -> dict:
         "result": result,
         "estimated": bool(ep.estimated) and not missing,
         "missing": missing,
-        "source": ep.source,
+        "strategy": join_strategies(ep.strategies),
         "trading_day": _day_key(ep.exit_time),
         "era": "coordinator",
     }
@@ -252,13 +389,16 @@ def pair_coordinator_trips(
     *,
     point_value: int | None,
     cost_rt: float,
-    source: str = "net_orders.jsonl",
+    legs: dict[str, list[dict]] | None = None,
+    sleeve_strategies: dict[str, str] | None = None,
 ) -> tuple[list[dict], dict | None]:
     """``(completed trips oldest first, open episode or None)``."""
     trips: list[dict] = []
     pos = 0
     started = False
     ep: _Episode | None = None
+    leg_map = legs or {}
+    names_for = sleeve_strategies or {}
     for order in orders:
         if _is_paper(order):
             continue
@@ -273,14 +413,14 @@ def pair_coordinator_trips(
             started = True
             if isinstance(net_from, int) and net_from != 0:
                 pos = net_from
-                ep = _Episode(1 if pos > 0 else -1, source)
+                ep = _Episode(1 if pos > 0 else -1)
                 ep.add_entry(abs(pos), None, False, "")
         elif isinstance(net_from, int) and net_from != pos:
             # A skipped booking: trust the log's before-net. Unknown lots
             # are missing entries, never a zero price.
             if pos == 0 and net_from != 0:
                 pos = net_from
-                ep = _Episode(1 if pos > 0 else -1, source)
+                ep = _Episode(1 if pos > 0 else -1)
                 ep.add_entry(abs(pos), None, False, "")
             elif pos != 0 and net_from == 0:
                 pos = 0
@@ -288,42 +428,52 @@ def pair_coordinator_trips(
             else:
                 pos = net_from
                 if ep is None and pos != 0:
-                    ep = _Episode(1 if pos > 0 else -1, source)
+                    ep = _Episode(1 if pos > 0 else -1)
                     ep.add_entry(abs(pos), None, False, "")
         delta = qty if side_txt == "BUY" else -qty
         price = order.get("pnl_price")
         estimated = order.get("pnl_estimated") is True
         when = str(order.get("time") or "")
         remaining = delta
+        opened_by_flip = False
         while remaining != 0:
             if pos == 0:
-                ep = _Episode(1 if remaining > 0 else -1, source)
+                ep = _Episode(1 if remaining > 0 else -1)
                 take = abs(remaining)
                 ep.add_entry(take, price, estimated, when)
+                ep.add_strategies(order_strategy_names(
+                    order, leg_map, names_for,
+                    actions={"entry"} if opened_by_flip else None))
                 pos += take if remaining > 0 else -take
                 remaining = 0
                 continue
             same = (pos > 0 and remaining > 0) or (pos < 0 and remaining < 0)
             if same:
                 if ep is None:
-                    ep = _Episode(1 if pos > 0 else -1, source)
+                    ep = _Episode(1 if pos > 0 else -1)
                     ep.add_entry(abs(pos), None, False, "")
                 take = abs(remaining)
                 ep.add_entry(take, price, estimated, when)
+                ep.add_strategies(order_strategy_names(order, leg_map, names_for))
                 pos += take if remaining > 0 else -take
                 remaining = 0
                 continue
             # Reducing or flipping.
             if ep is None:
-                ep = _Episode(1 if pos > 0 else -1, source)
+                ep = _Episode(1 if pos > 0 else -1)
                 ep.add_entry(abs(pos), None, False, "")
             close_qty = min(abs(pos), abs(remaining))
+            flipping = abs(remaining) > abs(pos)
+            ep.add_strategies(order_strategy_names(
+                order, leg_map, names_for,
+                actions={"exit"} if flipping else None))
             ep.add_exit(close_qty, price, estimated, when)
             pos += close_qty if remaining > 0 else -close_qty
             remaining += close_qty if remaining < 0 else -close_qty
             if pos == 0:
                 trips.append(_close_row(ep, point_value, cost_rt))
                 ep = None
+                opened_by_flip = remaining != 0
     open_ep = None
     if ep is not None and pos != 0:
         open_ep = {
@@ -423,7 +573,7 @@ def pre_cutover_trips(
         trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
         bot_name = str(sess.get("bot_name") or os.path.basename(path))
         strategy = str(sess.get("strategy") or "")
-        source = snapshot.redact_line(os.path.basename(path))[:80]
+        label = clean_strategy(snapshot._strategy_label(sess) or strategy)
         for trade in trades:
             if not isinstance(trade, dict):
                 continue
@@ -445,8 +595,9 @@ def pre_cutover_trips(
                 dupes += 1
                 continue
             seen_fp.add(fp)
+            own = clean_strategy(trade.get("strategy"))
             trips.append(_session_row(
-                trade, classified, source, point_value, cost_rt))
+                trade, classified, own or label, point_value, cost_rt))
     trips.sort(key=lambda r: (r.get("exit_time") or "", r.get("entry_time") or ""))
     meta = {
         "sessions_scanned": scanned,
@@ -486,7 +637,7 @@ def _effective_session_prices(trade: dict) -> tuple[int | None, int | None]:
     return entry, exit_
 
 
-def _session_row(trade: dict, classified: dict, source: str,
+def _session_row(trade: dict, classified: dict, strategy: str,
                  point_value: int | None, cost_rt: float) -> dict:
     status = classified.get("status") or ""
     side = str(trade.get("side") or "").upper()
@@ -531,7 +682,7 @@ def _session_row(trade: dict, classified: dict, source: str,
         "result": result,
         "estimated": estimated and not missing,
         "missing": missing,
-        "source": source,
+        "strategy": clean_strategy(strategy),
         "trading_day": _day_key(exit_time),
         "era": "pre_cutover",
         "price_status": status,
@@ -579,6 +730,7 @@ def build_trips(
     *,
     symbol: str,
     now: datetime,
+    sleeve_strategies: dict[str, str] | None = None,
 ) -> dict:
     pv = point_value_for(symbol)
     cost = cost_per_rt_twd(base_dir)
@@ -587,7 +739,8 @@ def build_trips(
         matched = legs.get(order.get("seq") or "", []) if order.get("seq") else []
         settled.append(settle_order_price(order, matched))
     coord, open_ep = pair_coordinator_trips(
-        settled, point_value=pv, cost_rt=cost)
+        settled, point_value=pv, cost_rt=cost, legs=legs,
+        sleeve_strategies=sleeve_strategies)
     boundary = coordinator_boundary(orders)
     pre, pre_meta = pre_cutover_trips(
         base_dir, orders, point_value=pv, cost_rt=cost, boundary=boundary)
