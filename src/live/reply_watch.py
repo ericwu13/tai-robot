@@ -53,11 +53,63 @@ def clear_reply_arrived() -> None:
 # Names already used by the link machine, plus the success code.
 # ConnectByID logging must not call SKCOM to translate a return value.
 # 2003 is SK_WARNING_LOGIN_ALREADY. 9996 is SK_ERROR_UPDATE_API_REQUIRED.
+# 507 is the live SKOrderLib auth-timeout the gateway returns as
+# ``[507] 驗證逾時，請重新登入。`` (issue #483). 101 is a login-token
+# fault and 1109 is SK_ERROR_THERE_IS_NO_TOKEN; both also need a re-login.
 SK_RETURN_CODE_NAMES = {
     0: "SK_SUCCESS",
+    101: "SK_ERROR_LOGIN_TOKEN",
+    507: "SK_ERROR_AUTH_TIMEOUT",
+    1109: "SK_ERROR_THERE_IS_NO_TOKEN",
     2003: "SK_WARNING_LOGIN_ALREADY",
     9996: "SK_ERROR_UPDATE_API_REQUIRED",
 }
+
+AUTH_EXPIRED_CODES = frozenset({507, 101, 1109})
+
+
+def extract_auth_expired_code(value) -> int | None:
+    """Return an auth-expiry code, or None when ``value`` is not one.
+
+    Sync SKOrderLib returns are ints. Async OnOpenInterest / OnFutureRights
+    errors arrive as ``\"507, …\"`` or ``\"[507] …\"``. ``bool`` is rejected
+    because ``True`` is an ``int`` subclass. Success, ``2003``, the OI
+    markers ``001`` / ``##``, and a parseable position or rights row are
+    not auth expiry.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value in AUTH_EXPIRED_CODES else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        from src.live.account_monitor import parse_future_rights, parse_open_interest
+        if parse_open_interest(text) is not None or parse_future_rights(text) is not None:
+            return None
+    except Exception:
+        pass
+    token = ""
+    if text.startswith("["):
+        end = text.find("]")
+        if end > 1:
+            token = text[1:end].strip()
+    if not token:
+        token = text.split(",", 1)[0].strip()
+        if token.startswith("[") and token.endswith("]"):
+            token = token[1:-1].strip()
+    if not token:
+        return None
+    try:
+        number = int(token)
+    except (TypeError, ValueError):
+        return None
+    if number in AUTH_EXPIRED_CODES:
+        return number
+    return None
 
 
 def format_return_code(code, lookup=None) -> str:

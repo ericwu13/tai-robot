@@ -1700,6 +1700,14 @@ class PortfolioCoordinator:
     def _dispatch_intent(self, intent: NetOrderIntent, moment: datetime) -> NetOrderIntent | None:
         """Send one net order. An accept is not a fill unless the executor says so."""
         seq_no = ""
+        if getattr(self, "_auth_expired", False):
+            self._stats["blocked_orders"] += 1
+            self._emit(
+                "on_status",
+                "[PORTFOLIO] Executor declined net order: SKCOM auth expired",
+            )
+            self.persist_state(now=moment)
+            return None
         if self.execution_mode == "auto" and self._executor is not None:
             res_seq, simulate = self._send_to_executor(intent)
             if not res_seq:
@@ -1932,6 +1940,12 @@ class PortfolioCoordinator:
             return
         self._session_end_report_pending.discard(sid)
         runner._generate_daily_report(now=moment)
+
+    def flatten_session_end_after_resume(self, *, now: datetime | None = None) -> NetOrderIntent | None:
+        """Session-end flatten right after resume. Halted books send nothing."""
+        if self.guard.halted:
+            return None
+        return self.maybe_session_end_flatten(now=now)
 
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Force-close sleeve sims once per session, then let rebalance send the net.

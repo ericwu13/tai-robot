@@ -144,7 +144,8 @@ from src.live.reply_link_poller import (
     REPLY_POLL_S, ReplyLinkPoller, format_event_sink,
 )
 from src.live.reply_watch import (
-    ReplyChannelWatch, format_return_code, mark_reply_arrived,
+    ReplyChannelWatch, extract_auth_expired_code, format_return_code,
+    mark_reply_arrived,
 )
 from src.live.quote_stuck_recovery import QuoteStuckRecovery
 from src.live.fill_poller import FillPoller
@@ -1635,6 +1636,29 @@ def _return_code_text(code) -> str:
     return format_return_code(code, _stamped_return_lookup)
 
 
+def _maybe_note_sk_return(app, source, value, detail="") -> bool:
+    """Route one SKOrderLib return or callback into the auth-expiry handler.
+
+    Partial test apps may not define the handler. A raise here must not
+    drop the caller's existing error path.
+    """
+    try:
+        code = extract_auth_expired_code(value)
+        if code is None and detail not in ("", None):
+            code = extract_auth_expired_code(detail)
+        if code is None:
+            return False
+        handler = getattr(app, "_on_auth_expired", None)
+        if callable(handler):
+            handler(source, code, detail if detail not in ("", None) else value)
+        else:
+            app._auth_expired = True
+            app._auth_expired_code = code
+        return True
+    except Exception:
+        return False
+
+
 def _log_connect_by_id_result(code) -> None:
     """Log the ConnectByID return code. Never raises into login.
 
@@ -2143,6 +2167,7 @@ class BacktestApp:
                             _log(f"期貨商品列表(mkt={market_no}): {len(entries)} symbols")
                 elif kind == "open_interest":
                     raw, oi_generation = _split_open_interest_event(data)
+                    _maybe_note_sk_return(self, "OnOpenInterest", raw)
                     outcome = self._account_monitor.apply_open_interest(
                         raw, generation=oi_generation)
                     parsed = _parse_open_interest(raw) if outcome == "position" else None
@@ -2177,6 +2202,7 @@ class BacktestApp:
                         if _recheck is not None and _settles is not None:
                             _recheck(settled=_settles(raw, parsed))
                 elif kind == "future_rights":
+                    _maybe_note_sk_return(self, "OnFutureRights", data)
                     parsed = _parse_future_rights(data)
                     if parsed:
                         self._account_monitor.update_rights(parsed)
@@ -3259,7 +3285,8 @@ class BacktestApp:
             # A new query, same as the account refresh. The generation
             # moves forward so this reply cannot complete a later deploy.
             self._account_monitor.begin_oi_query()
-            _broker.get_open_interest(user_id, account, 1)
+            code = _broker.get_open_interest(user_id, account, 1)
+            _maybe_note_sk_return(self, "GetOpenInterestGW", code)
         except Exception as e:
             _log(f"[RECONNECT] reconcile raised: [{type(e).__name__}] {e}")
 
@@ -3323,6 +3350,8 @@ class BacktestApp:
             except (TypeError, ValueError):
                 size = 0
             snap["position_open"] = size > 0
+            snap["auth_expired"] = bool(getattr(self, "_auth_expired", False))
+            snap["auth_expired_code"] = getattr(self, "_auth_expired_code", None)
             set_link_state(snap)
         except Exception as e:
             _log_debug(
@@ -3550,6 +3579,16 @@ class BacktestApp:
         self._order_confirm_dlg = None  # active confirmation dialog
         self._order_confirm_timer_id = None  # countdown timer
         self._trading_guard = TradingGuard()  # safety checks for real orders
+        # SKOrderLib auth-expiry latch (#483). In-memory only until a
+        # restart is refused; persisting a halt first would boot the
+        # replacement child halted.
+        self._auth_expired = False
+        self._auth_expired_code = None
+        self._auth_expired_source = ""
+        self._auth_expired_at = 0.0
+        self._auth_expired_alerted = False
+        self._auth_expired_halted = False
+        self._auth_expired_halt_alerted = False
         # Reconnection state
         self._conn_monitor = ConnectionMonitor()
         self._reconnect_timer_id = None
@@ -10370,6 +10409,7 @@ class BacktestApp:
                 code = _broker.get_open_interest(
                     user_id, self._futures_account, 1)
                 _log(f"部署前持倉查詢 Pre-deploy GetOpenInterestGW: code={code}")
+                _maybe_note_sk_return(self, "GetOpenInterestGW", code)
                 if open_interest_query_rejected(code):
                     _log(
                         "持倉查詢被拒 Pre-deploy GetOpenInterestGW rejected: "
@@ -10384,6 +10424,7 @@ class BacktestApp:
                         "部署前持倉查詢 Pre-deploy GetOpenInterestGW retry: "
                         f"code={code}"
                     )
+                    _maybe_note_sk_return(self, "GetOpenInterestGW", code)
                 if open_interest_query_rejected(code):
                     self._predeploy_oi_failed = True
                     self._predeploy_oi_unknown_reason = (
@@ -10982,6 +11023,11 @@ class BacktestApp:
         if n_reloaded > 0:
             self._live_log_msg(
                 f"已載入歷史1分K Reloaded {n_reloaded} saved 1m bars from CSV", "status")
+        # Resume can land inside the session-end window. Flatten now;
+        # do not wait for the next 1-min bar. A persisted halt stays put.
+        flatten = getattr(self, "_flatten_session_end_after_resume", None)
+        if callable(flatten):
+            flatten()
 
         symbol = self._live_runner.symbol
         # MTX00/TMF00 use TX00 ticks (same TAIEX index prices)
@@ -11187,6 +11233,29 @@ class BacktestApp:
             except Exception:
                 pass
 
+    def _flatten_session_end_after_resume(self) -> None:
+        """Run the session-end flatten immediately after a resume.
+
+        A restart child can finish login and position resume already
+        inside 04:58–05:00 / 13:43–13:45 (or the settlement window).
+        This uses the existing flatten check and does not wait for a
+        new 1-min bar. A persisted halt is left untouched.
+        """
+        guard = getattr(self, "_trading_guard", None)
+        if guard is not None and getattr(guard, "halted", False):
+            return
+        runner = getattr(self, "_live_runner", None)
+        if runner is None:
+            return
+        try:
+            if int(getattr(runner.broker, "position_size", 0) or 0) <= 0:
+                return
+        except (TypeError, ValueError):
+            return
+        # The FORCE_CLOSE decision is what sends the real flatten. Live
+        # callbacks already route that decision; do not send a second order.
+        self._check_session_end_close()
+
     def _check_session_end_close(self):
         """Force-close open positions before market session ends.
 
@@ -11382,7 +11451,18 @@ class BacktestApp:
         # trajectory across a stale-tick incident from the debug log alone.
         _log_debug(
             f"[WATCHDOG] check: elapsed={mins}m action={action!r} "
-            f"active={wd.active} warn_disconnect_count={self._warn_disconnect_count}")
+            f"active={wd.active} warn_disconnect_count={self._warn_disconnect_count} "
+            f"auth_expired={bool(getattr(self, '_auth_expired', False))} "
+            f"code={getattr(self, '_auth_expired_code', None)}")
+
+        recover = getattr(self, "_maybe_auth_expired_recovery", None)
+        if callable(recover):
+            try:
+                recover()
+            except Exception as exc:
+                _log_debug(
+                    f"[WATCHDOG] auth-expiry recovery skipped: "
+                    f"[{type(exc).__name__}] {exc}")
 
         if action is None:
             return
@@ -11934,6 +12014,7 @@ class BacktestApp:
                     f"{label}未知（查詢失敗：{type(e).__name__}）", req)
                 return
             _log(f"[MODE REQUEST] {name} code={code} id={req.request_id}")
+            _maybe_note_sk_return(self, name, code)
             if open_interest_query_rejected(code):
                 self._finish_mode_request(
                     bot_dir, req.request_id, req.mode, _mreq.STATUS_REFUSED,
@@ -12547,6 +12628,128 @@ class BacktestApp:
 
     _FORCE_CLOSE_RETRY_DELAYS = [5000, 10000, 15000]  # ms
 
+    def _on_auth_expired(self, source, code, detail="") -> None:
+        """Latch SKOrderLib auth expiry. Does not persist a halt.
+
+        The once-per-session keep-position restart needs a clean child.
+        A persisted halt is written only when that restart is refused.
+        """
+        first = not bool(getattr(self, "_auth_expired", False))
+        self._auth_expired = True
+        try:
+            self._auth_expired_code = int(code)
+        except (TypeError, ValueError):
+            self._auth_expired_code = code
+        self._auth_expired_source = str(source or "")
+        coord = getattr(self, "_portfolio_coord", None)
+        if coord is not None:
+            try:
+                coord._auth_expired = True
+                coord._auth_expired_code = self._auth_expired_code
+            except Exception:
+                pass
+        if not first:
+            return
+        self._auth_expired_at = time.time()
+        try:
+            from src.utils.log_redact import scrub_ids
+            safe_detail = scrub_ids(str(detail or ""))[:180]
+        except Exception:
+            safe_detail = ""
+        msg = (
+            f"SKCOM 驗證逾時 auth expired code={self._auth_expired_code} "
+            f"source={self._auth_expired_source} — 請重新登入。"
+            f" Real orders blocked."
+        )
+        if safe_detail:
+            msg = f"{msg} {safe_detail}"
+        try:
+            _log(f"[AUTH] {msg}")
+        except Exception:
+            pass
+        if not getattr(self, "_auth_expired_alerted", False):
+            self._auth_expired_alerted = True
+            self._emit_auth_expired_alert(msg)
+        try:
+            self._publish_link_heartbeat()
+        except Exception:
+            pass
+
+    def _emit_auth_expired_alert(self, msg: str) -> None:
+        discord = _discord
+        if discord is None or not getattr(discord, "enabled", False):
+            return
+        try:
+            discord.notify(f"⚠️ {msg}", priority=True)
+        except Exception as exc:
+            try:
+                _log(f"[AUTH] discord alert failed: [{type(exc).__name__}] {exc}")
+            except Exception:
+                pass
+
+    def _flush_auth_discord(self) -> None:
+        discord = _discord
+        flush = getattr(discord, "flush", None)
+        if not callable(flush):
+            return
+        try:
+            from src.live.discord_notify import FLUSH_EXIT_TIMEOUT_S
+            flush(FLUSH_EXIT_TIMEOUT_S)
+        except Exception as exc:
+            try:
+                _log(f"[AUTH] discord flush failed: [{type(exc).__name__}] {exc}")
+            except Exception:
+                pass
+
+    def _fail_closed_auth_expired(self, reason: str) -> None:
+        """Persist halt after the once-per-session restart is refused."""
+        if getattr(self, "_auth_expired_halted", False):
+            self._flush_auth_discord()
+            return
+        self._auth_expired_halted = True
+        code = getattr(self, "_auth_expired_code", "")
+        halt_reason = f"auth_expired code={code} ({reason})"
+        coord = getattr(self, "_portfolio_coord", None)
+        if coord is not None:
+            if not getattr(coord.guard, "halted", False):
+                coord.guard.on_position_unknown(halt_reason)
+            try:
+                coord.persist_state()
+            except Exception as exc:
+                _log(f"[AUTH] portfolio halt persist failed: "
+                     f"[{type(exc).__name__}] {exc}")
+        else:
+            guard = getattr(self, "_trading_guard", None)
+            if guard is not None and not getattr(guard, "halted", False):
+                guard.on_position_unknown(halt_reason)
+            runner = getattr(self, "_live_runner", None)
+            save = getattr(runner, "_auto_save_session", None)
+            if callable(save):
+                try:
+                    save()
+                except Exception:
+                    pass
+        try:
+            _log(f"[AUTH] fail-closed halt: {halt_reason}")
+        except Exception:
+            pass
+        if not getattr(self, "_auth_expired_halt_alerted", False):
+            self._auth_expired_halt_alerted = True
+            self._emit_auth_expired_alert(
+                f"SKCOM auth expired; restart refused ({reason}). "
+                f"Trading halted. code={code}")
+        self._flush_auth_discord()
+
+    def _maybe_auth_expired_recovery(self) -> None:
+        """GUI has no keep-position restart poll. Headless/portfolio do."""
+        if not getattr(self, "_auth_expired", False):
+            return
+        if getattr(self, "_portfolio_coord", None) is not None:
+            return
+        if getattr(self, "_headless", False):
+            return
+        self._fail_closed_auth_expired("gui_no_restart")
+
     def _send_real_order(self, buy_sell, order_symbol, action_type, sim_price,
                          new_close=2, exit_type="", exit_limit=None,
                          exit_open_position=False):
@@ -12569,6 +12772,12 @@ class BacktestApp:
             return False
         if not self._futures_account:
             self._live_log_msg("實單失敗 Order FAILED: no futures account", "exit")
+            return False
+        if getattr(self, "_auth_expired", False):
+            self._live_log_msg(
+                "實單失敗 Order FAILED: SKCOM auth expired", "exit")
+            self._log_order_decision(
+                "REAL_ORDER_BLOCKED", "SKCOM auth expired")
             return False
 
         # Margin check for new positions (entries). A reply recovery
@@ -12667,6 +12876,8 @@ class BacktestApp:
             # Synchronous send — returns immediately for IOC market orders
             message, code = _broker.place_order(user_id, oOrder, False)
             _log(f"REAL ORDER RESULT: code={code} message={message}")
+            auth_hit = _maybe_note_sk_return(
+                self, "SendFutureOrderCLR", code, message)
 
             if code == 0:
                 self._live_log_msg(f"實單已送出 Order sent: {message}", action_type)
@@ -12742,7 +12953,7 @@ class BacktestApp:
                 err_msg = _return_code_text(code)
                 self._live_log_msg(f"實單失敗 Order FAILED: code={code} {err_msg} | {message}", "exit")
                 _log(f"REAL ORDER FAILED: code={code} err={err_msg} msg={message}")
-                if _discord and _discord.enabled:
+                if (not auth_hit) and _discord and _discord.enabled:
                     _discord.order_failed(side_str, order_symbol, code, err_msg)
                 self._log_order_decision(
                     "REAL_ORDER_FAILED",
@@ -12764,6 +12975,10 @@ class BacktestApp:
         rejected. After all retries exhausted, emits loud alarm and does NOT
         mark simulated broker as flat (prevents sim/real divergence).
         """
+        if getattr(self, "_auth_expired", False):
+            _log("FORCE CLOSE RETRY skipped: SKCOM auth expired")
+            return
+
         if attempt > max_attempts:
             # All retries exhausted — loud alarm
             msg = (f"強制平倉全部失敗 FORCE CLOSE ALL RETRIES FAILED "
@@ -12972,8 +13187,9 @@ class BacktestApp:
         # confirm, or the 10s timeout downgrades the bot.
         try:
             user_id = self.login_user_var.get().strip()
-            _broker.get_open_interest(
+            code = _broker.get_open_interest(
                 user_id, self._futures_account, 1)
+            _maybe_note_sk_return(self, "GetOpenInterestGW", code)
         except Exception as e:
             _log(f"FILL POLL: GetOpenInterestGW error: {e}")
 
@@ -13890,6 +14106,7 @@ class BacktestApp:
             self._note_equity_refresh_failed(
                 f"[{type(exc).__name__}] {exc}")
             return
+        _maybe_note_sk_return(self, "GetFutureRights", code)
         if self._equity_refresh_code_failed(code):
             self._note_equity_refresh_failed(
                 f"GetFutureRights returned {code}")
@@ -13956,10 +14173,12 @@ class BacktestApp:
             # Latest query only. clear_positions() does not drop an
             # answer that already landed for the current generation.
             self._account_monitor.begin_oi_query()
-            _broker.get_open_interest(
+            oi_code = _broker.get_open_interest(
                 user_id, self._futures_account, 1)
-            _broker.get_future_rights(
+            _maybe_note_sk_return(self, "GetOpenInterestGW", oi_code)
+            rights_code = _broker.get_future_rights(
                 user_id, self._futures_account, 1)  # 1=TWD
+            _maybe_note_sk_return(self, "GetFutureRights", rights_code)
         except Exception as e:
             _log(f"帳戶查詢失敗 Account query error: {e}")
 

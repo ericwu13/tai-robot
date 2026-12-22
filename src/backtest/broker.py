@@ -929,6 +929,47 @@ class SimulatedBroker:
             self.last_exit_limit = None
             self._close_position("force_close", close, bar_index)
 
+    def reopen_unaccepted_exit(self) -> bool:
+        """Undo the last sim close when that exit never got a real order.
+
+        LiveRunner closes the sim book before ``SendFutureOrderCLR``. If
+        that send is rejected, the trade stays in history with an empty
+        ``exit_order_seq`` and the real lot is still open. An auth-expiry
+        restart has to put the sim position back so ``--resume`` manages
+        the same lot. A close that already carries an exit seq was
+        accepted by the broker and is left closed.
+        """
+        if self.position_size > 0 or not self.trades:
+            return False
+        trade = self.trades[-1]
+        if str(getattr(trade, "exit_order_seq", "") or "").strip():
+            return False
+        try:
+            qty = int(trade.qty or 0)
+        except (TypeError, ValueError):
+            return False
+        if qty <= 0 or trade.side is None:
+            return False
+        closed_pnl = self._cumulative_pnl
+        self.trades.pop()
+        self._cumulative_pnl -= int(trade.pnl or 0)
+        if self.equity_curve and self.equity_curve[-1] == closed_pnl:
+            self.equity_curve.pop()
+        self.position_size = qty
+        self.position_side = trade.side
+        self.entry_price = trade.entry_price
+        self.entry_tag = trade.tag
+        self.entry_bar_index = trade.entry_bar_index
+        self._entry_dt = trade.entry_dt
+        self.entry_strategy = trade.strategy
+        self.real_entry_price = int(trade.real_entry_price or 0)
+        self.real_entry_dt = trade.real_entry_dt or ""
+        self.entry_order_seq = str(trade.entry_order_seq or "")
+        self.entry_seq_tracked = bool(trade.seq_tracked)
+        if trade.source:
+            self.trade_source = trade.source
+        return True
+
     def record_equity(self) -> None:
         """Record equity point for bars without trades."""
         if len(self.equity_curve) == 0 or self.equity_curve[-1] != self._cumulative_pnl:

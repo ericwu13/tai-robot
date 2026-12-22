@@ -35,7 +35,8 @@ import run_backtest as rb
 from src.backtest.report import export_trades_csv, format_report
 from src.live.deploy_request import DeployRequest
 from src.live.degraded_restart import (
-    AlertOnly, DegradedRestartPolicy, RestartDecision, save_auto_restart,
+    AlertOnly, Defer, DegradedRestartPolicy, RestartDecision,
+    auth_restart_refused, save_auto_restart,
 )
 from src.live.headless import (
     EXIT_BACKTEST_FAILED, EXIT_BOT_STOPPED, EXIT_DEPLOY_REFUSED, EXIT_LOGIN,
@@ -456,19 +457,35 @@ class DeployDriver(_Driver):
         app = self.app
         if getattr(app, "_live_runner", None) is None:
             return
-        outcome = self._restart_policy_or_new().observe_app(
-            app, bot_dir=self.bot_dir)
+        policy = self._restart_policy_or_new()
+        outcome = policy.observe_app(app, bot_dir=self.bot_dir)
+        halted = bool(
+            getattr(app, "_auth_expired_halted", False)
+            or getattr(getattr(app, "_trading_guard", None), "halted", False)
+        )
+        if isinstance(outcome, RestartDecision) and halted:
+            # Same per-session dedup as observe_portfolio: poll 1 is
+            # AlertOnly, later polls are Noop and send no Discord.
+            outcome = policy._alert_once(outcome.session_key, "halted")
         if isinstance(outcome, RestartDecision):
             self._begin_degraded_restart(outcome)
         elif isinstance(outcome, AlertOnly):
             self._alert_restart_skipped(outcome)
         else:
             self._log_restart_outcome(outcome)
+        # Fail-close only when the policy refused. A closed market or a
+        # fill-pending defer waits; the in-memory latch already blocks orders.
+        if getattr(app, "_auth_expired", False) and auth_restart_refused(outcome):
+            fail = getattr(app, "_fail_closed_auth_expired", None)
+            if callable(fail):
+                fail(str(getattr(outcome, "reason", "") or "restart_ineligible"))
 
     def _begin_degraded_restart(self, decision: RestartDecision) -> None:
         app = self.app
         runner = app._live_runner
         mode = str(getattr(app, "_trading_mode", "") or "")
+        if getattr(app, "_auth_expired", False):
+            self._reopen_unfilled_real_exit()
         keep = (
             mode == "auto"
             and bool(getattr(app._trading_guard, "real_entry_confirmed", False))
@@ -490,9 +507,26 @@ class DeployDriver(_Driver):
         )
         save_auto_restart(self.bot_dir, decision.session_key, old_pid=os.getpid())
         self._notify_restart_starting(decision, keep)
+        _flush_discord(getattr(rb, "_discord", None))
         app._stop_live(keep_position=True)
         self._pending_restart_cmd = cmd
-        self.finish(EXIT_OK, "degraded auto-restart")
+        reason = getattr(decision, "reason", "") or "degraded auto-restart"
+        self.finish(EXIT_OK, reason if reason == "auth_expired_507" else "degraded auto-restart")
+
+    def _reopen_unfilled_real_exit(self) -> None:
+        """Put back a sim close whose real exit order was never accepted."""
+        app = self.app
+        guard = getattr(app, "_trading_guard", None)
+        if not bool(getattr(guard, "real_entry_confirmed", False)):
+            return
+        runner = getattr(app, "_live_runner", None)
+        broker = getattr(runner, "broker", None) if runner is not None else None
+        reopen = getattr(broker, "reopen_unaccepted_exit", None)
+        if not callable(reopen) or not reopen():
+            return
+        save = getattr(runner, "_auto_save_session", None)
+        if callable(save):
+            save()
 
     def _position_kept_text(self, keep: bool) -> str:
         runner = self.app._live_runner
@@ -521,8 +555,9 @@ class DeployDriver(_Driver):
         runner = app._live_runner
         bot = str(getattr(runner, "bot_name", "") or getattr(self.args, "bot", ""))
         mode = str(getattr(app, "_trading_mode", "") or "")
+        why = getattr(decision, "reason", "") or "degraded"
         rb._log(f"[HEADLESS] degraded auto-restart session={decision.session_key} "
-                f"mode={mode} keep_real={keep} pid={os.getpid()}")
+                f"mode={mode} keep_real={keep} pid={os.getpid()} reason={why}")
         discord = getattr(rb, "_discord", None)
         if discord is None or not getattr(discord, "enabled", False):
             return
@@ -846,6 +881,11 @@ def _spawn_pending_restart(driver, code: int) -> int:
         if bot_dir:
             from src.live.degraded_restart import clear_pending_notify
             clear_pending_notify(bot_dir)
+        app = getattr(driver, "app", None)
+        if getattr(app, "_auth_expired", False):
+            fail = getattr(app, "_fail_closed_auth_expired", None)
+            if callable(fail):
+                fail("spawn_failed")
         return EXIT_BOT_STOPPED
     rb._safe_log(f"[HEADLESS] spawned replacement pid={proc.pid}")
     _flush_discord(getattr(rb, "_discord", None))
