@@ -326,7 +326,9 @@ details.pnl[open] > summary::before { content: "▾"; }
   background: linear-gradient(90deg, var(--up) 50%, var(--down) 50%); }
 .pnl-opt { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; font-weight: 400;
   color: var(--muted); cursor: pointer; }
-.pnl-opts { padding: 0 2px 6px; }
+.pnl-opts { padding: 0 2px 6px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.pnl-opts .seg button { font-size: 12px; padding: 3px 10px; }
+#f-pnl-reset { font-size: 12px; padding: 3px 10px; }
 .filter-chip { display: inline-flex; gap: 6px; align-items: center; padding: 1px 8px; border-radius: 6px;
   background: var(--ok-bg); color: var(--ok); font-size: 12px; font-weight: 700; cursor: pointer; }
 /* Futures account balance, shown beside 實單帳本 even when the book is empty. */
@@ -447,7 +449,16 @@ details.pnl[open] > summary::before { content: "▾"; }
     <details class="panel pnl" id="f-pnl-box" style="margin-bottom:16px">
       <summary class="section-title"><span data-i18n="fleet.pnl_title"></span>
         <span class="pnl-legend" id="f-pnl-legend"></span></summary>
-      <div class="pnl-opts"><label class="pnl-opt" data-i18n-title="pnl.mkt_title_fleet"><input type="checkbox" id="f-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label></div>
+      <div class="pnl-opts">
+        <span class="seg" id="f-pnl-range">
+          <button type="button" data-range="7d" data-i18n="pnl.range_7d"></button>
+          <button type="button" data-range="30d" class="on" data-i18n="pnl.range_30d"></button>
+          <button type="button" data-range="90d" data-i18n="pnl.range_90d"></button>
+          <button type="button" data-range="all" data-i18n="pnl.range_all"></button>
+        </span>
+        <button type="button" id="f-pnl-reset" hidden data-i18n="pnl.reset"></button>
+        <label class="pnl-opt" data-i18n-title="pnl.mkt_title_fleet"><input type="checkbox" id="f-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label>
+      </div>
       <div class="chart pnl-chart" id="f-pnl"></div>
       <div class="empty" id="f-pnl-empty" hidden data-i18n="pnl.empty"></div>
     </details>
@@ -1250,6 +1261,11 @@ const I18N = {
     "header.loading": "讀取中…",
     "banner.offline": "無法連線到監控伺服器，畫面上的資料可能已過時。",
     "fleet.pnl_title": "全隊損益走勢（每交易日累計）",
+    "pnl.range_7d": "近 7 天",
+    "pnl.range_30d": "近 30 天",
+    "pnl.range_90d": "近 90 天",
+    "pnl.range_all": "全部",
+    "pnl.reset": "重置",
     "pnl.mkt_title_fleet": "左軸：台指期每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
     "pnl.overlay": "疊加台指期走勢",
     "pnl.empty": "尚無已平倉交易",
@@ -1887,6 +1903,11 @@ const I18N = {
     "header.loading": "Loading…",
     "banner.offline": "Can't reach the monitor. The figures on screen may be stale.",
     "fleet.pnl_title": "Fleet P&L (cumulative by trading day)",
+    "pnl.range_7d": "Last 7 days",
+    "pnl.range_30d": "Last 30 days",
+    "pnl.range_90d": "Last 90 days",
+    "pnl.range_all": "All",
+    "pnl.reset": "Reset",
     "pnl.mkt_title_fleet": "Left axis: one TX candle per trading day (night open through the next day-session close, the same trading day as P&L)",
     "pnl.overlay": "Overlay TX futures",
     "pnl.empty": "No closed trades yet",
@@ -2467,6 +2488,44 @@ function fillPnlDays(points, days) {
     return { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
   });
 }
+// Fleet 損益走勢 range: calendar days back from the newest session, inclusive.
+// Values stay the series' true cumulative; the window only chooses the view.
+const FLEET_PNL_RANGE_DAYS = { "7d": 7, "30d": 30, "90d": 90, all: 0 };
+const FLEET_PNL_RANGE_DEFAULT = "30d";
+function fleetPnlRangeKey(key) {
+  return Object.prototype.hasOwnProperty.call(FLEET_PNL_RANGE_DAYS, key) ? key : FLEET_PNL_RANGE_DEFAULT;
+}
+function fleetPnlShiftSession(session, deltaDays) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(session || "");
+  if (!m) return session;
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + deltaDays));
+  const z = (n) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${z(dt.getUTCMonth() + 1)}-${z(dt.getUTCDate())}`;
+}
+function fleetPnlWindow(points, rangeKey) {
+  if (!points || !points.length) return null;
+  const first = points[0].session;
+  const last = points[points.length - 1].session;
+  const days = FLEET_PNL_RANGE_DAYS[fleetPnlRangeKey(rangeKey)] || 0;
+  if (!days) return { from: first, to: last };
+  const cut = fleetPnlShiftSession(last, 1 - days);
+  let from = first;
+  for (let i = 0; i < points.length; i++) {
+    if (points[i].session >= cut) { from = points[i].session; break; }
+  }
+  return { from, to: last };
+}
+function fleetPnlSameWindow(visible, window) {
+  if (!visible || !window) return false;
+  return bdayKey(visible.from) === window.from && bdayKey(visible.to) === window.to;
+}
+function readFleetPnlRange() {
+  try {
+    const v = localStorage.getItem("fleetPnlRange");
+    if (v && Object.prototype.hasOwnProperty.call(FLEET_PNL_RANGE_DAYS, v)) return v;
+  } catch (e) { /* private mode */ }
+  return FLEET_PNL_RANGE_DEFAULT;
+}
 function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, (v > 0 ? "+" : "") + fmtInt(v || 0)); }
 
 function tile(k, v) { return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)); }
@@ -2478,6 +2537,7 @@ const App = {
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
   pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, balance: null,
+  fleetPnlRange: FLEET_PNL_RANGE_DEFAULT, fleetPnlCustom: false, fleetPnlSavedTime: null,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -3985,20 +4045,28 @@ const App = {
 
   // 損益走勢: one chart object per container. Real = solid baseline, red
   // above 0 / green below (紅漲綠跌). Sim = dashed, the same colours muted.
-  makePnlChart(container, onClick) {
+  makePnlChart(container, onClick, opts) {
     if (!window.LightweightCharts) return null;
+    // Fleet chart only: wheel zooms the X axis, drag pans. The bot chart
+    // keeps the wheel for page scroll and click-to-filter a trading day.
+    const zoom = !!(opts && opts.zoom);
     const chart = LightweightCharts.createChart(container, {
       layout: { background: { color: this.css("--panel") }, textColor: this.css("--muted"),
         fontFamily: getComputedStyle(document.body).fontFamily },
       grid: { vertLines: { visible: false }, horzLines: { color: this.css("--line") } },
-      rightPriceScale: { borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 } },
-      leftPriceScale: { visible: false, borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 } },
+      // autoScale fits the visible X window. 4.1.3 turns it on with
+      // applyOptions({ autoScale: true }). No series pins min/max.
+      rightPriceScale: { borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 }, autoScale: true },
+      leftPriceScale: { visible: false, borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 }, autoScale: true },
       // minBarSpacing lets fitContent show every session on a phone; drag
-      // (not the wheel, which must keep scrolling the page) pans.
+      // pans. The bot chart leaves the wheel for page scroll.
       timeScale: { borderColor: this.css("--line"), minBarSpacing: 0.5 },
       localization: { locale: "zh-TW", priceFormatter: (p) => fmtInt(Math.round(p)) },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: false, autoSize: true,
+      handleScale: zoom
+        ? { mouseWheel: true, pinch: true, axisPressedMouseMove: false, axisDoubleClickReset: false }
+        : false,
+      autoSize: true,
     });
     const up = this.css("--up"), down = this.css("--down");
     // 台指期 overlay on the left axis, added first so the P&L lines draw on
@@ -4023,13 +4091,15 @@ const App = {
       topLineColor: this.rgba(up, 0.45), bottomLineColor: this.rgba(down, 0.45) });
     const real = chart.addBaselineSeries({ ...base, lineWidth: 2,
       topLineColor: up, bottomLineColor: down, lastValueVisible: true });
-    const box = { chart, sim, real, mkt, points: [], market: null, showMkt: true };
+    const box = { chart, sim, real, mkt, points: [], market: null, showMkt: true, keepView: zoom };
     // The container's final width arrives after first paint (a just-opened
     // <details>, a phone layout). Re-fit to it so every session stays in view.
     // Next frame: the chart's own autoSize observer applies the new width
     // after this callback, so fitting here would use the old one.
     if (window.ResizeObserver) new ResizeObserver(() => requestAnimationFrame(() => {
-      if (box.points.length) chart.timeScale().fitContent();
+      if (!box.points.length) return;
+      if (typeof box.onResize === "function") box.onResize();
+      else chart.timeScale().fitContent();
     })).observe(container);
     chart.subscribeCrosshairMove((param) => this.pnlHover(box, bdayKey(param && param.time)));
     if (onClick) chart.subscribeClick((param) => {
@@ -4078,9 +4148,12 @@ const App = {
     (hasRealLine ? box.real : box.sim).setMarkers(marks);
     (hasRealLine ? box.sim : box.real).setMarkers([]);
     // A chart built inside a just-opened <details> has no width yet; fit on
-    // the next frame, after layout.
-    box.chart.timeScale().fitContent();
-    requestAnimationFrame(() => box.chart.timeScale().fitContent());
+    // the next frame, after layout. The fleet chart keeps its own range /
+    // zoom and applies that view after this fill (keepView).
+    if (!box.keepView) {
+      box.chart.timeScale().fitContent();
+      requestAnimationFrame(() => box.chart.timeScale().fitContent());
+    }
     this.pnlHover(box, null);
   },
 
@@ -4165,10 +4238,105 @@ const App = {
 
   drawFleetPnl() {
     if (!this.fleetPnl || !window.LightweightCharts || !$("f-pnl-box").open) return;
-    if (!this.fleetPnlChart) this.fleetPnlChart = this.makePnlChart($("f-pnl"), null);
+    if (!this.fleetPnlChart) {
+      this.fleetPnlChart = this.makePnlChart($("f-pnl"), null, { zoom: true });
+      if (this.fleetPnlChart) this.bindFleetPnlChart(this.fleetPnlChart);
+    }
     if (!this.fleetPnlChart) return;
     Object.assign(this.fleetPnlChart, { market: this.fleetPnlMkt, showMkt: this.showMkt });
+    this.fleetPnlChart.ignoreViewChange = true;
     this.fillPnl(this.fleetPnlChart, this.fleetPnl, "f-pnl-legend", "f-pnl-empty", "f-pnl", null);
+    this.applyFleetPnlView(this.fleetPnlChart);
+  },
+
+  bindFleetPnlChart(box) {
+    box.onResize = () => this.applyFleetPnlView(box);
+    box.chart.timeScale().subscribeVisibleLogicalRangeChange(() => this.onFleetPnlViewChange(box));
+  },
+
+  autoscaleFleetPnl(box) {
+    if (!box || !box.chart) return;
+    for (const id of ["right", "left"]) {
+      try { box.chart.priceScale(id).applyOptions({ autoScale: true }); } catch (e) { /* scale absent */ }
+    }
+  },
+
+  syncFleetPnlUi() {
+    const reset = $("f-pnl-reset");
+    if (reset) reset.hidden = !this.fleetPnlCustom;
+    const seg = $("f-pnl-range");
+    if (seg) for (const b of seg.children) b.classList.toggle("on", b.dataset.range === this.fleetPnlRange);
+  },
+
+  applyFleetPnlView(box, forcePreset) {
+    this.syncFleetPnlUi();
+    if (!box || !box.chart) return;
+    const pts = box.points || [];
+    if (!pts.length) {
+      this.fleetPnlCustom = false;
+      box.ignoreViewChange = false;
+      this.syncFleetPnlUi();
+      return;
+    }
+    const ts = box.chart.timeScale();
+    box.ignoreViewChange = true;
+    const apply = () => {
+      if (!box.points || !box.points.length) return;
+      if (!forcePreset && this.fleetPnlCustom && this.fleetPnlSavedTime) {
+        ts.setVisibleRange(this.fleetPnlSavedTime);
+      } else {
+        const win = fleetPnlWindow(box.points, this.fleetPnlRange);
+        const short = !win || win.from === win.to || box.points.length < 2
+          || this.fleetPnlRange === "all"
+          || (win.from === box.points[0].session && win.to === box.points[box.points.length - 1].session);
+        if (short) ts.fitContent();
+        else ts.setVisibleRange({ from: win.from, to: win.to });
+        this.fleetPnlCustom = false;
+        this.fleetPnlSavedTime = null;
+      }
+      this.autoscaleFleetPnl(box);
+      this.syncFleetPnlUi();
+    };
+    apply();
+    // setData / setVisibleRange fire range events asynchronously, including
+    // after this call. Hold the lock across two frames so a refresh cannot
+    // mistake the library's own fit for a user zoom.
+    requestAnimationFrame(() => {
+      apply();
+      requestAnimationFrame(() => { box.ignoreViewChange = false; });
+    });
+  },
+
+  onFleetPnlViewChange(box) {
+    if (!box || box.ignoreViewChange || !box.chart || !(box.points || []).length) return;
+    const ts = box.chart.timeScale();
+    const visible = ts.getVisibleRange();
+    const preset = fleetPnlWindow(box.points, this.fleetPnlRange);
+    if (fleetPnlSameWindow(visible, preset)) {
+      this.fleetPnlCustom = false;
+      this.fleetPnlSavedTime = null;
+    } else if (visible) {
+      this.fleetPnlCustom = true;
+      this.fleetPnlSavedTime = { from: bdayKey(visible.from), to: bdayKey(visible.to) };
+    }
+    this.autoscaleFleetPnl(box);
+    this.syncFleetPnlUi();
+  },
+
+  setFleetPnlRange(key) {
+    this.fleetPnlRange = fleetPnlRangeKey(key);
+    this.fleetPnlCustom = false;
+    this.fleetPnlSavedTime = null;
+    try { localStorage.setItem("fleetPnlRange", this.fleetPnlRange); } catch (e) { /* private mode */ }
+    this.syncFleetPnlUi();
+    if (this.fleetPnlChart) this.applyFleetPnlView(this.fleetPnlChart, true);
+  },
+
+  resetFleetPnlView() {
+    this.fleetPnlCustom = false;
+    this.fleetPnlSavedTime = null;
+    if (this.fleetPnlChart) this.applyFleetPnlView(this.fleetPnlChart, true);
+    else this.syncFleetPnlUi();
   },
 
   ensureCharts() {
@@ -4370,6 +4538,12 @@ const App = {
       try { localStorage.setItem("fleetPnlOpen", $("f-pnl-box").open ? "1" : "0"); } catch (e) {}
       this.refreshFleetPnl();
     });
+    this.fleetPnlRange = readFleetPnlRange();
+    this.syncFleetPnlUi();
+    for (const btn of $("f-pnl-range").children) btn.addEventListener("click", () => {
+      this.setFleetPnlRange(btn.dataset.range);
+    });
+    $("f-pnl-reset").addEventListener("click", () => this.resetFleetPnlView());
     $("back").addEventListener("click", () => { location.hash = ""; });
     $("btn-stop").addEventListener("click", () => this.confirmControl("stop"));
     $("btn-paper").addEventListener("click", () => this.confirmControl("paper"));
