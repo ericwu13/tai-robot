@@ -289,11 +289,36 @@ def _fresh_tick_at(app) -> float:
         return 0.0
 
 
+def _confirmed_close_never_sent(app) -> bool:
+    """True when the sim already closed but the real exit was never accepted.
+
+    ``real_entry_confirmed`` stays set until the exit fill. The closed
+    trade's empty ``exit_order_seq`` means ``SendFutureOrderCLR`` did not
+    return OK, so the broker lot is still open.
+    """
+    guard = getattr(app, "_trading_guard", None)
+    if not bool(getattr(guard, "real_entry_confirmed", False)):
+        return False
+    runner = getattr(app, "_live_runner", None)
+    broker = getattr(runner, "broker", None) if runner is not None else None
+    trades = list(getattr(broker, "trades", None) or [])
+    if not trades:
+        return False
+    last = trades[-1]
+    if str(getattr(last, "exit_order_seq", "") or "").strip():
+        return False
+    try:
+        return int(getattr(last, "qty", 0) or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def holding_open_position(app) -> bool:
     """True when a restart must still be able to flatten.
 
     Portfolio: non-zero ``current_real_net_qty`` or any sleeve still open.
-    Single-bot / EXE: non-zero broker ``position_size``.
+    Single-bot / EXE: non-zero broker ``position_size``, or a confirmed
+    real lot whose sim close never got an accepted exit order.
     """
     coord = getattr(app, "_portfolio_coord", None)
     if coord is not None:
@@ -314,9 +339,11 @@ def holding_open_position(app) -> bool:
     runner = getattr(app, "_live_runner", None)
     broker = getattr(runner, "broker", None) if runner is not None else None
     try:
-        return int(getattr(broker, "position_size", 0) or 0) > 0
+        if int(getattr(broker, "position_size", 0) or 0) > 0:
+            return True
     except (TypeError, ValueError):
         return False
+    return _confirmed_close_never_sent(app)
 
 
 def _fill_is_pending(app) -> bool:

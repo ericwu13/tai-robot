@@ -484,6 +484,8 @@ class DeployDriver(_Driver):
         app = self.app
         runner = app._live_runner
         mode = str(getattr(app, "_trading_mode", "") or "")
+        if getattr(app, "_auth_expired", False):
+            self._reopen_unfilled_real_exit()
         keep = (
             mode == "auto"
             and bool(getattr(app._trading_guard, "real_entry_confirmed", False))
@@ -510,6 +512,21 @@ class DeployDriver(_Driver):
         self._pending_restart_cmd = cmd
         reason = getattr(decision, "reason", "") or "degraded auto-restart"
         self.finish(EXIT_OK, reason if reason == "auth_expired_507" else "degraded auto-restart")
+
+    def _reopen_unfilled_real_exit(self) -> None:
+        """Put back a sim close whose real exit order was never accepted."""
+        app = self.app
+        guard = getattr(app, "_trading_guard", None)
+        if not bool(getattr(guard, "real_entry_confirmed", False)):
+            return
+        runner = getattr(app, "_live_runner", None)
+        broker = getattr(runner, "broker", None) if runner is not None else None
+        reopen = getattr(broker, "reopen_unaccepted_exit", None)
+        if not callable(reopen) or not reopen():
+            return
+        save = getattr(runner, "_auto_save_session", None)
+        if callable(save):
+            save()
 
     def _position_kept_text(self, keep: bool) -> str:
         runner = self.app._live_runner

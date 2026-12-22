@@ -519,6 +519,58 @@ def test_single_bot_budget_spent_fail_closed_halts_without_second_spawn(
     assert "--confirm-net" not in joined
 
 
+def test_auth_restart_keeps_real_lot_after_sim_close_before_failed_exit(
+        tmp_path, monkeypatch):
+    """A 507 on the real exit leaves the sim book flat and the real lot open.
+
+    The keep-position restart must still pass --allow-existing-position and
+    save the sim position open, or the headless child refuses the lot.
+    """
+    from src.live.session_store import load_session
+
+    runner = _runner(tmp_path, "auto")
+    runner.broker.force_close(
+        max(int(getattr(runner.broker, "_bar_index", 0) or 0), 1),
+        22510, "2026-02-20 09:02")
+    assert runner.broker.position_size == 0
+    assert runner.broker.trades
+    assert runner.broker.trades[-1].exit_order_seq == ""
+    app, _discord = _headless_app(monkeypatch, runner, "auto")
+    driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto", size=0, confirmed=True)
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    app._last_fresh_tick_at = 1_700_000_100.0
+    app._link_host = SimpleNamespace(snapshot=lambda: {"degraded": False, "reply": "ready"})
+    driver._restart_policy = _Clock().policy()
+    driver._poll_once()
+    cmd = driver._pending_restart_cmd
+    assert cmd is not None
+    assert "--allow-existing-position" in cmd
+    assert "--allow-unknown-position" not in cmd
+    saved = load_session(runner._session_path)
+    assert saved is not None
+    assert int((saved.get("broker") or {}).get("position_size") or 0) > 0
+    assert (saved.get("broker") or {}).get("position_side") == "LONG"
+
+
+def test_auth_restart_near_close_keeps_unfilled_real_exit(tmp_path, monkeypatch):
+    runner = _runner(tmp_path, "auto")
+    runner.broker.force_close(
+        max(int(getattr(runner.broker, "_bar_index", 0) or 0), 1),
+        22510, "2026-02-20 09:02")
+    app, _discord = _headless_app(monkeypatch, runner, "auto")
+    driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto", size=0, confirmed=True)
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    clock = _Clock()
+    clock.mins = 5
+    driver._restart_policy = clock.policy()
+    driver._poll_once()
+    assert driver._pending_restart_cmd is not None
+    assert "--allow-existing-position" in driver._pending_restart_cmd
+    assert app._trading_guard.halted is False
+
+
 def test_headless_auth_restart_keeps_position_and_omits_halt_bypass_flags(
         tmp_path, monkeypatch):
     runner = _runner(tmp_path, "auto")
