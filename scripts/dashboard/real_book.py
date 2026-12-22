@@ -11,7 +11,9 @@ Sources (written by ``src/portfolio/coordinator.py``, read here only):
 - ``portfolio_state.json`` (``persist_state``): ``current_real_net_qty``,
   ``avg_real_entry_price``, ``guard_halted`` / ``guard_paused`` /
   ``guard_reason``, ``broker_loss_today`` + ``broker_loss_day_key``,
-  ``pending_target_net``. Located and read the way ``src.utils.sleeve_book``
+  ``pending_target_net``, and the coordinator's startup
+  ``app_version`` / ``git_commit`` / ``started_at`` (empty on an older
+  file that lacks those keys). Located and read the way ``src.utils.sleeve_book``
   already does for the sleeve rows (same candidates, same stat-keyed
   cache, share-all open, closed before returning), so this view adds no
   open of that file. Zero or more than one state file: not available.
@@ -370,6 +372,9 @@ def _account(state: dict, now: datetime) -> dict:
         "broker_loss_today": loss,
         "broker_loss_day_key": day_key,
         "broker_loss_current": loss is not None and day_key == trading_day_key(now),
+        "app_version": _text(state.get("app_version")),
+        "git_commit": _text(state.get("git_commit")),
+        "started_at": _text(state.get("started_at")),
     }
 
 

@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping, NamedTuple
 from ..backtest.broker import OrderSide
 from ..evolution.family_roster import daily_pnl_series
 from ..live.live_runner import LiveRunner, LiveState, should_defer_session_end_report
+from ..runtime_info import process_runtime_info
 from ..live.trading_guard import TradingGuard, trading_day_key
 from ..market_data.models import Bar
 from ..news.event_calendar import active_event, load_events
@@ -389,6 +390,11 @@ class PortfolioCoordinator:
         # then left as they are on disk.
         self._sleeves_unrestored: bool = False
         self._saved_sleeve_rows: list[dict] = self._read_saved_sleeve_rows()
+        # Startup stamp only. persist_state writes these; it never shells out.
+        _runtime = process_runtime_info()
+        self.app_version = _runtime.version
+        self.git_commit = _runtime.commit
+        self.started_at = _runtime.started_at
 
         # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
@@ -2540,6 +2546,9 @@ class PortfolioCoordinator:
         if self._pending_target_net is not None:
             payload["pending_target_net"] = int(self._pending_target_net)
         payload["avg_real_entry_price"] = float(self._avg_real_entry_price)
+        payload["app_version"] = str(getattr(self, "app_version", "") or "")
+        payload["git_commit"] = str(getattr(self, "git_commit", "") or "")
+        payload["started_at"] = str(getattr(self, "started_at", "") or "")
         try:
             _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
         except OSError as exc:

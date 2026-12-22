@@ -82,6 +82,7 @@ from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
 from scripts.monitor.common import default_base_dir, now_tpe  # noqa: E402
 from src.live.headless import NORMAL_PRIORITY_CLASS, set_process_priority_class  # noqa: E402
+from src.runtime_info import process_runtime_info  # noqa: E402
 
 DEFAULT_PORT = 8765
 CACHE_TTL_S = 3.0
@@ -206,6 +207,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     control_enabled = False
     control_log = ""
     live_switch_policy = control.LiveSwitchPolicy()
+    runtime = process_runtime_info()
 
     def log_message(self, fmt, *args):  # access log is noise; errors still print
         pass
@@ -310,9 +312,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 with open(self.lwc_path, "rb") as f:
                     self._send(200, f.read(), "application/javascript")
             elif url.path == "/api/fleet":
+                runtime = self.runtime
                 body = self.cache.get("fleet", lambda: _json({
                     **snapshot.fleet(now_tpe(), self.base_dir, host=self.host_label),
-                    "control_enabled": self.control_enabled}))
+                    "control_enabled": self.control_enabled,
+                    "dashboard": {
+                        "version": runtime.version,
+                        "commit": runtime.commit,
+                        "started_at": runtime.started_at,
+                    }}))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/portfolio":
                 body = self.cache.get("portfolio", lambda: _json(
@@ -674,6 +682,7 @@ def main(argv=None) -> int:
         else (DashboardHandler.news_paths or {}).get("rss_news_log"))
     DashboardHandler.live_switch_policy = load_live_switch_policy(settings_path)
     DashboardHandler.bound_hosts = {a.lower() for a in binds}
+    DashboardHandler.runtime = process_runtime_info()
 
     def serve(addr, srv):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
