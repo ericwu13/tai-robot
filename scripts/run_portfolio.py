@@ -57,6 +57,19 @@ from src.portfolio.models import NetOrderIntent
 logger = logging.getLogger("tai_robot.run_portfolio")
 
 
+def bind_account_balance_dir(coord) -> None:
+    """Write the dashboard snapshot under this process's sleeve bots root.
+
+    Uses ``coord._bots_roots()``, the same parent-of-sleeve-dir rule the
+    lock check uses. Never raises: a bind failure leaves the GUI default.
+    """
+    try:
+        from src.live.account_balance import bind_portfolio_bots_root
+        bind_portfolio_bots_root(coord._bots_roots())
+    except Exception:
+        pass
+
+
 def portfolio_reports_dir(log_dir: str | os.PathLike) -> str:
     """``<parent of log_dir>/daily-reports``, absolute.
 
@@ -1702,6 +1715,7 @@ def _run_live_single_skcom(
         flush_portfolio_discord()
         raise
     app._portfolio_coord = coord
+    bind_account_balance_dir(coord)
     app._portfolio_fill_poller = FillPoller(coord.guard)
     app._portfolio_fill_tracker = RealFillTracker()
     bind_portfolio_rejection(coord, app._portfolio_fill_tracker, app._portfolio_fill_poller)
