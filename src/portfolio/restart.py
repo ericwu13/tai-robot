@@ -141,7 +141,11 @@ def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
         app._restart_policy = policy
     state_dir = str(coord.state_dir)
     outcome = observe_portfolio(policy, app, coord, state_dir)
-    if isinstance(outcome, RestartDecision):
+    halted = bool(
+        getattr(app, "_auth_expired_halted", False)
+        or getattr(coord.guard, "halted", False)
+    )
+    if isinstance(outcome, RestartDecision) and not halted:
         cmd = portfolio_restart_command(
             list(raw_argv), mode=mode, old_pid=os.getpid())
         save_auto_restart(state_dir, outcome.session_key, old_pid=os.getpid())
@@ -150,6 +154,8 @@ def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
         _flush_auth_discord()
         driver.finish(EXIT_OK, "degraded auto-restart")
         return
+    if isinstance(outcome, RestartDecision) and halted:
+        outcome = AlertOnly(outcome.session_key, "halted")
     if isinstance(outcome, AlertOnly):
         notify_restart_skipped(mode, outcome.session_key, outcome.reason)
     from src.live.degraded_restart import auth_restart_refused

@@ -459,7 +459,10 @@ class DeployDriver(_Driver):
             return
         outcome = self._restart_policy_or_new().observe_app(
             app, bot_dir=self.bot_dir)
-        halted = bool(getattr(getattr(app, "_trading_guard", None), "halted", False))
+        halted = bool(
+            getattr(app, "_auth_expired_halted", False)
+            or getattr(getattr(app, "_trading_guard", None), "halted", False)
+        )
         if isinstance(outcome, RestartDecision) and not halted:
             self._begin_degraded_restart(outcome)
         elif isinstance(outcome, RestartDecision) and halted:
@@ -468,6 +471,8 @@ class DeployDriver(_Driver):
             self._alert_restart_skipped(outcome)
         else:
             self._log_restart_outcome(outcome)
+        # Fail-close only when the policy refused. A closed market or a
+        # fill-pending defer waits; the in-memory latch already blocks orders.
         if getattr(app, "_auth_expired", False) and auth_restart_refused(outcome):
             fail = getattr(app, "_fail_closed_auth_expired", None)
             if callable(fail):

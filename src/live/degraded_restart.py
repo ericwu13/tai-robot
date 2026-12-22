@@ -81,16 +81,12 @@ class Noop:
 
 
 def auth_restart_refused(outcome) -> bool:
-    """True when an auth-expiry restart is refused, not merely waiting.
+    """True only when the policy refused the restart.
 
-    A closed market waits for the next open. Fill-pending defers. A
-    near-close skip, a spent budget, or a non-restartable mode fail-closes.
+    ``Noop`` (market closed, waiting) and ``Defer`` (fill pending) are
+    not refusals. Fail-close runs only for ``AlertOnly``.
     """
-    if isinstance(outcome, (RestartDecision, Defer)):
-        return False
-    if isinstance(outcome, Noop) and outcome.reason in ("closed", "not_degraded", ""):
-        return False
-    return True
+    return isinstance(outcome, AlertOnly)
 
 
 def _taipei_now() -> datetime:
@@ -367,18 +363,13 @@ class DegradedRestartPolicy:
             mins_left = self._minutes_left()
         # Auth expiry with an open book may restart while the session is
         # still open, even inside MIN_MINUTES_LEFT_FOR_RESTART, so the
-        # child can flatten. A flat book, and every non-auth restart,
-        # still skip that near-close window.
-        auth_near_close_ok = (
-            auth_expired
-            and mins_left is not None
-            and mins_left > 0
-            and holding_open_position(app)
-        )
+        # child can flatten. A flat book refuses that window. Non-auth
+        # restarts keep the existing near-close skip.
         if session_key is None or mins_left is None or mins_left <= 0:
             self.degraded_open_since = None
-            return Noop("closed")
-        if mins_left <= MIN_MINUTES_LEFT_FOR_RESTART and not auth_near_close_ok:
+            return Noop("market_closed")
+        if (not auth_expired
+                and mins_left <= MIN_MINUTES_LEFT_FOR_RESTART):
             self.degraded_open_since = None
             return Noop("closed_or_near_close")
         if not auth_expired:
@@ -408,6 +399,10 @@ class DegradedRestartPolicy:
         recorded = load_auto_restart(bot_dir)
         if recorded is not None and recorded.get("session_key") == session_key:
             return self._alert_once(session_key, "already_restarted")
+        if (auth_expired and mins_left <= MIN_MINUTES_LEFT_FOR_RESTART
+                and not holding_open_position(app)):
+            # Flat and inside the handoff window: refuse, do not wait.
+            return self._alert_once(session_key, "near_close_flat")
         if auth_expired:
             # Quote ticks can still be fresh and IsConnectedByID can stay 1
             # after SKOrderLib's token expires (issue #483). Skip the

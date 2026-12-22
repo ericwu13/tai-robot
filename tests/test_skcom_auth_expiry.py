@@ -457,8 +457,8 @@ def test_single_bot_policy_defers_fill_pending_and_skips_near_close(tmp_path):
     clock.mins = dr.MIN_MINUTES_LEFT_FOR_RESTART
     flat = _app_view_auth(fresh=clock.now, position_size=0)
     skipped = policy.observe_app(flat, bot_dir=str(tmp_path))
-    assert isinstance(skipped, dr.Noop)
-    assert skipped.reason == "closed_or_near_close"
+    assert isinstance(skipped, dr.AlertOnly)
+    assert skipped.reason == "near_close_flat"
 
 
 def test_auth_expired_near_close_restarts_only_when_holding(tmp_path):
@@ -476,14 +476,14 @@ def test_auth_expired_near_close_restarts_only_when_holding(tmp_path):
 
     flat = _app_view_auth(fresh=clock.now, position_size=0)
     skipped = policy.observe_app(flat, bot_dir=str(tmp_path / "flat"))
-    assert isinstance(skipped, dr.Noop)
-    assert skipped.reason == "closed_or_near_close"
+    assert isinstance(skipped, dr.AlertOnly)
+    assert skipped.reason == "near_close_flat"
 
     clock.mins = 0
     still_open = _app_view_auth(fresh=clock.now, position_size=1)
     closed = policy.observe_app(still_open, bot_dir=str(tmp_path / "closed"))
     assert isinstance(closed, dr.Noop)
-    assert closed.reason == "closed"
+    assert closed.reason == "market_closed"
     assert dr.auth_restart_refused(closed) is False
 
 
@@ -590,7 +590,8 @@ def test_portfolio_auth_restart_defers_fill_and_fail_closes_when_budget_spent(
     app._portfolio_coord = coord
     coord.current_real_net_qty = 0
     skipped = observe_portfolio(near, app, coord, str(coord.state_dir))
-    assert isinstance(skipped, dr.Noop)
+    assert isinstance(skipped, dr.AlertOnly)
+    assert skipped.reason == "near_close_flat"
 
     coord.current_real_net_qty = 1
     held = observe_portfolio(near, app, coord, str(coord.state_dir))
@@ -652,7 +653,18 @@ def test_auth_expiry_while_market_closed_waits_instead_of_halting(
     driver._poll_once()
     assert driver._pending_restart_cmd is None
     assert app._trading_guard.halted is False
+    assert getattr(app, "_auth_expired_halted", False) is False
     assert app._trading_guard.real_entry_confirmed is True
+
+    driver._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: SESSION,
+        minutes_left_fn=lambda _symbol=None: 100,
+    )
+    driver._poll_once()
+    assert driver._pending_restart_cmd is not None
+    assert "--allow-existing-position" in driver._pending_restart_cmd
+    assert "--clear-halt" not in driver._pending_restart_cmd
 
 
 def test_single_bot_resume_flattens_inside_session_end_window_without_new_bar(
@@ -749,3 +761,75 @@ def test_portfolio_resume_flattens_inside_session_end_window_without_new_bar(
     assert hook(now=late) is None
     assert sent == []
     coord.stop_all(keep_position=True)
+
+
+def test_portfolio_auth_expiry_while_market_closed_waits_then_restarts(
+        tmp_path, monkeypatch):
+    coord, _runner_obj = _coord(tmp_path)
+    coord.start_all()
+    coord.current_real_net_qty = 1
+    app = _app("auto")
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    app._portfolio_coord = coord
+    app._last_fresh_tick_at = 1_700_000_100.0
+    app._link_host = SimpleNamespace(snapshot=lambda: {"degraded": False})
+    app._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: None,
+        minutes_left_fn=lambda _symbol=None: None,
+    )
+    discord = _Discord()
+    monkeypatch.setattr(rb, "_discord", discord)
+    driver = _driver()
+    maybe_portfolio_degraded_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert app._pending_restart_cmd is None
+    assert coord.guard.halted is False
+    state_path = coord.state_dir / "portfolio_state.json"
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert state.get("guard_halted") is not True
+
+    app._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: SESSION,
+        minutes_left_fn=lambda _symbol=None: 100,
+    )
+    maybe_portfolio_degraded_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert app._pending_restart_cmd is not None
+    assert coord.guard.halted is False
+    coord.stop_all(keep_position=True)
+
+
+def test_single_bot_already_restarted_halts_and_does_not_spawn_next_session(
+        tmp_path, monkeypatch):
+    runner = _runner(tmp_path, "auto")
+    app, _discord = _headless_app(monkeypatch, runner, "auto")
+    driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto", size=1, confirmed=True)
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    dr.save_auto_restart(driver.bot_dir, SESSION, old_pid=1)
+    driver._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: SESSION,
+        minutes_left_fn=lambda _symbol=None: 100,
+    )
+    driver._poll_once()
+    assert driver._pending_restart_cmd is None
+    assert app._trading_guard.halted is True
+    assert getattr(app, "_auth_expired_halted", False) is True
+
+    driver.exit_code = None
+    driver._pending_restart_cmd = None
+    driver._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: "2026-11-19|NIGHT",
+        minutes_left_fn=lambda _symbol=None: 100,
+    )
+    driver._poll_once()
+    assert driver._pending_restart_cmd is None
+    assert app._trading_guard.halted is True
