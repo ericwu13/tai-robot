@@ -2544,9 +2544,36 @@ function fleetPnlWindow(points, rangeKey) {
   }
   return { from, to: last };
 }
-function fleetPnlSameWindow(visible, window) {
-  if (!visible || !window) return false;
-  return bdayKey(visible.from) === window.from && bdayKey(visible.to) === window.to;
+const FLEET_PNL_LOGICAL_EPS = 1e-3;
+function fleetPnlLogicalClose(a, b, eps) {
+  if (!a || !b) return false;
+  const tol = eps == null ? FLEET_PNL_LOGICAL_EPS : eps;
+  return Math.abs(Number(a.from) - Number(b.from)) <= tol
+    && Math.abs(Number(a.to) - Number(b.to)) <= tol;
+}
+function fleetPnlClampLogical(range, n) {
+  if (!range || !(n > 0)) return null;
+  let from = Number(range.from), to = Number(range.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  if (to < from) { const swap = from; from = to; to = swap; }
+  const lo = -1, hi = n;
+  const span = Math.max(to - from, 0.5);
+  if (from < lo) { from = lo; to = from + span; }
+  if (to > hi) { to = hi; from = to - span; }
+  if (from < lo) from = lo;
+  if (to > hi) to = hi;
+  if (!(to > from)) { from = Math.max(lo, n - 1.5); to = Math.min(hi, from + 1); }
+  return { from, to };
+}
+function fleetPnlAdjustLogical(range, points, saved) {
+  if (!range || !points || !points.length) return null;
+  let next = { from: Number(range.from), to: Number(range.to) };
+  // A prepended session shifts every later bar; appended days keep indices.
+  if (saved && saved.first && points[0].session !== saved.first) {
+    const idx = points.findIndex((p) => p.session === saved.first);
+    if (idx > 0) next = { from: next.from + idx, to: next.to + idx };
+  }
+  return fleetPnlClampLogical(next, points.length);
 }
 function readFleetPnlRange() {
   try {
@@ -2605,7 +2632,8 @@ const App = {
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
   pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, bookRange: "7d", balance: null,
-  fleetPnlRange: FLEET_PNL_RANGE_DEFAULT, fleetPnlCustom: false, fleetPnlSavedTime: null,
+  fleetPnlRange: FLEET_PNL_RANGE_DEFAULT, fleetPnlCustom: false, fleetPnlSavedLogical: null,
+  fleetPnlPresetLogical: null, fleetPnlSavedLen: 0, fleetPnlSavedFirst: null,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -4368,6 +4396,8 @@ const App = {
     const pts = box.points || [];
     if (!pts.length) {
       this.fleetPnlCustom = false;
+      this.fleetPnlSavedLogical = null;
+      this.fleetPnlPresetLogical = null;
       box.ignoreViewChange = false;
       this.syncFleetPnlUi();
       return;
@@ -4376,8 +4406,11 @@ const App = {
     box.ignoreViewChange = true;
     const apply = () => {
       if (!box.points || !box.points.length) return;
-      if (!forcePreset && this.fleetPnlCustom && this.fleetPnlSavedTime) {
-        ts.setVisibleRange(this.fleetPnlSavedTime);
+      if (!forcePreset && this.fleetPnlCustom && this.fleetPnlSavedLogical) {
+        const restored = fleetPnlAdjustLogical(this.fleetPnlSavedLogical, box.points, {
+          len: this.fleetPnlSavedLen, first: this.fleetPnlSavedFirst,
+        });
+        if (restored) ts.setVisibleLogicalRange(restored);
       } else {
         const win = fleetPnlWindow(box.points, this.fleetPnlRange);
         const short = !win || win.from === win.to || box.points.length < 2
@@ -4386,7 +4419,7 @@ const App = {
         if (short) ts.fitContent();
         else ts.setVisibleRange({ from: win.from, to: win.to });
         this.fleetPnlCustom = false;
-        this.fleetPnlSavedTime = null;
+        this.fleetPnlSavedLogical = null;
       }
       this.autoscaleFleetPnl(box);
       this.syncFleetPnlUi();
@@ -4394,24 +4427,33 @@ const App = {
     apply();
     // setData / setVisibleRange fire range events asynchronously, including
     // after this call. Hold the lock across two frames so a refresh cannot
-    // mistake the library's own fit for a user zoom.
+    // mistake the library's own fit for a user zoom. Record the preset's
+    // logical range after that settle so a later fractional zoom is comparable.
     requestAnimationFrame(() => {
       apply();
-      requestAnimationFrame(() => { box.ignoreViewChange = false; });
+      requestAnimationFrame(() => {
+        if (!this.fleetPnlCustom) {
+          const logical = ts.getVisibleLogicalRange();
+          if (logical) this.fleetPnlPresetLogical = { from: logical.from, to: logical.to };
+        }
+        box.ignoreViewChange = false;
+      });
     });
   },
 
   onFleetPnlViewChange(box) {
     if (!box || box.ignoreViewChange || !box.chart || !(box.points || []).length) return;
     const ts = box.chart.timeScale();
-    const visible = ts.getVisibleRange();
-    const preset = fleetPnlWindow(box.points, this.fleetPnlRange);
-    if (fleetPnlSameWindow(visible, preset)) {
+    const logical = ts.getVisibleLogicalRange();
+    if (!logical) return;
+    if (fleetPnlLogicalClose(logical, this.fleetPnlPresetLogical)) {
       this.fleetPnlCustom = false;
-      this.fleetPnlSavedTime = null;
-    } else if (visible) {
+      this.fleetPnlSavedLogical = null;
+    } else {
       this.fleetPnlCustom = true;
-      this.fleetPnlSavedTime = { from: bdayKey(visible.from), to: bdayKey(visible.to) };
+      this.fleetPnlSavedLogical = { from: logical.from, to: logical.to };
+      this.fleetPnlSavedLen = box.points.length;
+      this.fleetPnlSavedFirst = box.points[0].session;
     }
     this.autoscaleFleetPnl(box);
     this.syncFleetPnlUi();
@@ -4420,7 +4462,7 @@ const App = {
   setFleetPnlRange(key) {
     this.fleetPnlRange = fleetPnlRangeKey(key);
     this.fleetPnlCustom = false;
-    this.fleetPnlSavedTime = null;
+    this.fleetPnlSavedLogical = null;
     try { localStorage.setItem("fleetPnlRange", this.fleetPnlRange); } catch (e) { /* private mode */ }
     this.syncFleetPnlUi();
     if (this.fleetPnlChart) this.applyFleetPnlView(this.fleetPnlChart, true);
@@ -4428,7 +4470,7 @@ const App = {
 
   resetFleetPnlView() {
     this.fleetPnlCustom = false;
-    this.fleetPnlSavedTime = null;
+    this.fleetPnlSavedLogical = null;
     if (this.fleetPnlChart) this.applyFleetPnlView(this.fleetPnlChart, true);
     else this.syncFleetPnlUi();
   },

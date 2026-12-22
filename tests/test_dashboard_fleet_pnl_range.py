@@ -232,18 +232,37 @@ def _view_prog() -> str:
         "const rafQ = [];\n"
         "globalThis.requestAnimationFrame = (fn) => { rafQ.push(fn); return rafQ.length; };\n"
         "function flushRaf() { while (rafQ.length) rafQ.shift()(); }\n"
+        "function syncVisible(state, pts) {\n"
+        "  if (!state.logical || !pts.length) { state.visible = null; return; }\n"
+        "  const i0 = Math.max(0, Math.min(pts.length - 1, Math.floor(state.logical.from + 1e-9)));\n"
+        "  const i1 = Math.max(0, Math.min(pts.length - 1, Math.ceil(state.logical.to - 1e-9)));\n"
+        "  state.visible = { from: pts[i0].session, to: pts[i1].session };\n"
+        "}\n"
         "function makeBox() {\n"
-        "  const state = { visible: null, fits: 0, scales: [] };\n"
+        "  const state = { visible: null, logical: null, fits: 0, scales: [] };\n"
         "  const series = () => ({ data: [], setData(d) { this.data = d; }, setMarkers() {} });\n"
         "  const chart = {\n"
         "    timeScale() { return {\n"
         "      fitContent() {\n"
         "        state.fits += 1;\n"
         "        const pts = box.points || [];\n"
-        "        state.visible = pts.length ? { from: pts[0].session, to: pts[pts.length-1].session } : null;\n"
+        "        state.logical = pts.length ? { from: -0.5, to: pts.length - 0.5 } : null;\n"
+        "        syncVisible(state, pts);\n"
         "      },\n"
-        "      setVisibleRange(r) { state.visible = { from: r.from, to: r.to }; },\n"
+        "      setVisibleRange(r) {\n"
+        "        const pts = box.points || [];\n"
+        "        const i0 = Math.max(0, pts.findIndex((p) => p.session === r.from));\n"
+        "        let i1 = pts.findIndex((p) => p.session === r.to);\n"
+        "        if (i1 < 0) i1 = pts.length - 1;\n"
+        "        state.logical = { from: i0, to: i1 };\n"
+        "        syncVisible(state, pts);\n"
+        "      },\n"
+        "      setVisibleLogicalRange(r) {\n"
+        "        state.logical = { from: r.from, to: r.to };\n"
+        "        syncVisible(state, box.points || []);\n"
+        "      },\n"
         "      getVisibleRange() { return state.visible; },\n"
+        "      getVisibleLogicalRange() { return state.logical; },\n"
         "      subscribeVisibleLogicalRangeChange() {},\n"
         "    }; },\n"
         "    priceScale(id) { return { applyOptions(o) { state.scales.push([id, o]); } }; },\n"
@@ -254,7 +273,8 @@ def _view_prog() -> str:
         "  return box;\n"
         "}\n"
         "const self = {\n"
-        "  fleetPnlRange: '30d', fleetPnlCustom: false, fleetPnlSavedTime: null,\n"
+        "  fleetPnlRange: '30d', fleetPnlCustom: false, fleetPnlSavedLogical: null,\n"
+        "  fleetPnlPresetLogical: null, fleetPnlSavedLen: 0, fleetPnlSavedFirst: null,\n"
         "  css() { return '#888888'; }, rgba(h, a) { return h; },\n"
         "  pnlHover() {},\n"
         + body +
@@ -276,7 +296,7 @@ def _view_prog() -> str:
         "box.ignoreViewChange = false;\n"
         "box.chart.timeScale().setVisibleRange({ from: pts[pts.length-5].session, to: pts[pts.length-2].session });\n"
         "self.onFleetPnlViewChange(box);\n"
-        "const afterZoom = { custom: self.fleetPnlCustom, saved: self.fleetPnlSavedTime,\n"
+        "const afterZoom = { custom: self.fleetPnlCustom, saved: self.fleetPnlSavedLogical,\n"
         "  resetHidden: nodes['f-pnl-reset'].hidden, visible: box.state.visible };\n"
         "self.fillPnl(box, pts, 'legend', 'empty', 'chart', null);\n"
         "self.applyFleetPnlView(box);\n"
@@ -353,17 +373,23 @@ def test_short_series_and_single_point_fit_the_available_sessions():
         "globalThis.requestAnimationFrame = (fn) => { rafQ.push(fn); return rafQ.length; };\n"
         "function flushRaf() { while (rafQ.length) rafQ.shift()(); }\n"
         "function makeBox(pts) {\n"
-        "  const state = { visible: null };\n"
+        "  const state = { visible: null, logical: null };\n"
         "  const box = { points: pts, ignoreViewChange: false, state,\n"
         "    chart: { timeScale() { return {\n"
-        "      fitContent() { state.visible = pts.length ? { from: pts[0].session, to: pts[pts.length-1].session } : null; },\n"
+        "      fitContent() {\n"
+        "        state.logical = pts.length ? { from: -0.5, to: pts.length - 0.5 } : null;\n"
+        "        state.visible = pts.length ? { from: pts[0].session, to: pts[pts.length-1].session } : null;\n"
+        "      },\n"
         "      setVisibleRange(r) { state.visible = { from: r.from, to: r.to }; },\n"
+        "      setVisibleLogicalRange(r) { state.logical = { from: r.from, to: r.to }; },\n"
         "      getVisibleRange() { return state.visible; },\n"
+        "      getVisibleLogicalRange() { return state.logical; },\n"
         "    }; }, priceScale() { return { applyOptions() {} }; } } };\n"
         "  return box;\n"
         "}\n"
         "const self = {\n"
-        "  fleetPnlRange: '30d', fleetPnlCustom: false, fleetPnlSavedTime: null,\n"
+        "  fleetPnlRange: '30d', fleetPnlCustom: false, fleetPnlSavedLogical: null,\n"
+        "  fleetPnlPresetLogical: null, fleetPnlSavedLen: 0, fleetPnlSavedFirst: null,\n"
         f"  syncFleetPnlUi() {{{_method_body('syncFleetPnlUi')}\n}},\n"
         f"  autoscaleFleetPnl(box) {{{_method_body('autoscaleFleetPnl')}\n}},\n"
         f"  applyFleetPnlView(box, forcePreset) {{{_method_body('applyFleetPnlView')}\n}},\n"
@@ -382,3 +408,61 @@ def test_short_series_and_single_point_fit_the_available_sessions():
     full = {"from": short[0]["session"], "to": short[-1]["session"]}
     assert got["short30"] == full and got["short90"] == full
     assert got["one"] == {"from": one[0]["session"], "to": one[0]["session"]}
+
+
+def test_fractional_zoom_keeps_same_edge_dates_but_survives_refresh():
+    """A small wheel zoom can keep the same first/last visible dates.
+
+    lightweight-charts reports those edge dates from getVisibleRange(), so
+    comparing only calendar bounds misses the zoom and the 60 s refresh
+    snaps back to the preset. Logical range is fractional and must be kept.
+    """
+    html = _html()
+    apply = _method_body("applyFleetPnlView")
+    change = _method_body("onFleetPnlViewChange")
+    assert "setVisibleLogicalRange" in apply
+    assert "getVisibleLogicalRange" in apply and "getVisibleLogicalRange" in change
+    assert "fleetPnlLogicalClose" in change
+    assert 'bookRange: "7d"' in html
+    assert "fleetPnlSavedLogical" in html
+
+    pts = _sessions(50)
+    setup = _view_prog().split("const afterDefault", 1)[0]
+    prog = (
+        setup
+        + "const presetLogical = { ...box.state.logical };\n"
+        "const presetDates = { ...box.state.visible };\n"
+        "box.ignoreViewChange = false;\n"
+        "box.chart.timeScale().setVisibleLogicalRange({\n"
+        "  from: presetLogical.from + 0.25, to: presetLogical.to - 0.25 });\n"
+        "self.onFleetPnlViewChange(box);\n"
+        "const afterFrac = { custom: self.fleetPnlCustom,\n"
+        "  resetHidden: nodes['f-pnl-reset'].hidden,\n"
+        "  logical: { ...box.state.logical }, visible: { ...box.state.visible } };\n"
+        "self.fillPnl(box, pts, 'legend', 'empty', 'chart', null);\n"
+        "self.applyFleetPnlView(box);\n"
+        "flushRaf();\n"
+        "const afterRefresh = { custom: self.fleetPnlCustom,\n"
+        "  resetHidden: nodes['f-pnl-reset'].hidden,\n"
+        "  logical: { ...box.state.logical } };\n"
+        "self.resetFleetPnlView();\n"
+        "flushRaf();\n"
+        "const afterReset = { custom: self.fleetPnlCustom,\n"
+        "  resetHidden: nodes['f-pnl-reset'].hidden,\n"
+        "  logical: { ...box.state.logical }, preset: { ...self.fleetPnlPresetLogical } };\n"
+        "console.log(JSON.stringify({ presetLogical, presetDates, afterFrac,\n"
+        "  afterRefresh, afterReset }));\n"
+    )
+    got = _node(prog, pts)
+    assert got["afterFrac"]["visible"] == got["presetDates"]
+    assert got["afterFrac"]["logical"]["from"] == got["presetLogical"]["from"] + 0.25
+    assert got["afterFrac"]["logical"]["to"] == got["presetLogical"]["to"] - 0.25
+    assert got["afterFrac"]["custom"] is True
+    assert got["afterFrac"]["resetHidden"] is False
+    assert got["afterRefresh"]["custom"] is True
+    assert got["afterRefresh"]["resetHidden"] is False
+    assert got["afterRefresh"]["logical"] == got["afterFrac"]["logical"]
+    assert got["afterReset"]["custom"] is False
+    assert got["afterReset"]["resetHidden"] is True
+    assert got["afterReset"]["logical"] == got["presetLogical"]
+    assert got["afterReset"]["preset"] == got["presetLogical"]
