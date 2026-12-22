@@ -393,6 +393,7 @@ def test_api_portfolio_shape(tmp_path, book_server):
         assert key in row, key
     assert row["hedge"] is True and row["legs"][0]["bot_id"] == "TMF00_depv2"
     assert "trips" in got and "period" in got and "today" in got
+    assert got["current_trading_day"] == got["trading_day_key"]
 
 
 def test_api_portfolio_on_a_per_bot_install(tmp_path, book_server):
@@ -690,14 +691,15 @@ def test_header_render_never_emits_null_text():
         pytest.skip("node unavailable")
     html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
                 encoding="utf-8").read()
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
     render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
-    assert "replaceChildren(...[" in render and "].filter(Boolean))" in render
+    assert "].filter(Boolean))" in render
     prog = r"""
 const kids = [];
 const head = { replaceChildren(...xs) { kids.push(...xs); } };
 const nodes = { "rb-head": head };
 function $(id) {
-  if (!nodes[id]) nodes[id] = { hidden: false, textContent: "", open: false,
+  if (!nodes[id]) nodes[id] = { hidden: false, textContent: "", open: false, value: "7d",
     tBodies: [{ replaceChildren() {} }], replaceChildren() {}, ontoggle: null };
   return nodes[id];
 }
@@ -708,13 +710,14 @@ function modeBadge() { return "mode"; }
 function signedLots(n) { return String(n); }
 function fmtInt(v) { return String(v); }
 function signedText(v) { return String(v); }
+""" + helpers + r"""
 const App = {
   book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
           pending_target_net: null, broker_loss_current: true, broker_loss_today: 0,
           updated_at: "2026-12-17 17:42:00", today: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
           period: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
           trips: [], days: [], orders: [], orders_file: true, history: { notes: [] } },
-  bookAll: false, bookOrdersOpen: false,
+  bookAll: false, bookOrdersOpen: false, bookRange: "7d",
 """ + render + r"""
 };
 App.renderBook();
@@ -884,3 +887,137 @@ def test_page_round_trip_table_uses_strategy_not_source():
     zh, en = i18n_tables(html)
     assert zh["rb.strategy"] == "策略" and en["rb.strategy"] == "Strategy"
     assert "rb.source" not in zh and "rb.source" not in en
+
+
+def test_current_trading_day_matches_trading_day_key(tmp_path):
+    from src.live.trading_guard import trading_day_key
+
+    live, _ = _book(tmp_path)
+    day = real_book.real_book(NOW, str(live))
+    night = datetime(2026, 12, 9, 20, 0, tzinfo=TZ_TPE)
+    night_book = real_book.real_book(night, str(live))
+    assert day["current_trading_day"] == trading_day_key(NOW) == "2026-12-08"
+    assert night_book["current_trading_day"] == trading_day_key(night) == "2026-12-09"
+    assert day["trading_day_key"] == day["current_trading_day"]
+
+
+def test_page_round_trip_range_filter_defaults_and_i18n():
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    box = html[html.index('id="rb-box"'):html.index('id="rb-trips"')]
+    assert 'id="rb-range"' in box
+    assert 'value="7d"' in box and "selected" in box
+    for value in ("today", "7d", "30d", "all"):
+        assert f'value="{value}"' in box
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, en = i18n_tables(html)
+    assert zh["rb.range_today"] == "今天" and en["rb.range_today"] == "Today"
+    assert zh["rb.range_7d"] == "近 7 天" and en["rb.range_7d"] == "Last 7 days"
+    assert zh["rb.range_30d"] == "近 30 天" and en["rb.range_30d"] == "Last 30 days"
+    assert zh["rb.range_all"] == "全部" and en["rb.range_all"] == "All"
+    assert "全期累計" in zh["rb.period"] and en["rb.period"].startswith("All-time")
+    render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
+    assert "this.bookRange" in render
+    assert "rb.no_trips_range" in render
+    assert "rb.range_sum" in render and "rb.period" in render
+    assert 'bookRange: "7d"' in html
+
+
+def test_book_range_filter_js_uses_trading_day_window():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
+    prog = helpers + r"""
+const current = "2026-12-20";
+if (shiftIsoDay(current, -6) !== "2026-12-14") throw new Error("7d start");
+if (shiftIsoDay(current, -29) !== "2026-11-21") throw new Error("30d start");
+if (!dayInBookRange("2026-12-20", current, "today")) throw new Error("today in");
+if (dayInBookRange("2026-12-19", current, "today")) throw new Error("today out");
+if (!dayInBookRange("2026-12-14", current, "7d")) throw new Error("7d edge");
+if (dayInBookRange("2026-12-13", current, "7d")) throw new Error("7d before");
+if (!dayInBookRange("2026-11-21", current, "30d")) throw new Error("30d edge");
+if (dayInBookRange("2026-11-20", current, "30d")) throw new Error("30d before");
+if (!dayInBookRange("2026-01-01", current, "all")) throw new Error("all");
+if (dayInBookRange("", current, "7d")) throw new Error("blank day");
+const sum = summarizeBookTrips([
+  { gross_pnl: 130, net_pnl: 60, result: "win", missing: false, estimated: false },
+  { gross_pnl: -80, net_pnl: -150, result: "loss", missing: false, estimated: true },
+  { gross_pnl: null, net_pnl: null, result: "", missing: true, estimated: false },
+]);
+if (sum.trades !== 2 || sum.wins !== 1 || sum.losses !== 1) throw new Error(JSON.stringify(sum));
+if (sum.gross_pnl !== 50 || sum.missing !== 1 || sum.estimated !== 1) throw new Error(JSON.stringify(sum));
+console.log("ok");
+"""
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
+    assert run.returncode == 0, run.stderr + run.stdout
+    assert "ok" in run.stdout
+
+
+def test_book_range_survives_refresh_and_empty_range_keeps_all_time_summary():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
+    render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
+    prog = r"""
+const kids = [];
+const sumKids = [];
+const tripRows = [];
+const nodes = {};
+function $(id) {
+  if (!nodes[id]) nodes[id] = {
+    hidden: false, textContent: "", open: false, value: "7d",
+    tBodies: [{ replaceChildren(...xs) { if (id === "rb-trips") tripRows.push(...xs); } }],
+    replaceChildren(...xs) { if (id === "rb-sum") { sumKids.length = 0; sumKids.push(...xs); } },
+    ontoggle: null, onchange: null,
+  };
+  return nodes[id];
+}
+function el(tag, props, ...ch) { return { tag, props, ch: ch.filter(c => c != null) }; }
+function t(k, p) { return p ? k + JSON.stringify(p) : k; }
+function money(v) { return String(v); }
+function modeBadge() { return "mode"; }
+function signedLots(n) { return String(n); }
+function fmtInt(v) { return String(v); }
+function signedText(v) { return String(v); }
+function td() { return {}; }
+""" + helpers + r"""
+const App = {
+  book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
+          pending_target_net: null, broker_loss_current: false, broker_loss_today: 0,
+          updated_at: "", today: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
+          period: { gross_pnl: 9370, net_pnl: 9090, trades: 4, wins: 3, losses: 1, missing: 0, estimated: 0 },
+          current_trading_day: "2026-12-20", trading_day_key: "2026-12-20",
+          trips: [{ trading_day: "2026-12-01", gross_pnl: 1000, net_pnl: 930, result: "win" }],
+          days: [{ trading_day: "2026-12-01", gross_pnl: 1000, net_pnl: 930, trades: 1, wins: 1, losses: 0 }],
+          orders: [], orders_file: true, history: { notes: [] }, cost_per_rt_twd: 70 },
+  bookAll: false, bookOrdersOpen: false, bookRange: "today",
+  tripRow(r) { return { trip: r.trading_day }; },
+""" + render + r"""
+};
+App.renderBook();
+if (App.bookRange !== "today") throw new Error("range reset");
+if ($("rb-range").value !== "today") throw new Error("select not restored");
+const empty = JSON.stringify(tripRows);
+if (!empty.includes("rb.no_trips_range")) throw new Error(empty);
+const sumText = JSON.stringify(sumKids);
+if (!sumText.includes("rb.range_sum") || !sumText.includes("rb.period")) throw new Error(sumText);
+App.bookRange = "all";
+tripRows.length = 0;
+App.renderBook();
+if (!JSON.stringify(tripRows).includes("2026-12-01")) throw new Error("all hid trip");
+if ($("rb-range").value !== "all") throw new Error("all not kept");
+console.log("ok");
+"""
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
+    assert run.returncode == 0, run.stderr + run.stdout
+    assert "ok" in run.stdout

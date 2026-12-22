@@ -720,7 +720,8 @@ def summarize_trips(trips: list[dict], now: datetime) -> dict:
     today["trading_day"] = today_key
     period = _bucket(trips)
     return {"today": today, "days": days, "period": period,
-            "trading_day_key": today_key}
+            "trading_day_key": today_key,
+            "current_trading_day": today_key}
 
 
 def build_trips(

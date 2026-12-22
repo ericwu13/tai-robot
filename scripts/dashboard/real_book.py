@@ -430,4 +430,5 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) ->
             "days": built["days"],
             "period": built["period"],
             "trading_day_key": built["trading_day_key"],
+            "current_trading_day": built["current_trading_day"],
             "history": history}
