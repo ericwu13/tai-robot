@@ -344,8 +344,11 @@ details.pnl[open] > summary::before { content: "▾"; }
 .rb-foot { padding: 6px 14px 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .rb-note { padding: 6px 14px 0; font-size: 12px; color: var(--muted); }
 .rb-sum { padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+.rb-range { padding: 6px 14px 0; font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rb-range select { margin-left: 4px; }
 .rb-sum b { font-variant-numeric: tabular-nums; }
 #rb-trips td.num, #rb-days td.num { font-variant-numeric: tabular-nums; }
+#rb-trips td .trunc { max-width: 180px; }
 #rb-orders-detail { margin: 0 14px 10px; }
 #rb-orders-detail > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 [hidden] { display: none !important; }
@@ -406,6 +409,16 @@ details.pnl[open] > summary::before { content: "▾"; }
       <summary class="section-title"><span data-i18n="rb.title"></span>
         <span class="rb-head" id="rb-head"></span></summary>
       <div class="rb-note" id="rb-note"></div>
+      <div class="rb-range">
+        <label><span data-i18n="rb.range"></span>
+          <select id="rb-range">
+            <option value="today" data-i18n="rb.range_today"></option>
+            <option value="7d" data-i18n="rb.range_7d" selected></option>
+            <option value="30d" data-i18n="rb.range_30d"></option>
+            <option value="all" data-i18n="rb.range_all"></option>
+          </select>
+        </label>
+      </div>
       <div class="rb-sum" id="rb-sum"></div>
       <div class="scroll-x">
         <table id="rb-trips">
@@ -414,7 +427,7 @@ details.pnl[open] > summary::before { content: "▾"; }
             <th data-i18n="rb.exit_time"></th><th class="num" data-i18n="rb.exit_px"></th>
             <th data-i18n="rb.trip_side"></th><th class="num" data-i18n="rb.qty"></th>
             <th class="num" data-i18n="rb.gross"></th><th class="num" data-i18n="rb.net_est"></th>
-            <th data-i18n="rb.result"></th><th data-i18n="rb.source"></th>
+            <th data-i18n="rb.result"></th><th data-i18n="rb.strategy"></th>
           </tr></thead>
           <tbody></tbody>
         </table>
@@ -746,7 +759,7 @@ const I18N = {
     "rb.gross": "毛損益",
     "rb.net_est": "淨損益（估成本）",
     "rb.result": "勝負",
-    "rb.source": "來源",
+    "rb.strategy": "策略",
     "rb.win": "勝",
     "rb.loss_trip": "負",
     "rb.flat_trip": "平",
@@ -756,8 +769,16 @@ const I18N = {
     "rb.wins": "勝",
     "rb.losses": "負",
     "rb.orders_detail": "委託明細（每張淨部位單）",
-    "rb.period": "全期合計（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
-    "rb.period_net": "全期淨額（估成本 {p0}／口） {p1}",
+    "rb.range": "區間",
+    "rb.range_today": "今天",
+    "rb.range_7d": "近 7 天",
+    "rb.range_30d": "近 30 天",
+    "rb.range_all": "全部",
+    "rb.range_sum": "所選區間（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
+    "rb.range_net": "所選區間淨額（估成本 {p0}／口） {p1}",
+    "rb.period": "全期累計（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
+    "rb.period_net": "全期累計淨額（估成本 {p0}／口） {p1}",
+    "rb.no_trips_range": "此區間沒有已平倉的實單來回",
     "rb.today_gross": "交易日回合毛額",
     "rb.excluded": "缺價未計 {p0} 筆",
     "rb.estimated_n": "含估價 {p0} 筆",
@@ -1383,7 +1404,7 @@ const I18N = {
     "rb.gross": "Gross P&L",
     "rb.net_est": "Net P&L (est. cost)",
     "rb.result": "Result",
-    "rb.source": "Source",
+    "rb.strategy": "Strategy",
     "rb.win": "Win",
     "rb.loss_trip": "Loss",
     "rb.flat_trip": "Flat",
@@ -1393,8 +1414,16 @@ const I18N = {
     "rb.wins": "Wins",
     "rb.losses": "Losses",
     "rb.orders_detail": "Order detail (each net order)",
-    "rb.period": "Whole period (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
-    "rb.period_net": "Whole-period net (est. cost {p0}/lot) {p1}",
+    "rb.range": "Range",
+    "rb.range_today": "Today",
+    "rb.range_7d": "Last 7 days",
+    "rb.range_30d": "Last 30 days",
+    "rb.range_all": "All",
+    "rb.range_sum": "Selected range (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
+    "rb.range_net": "Selected-range net (est. cost {p0}/lot) {p1}",
+    "rb.period": "All-time (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
+    "rb.period_net": "All-time net (est. cost {p0}/lot) {p1}",
+    "rb.no_trips_range": "No completed real round trips in this range",
     "rb.today_gross": "Trading-day realized gross",
     "rb.excluded": "{p0} missing-price trips excluded",
     "rb.estimated_n": "{p0} trips include estimates",
@@ -2472,12 +2501,51 @@ function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : 
 function tile(k, v) { return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)); }
 function td(label, content, cls) { return el("td", { class: cls || "", data: { label } }, content); }
 
+const BOOK_RANGES = ["today", "7d", "30d", "all"];
+function bookTradingDay(book) {
+  return (book && (book.current_trading_day || book.trading_day_key)) || "";
+}
+function shiftIsoDay(iso, delta) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return "";
+  const y = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7)), d = Number(iso.slice(8, 10));
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return yy + "-" + mm + "-" + dd;
+}
+function bookRangeBounds(current, range) {
+  if (range === "all" || !current) return null;
+  if (range === "today") return { start: current, end: current };
+  return { start: shiftIsoDay(current, range === "30d" ? -29 : -6), end: current };
+}
+function dayInBookRange(day, current, range) {
+  const bounds = bookRangeBounds(current, range);
+  if (!bounds) return true;
+  return !!day && day >= bounds.start && day <= bounds.end;
+}
+function summarizeBookTrips(trips) {
+  const rows = trips || [];
+  const counted = rows.filter((r) => r.gross_pnl !== null && r.gross_pnl !== undefined);
+  const sum = (key) => counted.reduce((n, r) => n + Number(r[key] || 0), 0);
+  return {
+    gross_pnl: sum("gross_pnl"),
+    net_pnl: Math.round(sum("net_pnl") * 100) / 100,
+    trades: counted.length,
+    wins: counted.filter((r) => r.result === "win").length,
+    losses: counted.filter((r) => r.result === "loss").length,
+    missing: rows.filter((r) => r.missing).length,
+    estimated: counted.filter((r) => r.estimated).length,
+    trips: rows.length,
+  };
+}
+
 const App = {
   fleet: null, lastOk: 0, current: null, detail: null, chart: null, candles: null,
   equityChart: null, equity: null, band: null, iv: 60, fitNext: true,
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
-  pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, balance: null,
+  pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, bookRange: "7d", balance: null,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -2843,23 +2911,49 @@ const App = {
     if ((hist.notes || []).indexOf("no_pre_cutover_recovered") >= 0) notes.push(t("rb.no_pre"));
     if (hist.skipped_log_lines) notes.push(t("rb.skipped_lines", {p0: hist.skipped_log_lines}));
     $("rb-note").textContent = notes.join(" ");
+    const rangeSel = $("rb-range");
+    if (!BOOK_RANGES.includes(this.bookRange)) this.bookRange = "7d";
+    if (rangeSel) {
+      rangeSel.value = this.bookRange;
+      rangeSel.onchange = () => {
+        this.bookRange = BOOK_RANGES.includes(rangeSel.value) ? rangeSel.value : "7d";
+        this.renderBook();
+      };
+    }
+    const currentDay = bookTradingDay(b);
+    const allTrips = b.trips || [];
+    const trips = allTrips.filter((r) => dayInBookRange(r.trading_day, currentDay, this.bookRange));
     const period = b.period || {};
-    $("rb-sum").replaceChildren(...[
+    const rangeSum = this.bookRange === "all" ? period : summarizeBookTrips(trips);
+    const sumBits = [];
+    if (this.bookRange !== "all") {
+      sumBits.push(
+        el("span", null, t("rb.range_sum", {p0: signedText(rangeSum.gross_pnl), p1: rangeSum.trades || 0,
+          p2: rangeSum.wins || 0, p3: rangeSum.losses || 0})),
+        el("span", null, t("rb.range_net", {p0: b.cost_per_rt_twd, p1: signedText(rangeSum.net_pnl)})),
+        rangeSum.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: rangeSum.missing})) : null,
+        rangeSum.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: rangeSum.estimated})) : null,
+      );
+    }
+    sumBits.push(
       el("span", null, t("rb.period", {p0: signedText(period.gross_pnl), p1: period.trades || 0,
         p2: period.wins || 0, p3: period.losses || 0})),
       el("span", null, t("rb.period_net", {p0: b.cost_per_rt_twd, p1: signedText(period.net_pnl)})),
       period.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: period.missing})) : null,
       period.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: period.estimated})) : null,
-    ].filter(Boolean));
+    );
+    $("rb-sum").replaceChildren(...sumBits.filter(Boolean));
     $("rb-legend").textContent = t("rb.legend");
-    const trips = b.trips || [];
-    if (!trips.length) {
+    if (!allTrips.length) {
       tripsBody.replaceChildren(el("tr", null, el("td", { colspan: "10", class: "empty" },
         b.orders_file ? t("rb.no_trips") : t("rb.no_log"))));
+    } else if (!trips.length) {
+      tripsBody.replaceChildren(el("tr", null, el("td", { colspan: "10", class: "empty" },
+        t("rb.no_trips_range"))));
     } else {
       tripsBody.replaceChildren(...trips.map((r) => this.tripRow(r)));
     }
-    const days = b.days || [];
+    const days = (b.days || []).filter((d) => dayInBookRange(d.trading_day, currentDay, this.bookRange));
     daysBody.replaceChildren(...days.map((d) => el("tr", null,
       td(t("rb.day"), d.trading_day || "—"),
       td(t("rb.gross"), money(d.gross_pnl), "num"),
@@ -2900,7 +2994,7 @@ const App = {
       td(t("rb.gross"), r.missing ? el("span", { class: "muted" }, t("rb.missing_px")) : money(r.gross_pnl), "num"),
       td(t("rb.net_est"), r.missing ? el("span", { class: "muted" }, t("rb.missing_px")) : money(r.net_pnl), "num"),
       td(t("rb.result"), el("span", null, result, r.estimated ? el("span", { class: "sub" }, " " + t("rb.est")) : null)),
-      td(t("rb.source"), el("span", { class: "sub" }, r.source || "—")),
+      td(t("rb.strategy"), el("span", { class: "sub trunc", title: r.strategy || "" }, r.strategy || "—")),
     );
   },
 

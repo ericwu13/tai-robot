@@ -351,7 +351,8 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     assert 'data-i18n="col.day_real"' in page
     assert "本交易日已實現" not in page
     assert "今日" not in page
-    assert "Today" not in page
+    assert page.count("Today") == 1
+    assert '"rb.range_today": "Today"' in page
 
 
 @pytest.mark.parametrize("path", ["/api/bot?id=../TMF00_alpha", "/api/bot?id=",

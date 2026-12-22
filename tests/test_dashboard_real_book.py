@@ -393,6 +393,7 @@ def test_api_portfolio_shape(tmp_path, book_server):
         assert key in row, key
     assert row["hedge"] is True and row["legs"][0]["bot_id"] == "TMF00_depv2"
     assert "trips" in got and "period" in got and "today" in got
+    assert got["current_trading_day"] == got["trading_day_key"]
 
 
 def test_api_portfolio_on_a_per_bot_install(tmp_path, book_server):
@@ -431,7 +432,8 @@ def test_close_round_trip_gross_and_estimated_net(tmp_path):
     assert (row["side"], row["lots"], row["entry_price"], row["exit_price"]) == (
         "LONG", 1, 39010, 39023)
     assert row["gross_pnl"] == 130 and row["result"] == "win"
-    assert row["net_pnl"] == 60 and row["source"] == "net_orders.jsonl"
+    assert row["net_pnl"] == 60 and row["strategy"] == ""
+    assert "source" not in row
     assert got["point_value"] == 10 and got["cost_per_rt_twd"] == 70
     assert got["period"]["gross_pnl"] == 130 and got["period"]["wins"] == 1
 
@@ -588,10 +590,11 @@ def test_pre_cutover_real_trades_are_kept_once_and_paper_is_dropped(tmp_path):
         encoding="utf-8")
     got = real_book.real_book(NOW, str(live))
     rows = _trips(got)
-    sources = [r["source"] for r in rows]
-    assert sources.count("TMF00_legacy_bot") == 1
     pre = [r for r in rows if r["era"] == "pre_cutover"]
     assert len(pre) == 1 and pre[0]["gross_pnl"] == 1000
+    assert pre[0]["strategy"] == "legacy_bot"
+    assert "TMF00_legacy_bot" not in json.dumps(pre[0])
+    assert "source" not in pre[0]
     assert got["history"]["duplicates_dropped"] == 1
     assert got["history"]["coordinator_trips"] == 1
     assert got["period"]["gross_pnl"] == 1100
@@ -688,14 +691,15 @@ def test_header_render_never_emits_null_text():
         pytest.skip("node unavailable")
     html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
                 encoding="utf-8").read()
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
     render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
-    assert "replaceChildren(...[" in render and "].filter(Boolean))" in render
+    assert "].filter(Boolean))" in render
     prog = r"""
 const kids = [];
 const head = { replaceChildren(...xs) { kids.push(...xs); } };
 const nodes = { "rb-head": head };
 function $(id) {
-  if (!nodes[id]) nodes[id] = { hidden: false, textContent: "", open: false,
+  if (!nodes[id]) nodes[id] = { hidden: false, textContent: "", open: false, value: "7d",
     tBodies: [{ replaceChildren() {} }], replaceChildren() {}, ontoggle: null };
   return nodes[id];
 }
@@ -706,13 +710,14 @@ function modeBadge() { return "mode"; }
 function signedLots(n) { return String(n); }
 function fmtInt(v) { return String(v); }
 function signedText(v) { return String(v); }
+""" + helpers + r"""
 const App = {
   book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
           pending_target_net: null, broker_loss_current: true, broker_loss_today: 0,
           updated_at: "2026-12-17 17:42:00", today: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
           period: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
           trips: [], days: [], orders: [], orders_file: true, history: { notes: [] } },
-  bookAll: false, bookOrdersOpen: false,
+  bookAll: false, bookOrdersOpen: false, bookRange: "7d",
 """ + render + r"""
 };
 App.renderBook();
@@ -721,6 +726,296 @@ if (kids.some(k => k == null) || /\bnull\b/.test(text)) {
   console.error(JSON.stringify({ kids, text }));
   process.exit(1);
 }
+console.log("ok");
+"""
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
+    assert run.returncode == 0, run.stderr + run.stdout
+    assert "ok" in run.stdout
+
+
+def test_single_strategy_coordinator_round_trip_shows_name_once(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 39010, 39010, "A1",
+        "2026-12-09 11:00", 39023, 39023, "A2")])
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["strategy"] == "DEPV2"
+    assert row["strategy"].count("DEPV2") == 1
+    assert "source" not in row
+
+
+def test_merged_coordinator_round_trip_lists_distinct_strategies(tmp_path):
+    live, _ = _book(tmp_path)
+    rows = _trips(real_book.real_book(NOW, str(live)))
+    assert [r["strategy"] for r in rows] == [
+        "ShortOnly, DEPV2", "DEPV2, ShortOnly"]
+    assert all("source" not in r for r in rows)
+
+
+def test_flip_assigns_exit_strategy_to_the_closed_trip(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("F1", 0, 1, 40000, "2026-12-09 10:00:00"),
+        _order("F2", 1, -1, 39900, "2026-12-09 10:30:00"),
+        _order("F3", -1, 0, 39800, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 40000, 40000, "F1",
+        "2026-12-09 10:30", 39900, 39900, "F2")])
+    _sleeve_session(live, "short_only", [_trade(
+        "SHORT", "2026-12-09 10:30", 39900, 39900, "F2",
+        "2026-12-09 11:00", 39800, 39800, "F3")])
+    rows = _trips(real_book.real_book(NOW, str(live)))
+    assert [r["strategy"] for r in rows] == ["DEPV2", "ShortOnly"]
+
+
+def test_coordinator_round_trip_without_matched_legs_has_empty_strategy(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["strategy"] == ""
+    dumped = json.dumps(row)
+    assert "null" not in dumped and "undefined" not in dumped
+    assert "net_orders.jsonl" not in dumped
+    assert ".json" not in (row["strategy"] or "")
+
+
+def test_coordinator_trip_uses_log_contributors_when_legs_are_unmatched(tmp_path):
+    open_ = _order("C1", 0, 1, 39010, "2026-12-09 10:00:00")
+    close = _order("C2", 1, 0, 39023, "2026-12-09 11:00:00")
+    open_["contributions"] = [
+        {"sleeve_id": "depv2", "strategy_name": "DEPV2",
+         "execution_mode": "real", "raw_position": 1, "effective_weight": 1.0},
+        {"sleeve_id": "flat", "strategy_name": "Idle",
+         "execution_mode": "real", "raw_position": 0, "effective_weight": 0.0},
+    ]
+    close["contributors"] = [{"sleeve": "depv2", "strategy": "DEPV2"}]
+    live, _ = _book(tmp_path, orders=[open_, close], sessions=False)
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["strategy"] == "DEPV2"
+
+
+def test_blank_state_strategy_falls_back_to_session_label(tmp_path):
+    live, state_dir = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 39010, 39010, "A1",
+        "2026-12-09 11:00", 39023, 39023, "A2")])
+    state = json.loads((state_dir / "portfolio_state.json").read_text(encoding="utf-8"))
+    for row in state["sleeves"]:
+        if row["sleeve_id"] == "depv2":
+            row["strategy_name"] = ""
+    (state_dir / "portfolio_state.json").write_text(json.dumps(state), encoding="utf-8")
+    sleeve_book._STAT_CACHE.clear()
+    snapshot._stat_cache.clear()
+    got = real_book.real_book(NOW, str(live))
+    assert got["trips"][0]["strategy"] == "depv2"
+    assert got["orders"][0]["legs"][0]["strategy"] == "depv2"
+
+
+def test_pre_cutover_trip_shows_session_strategy_not_filename(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("C1", 0, 1, 39000, "2026-12-07 10:00:00"),
+        _order("C2", 1, 0, 39010, "2026-12-07 11:00:00"),
+    ], sessions=False)
+    trade = {
+        "tag": "Long", "side": "LONG", "qty": 1,
+        "entry_price": 38000, "exit_price": 38100,
+        "entry_dt": "2026-12-01 10:00", "exit_dt": "2026-12-01 11:00",
+        "pnl": 1000, "real_entry_price": 38000, "real_exit_price": 38100,
+        "real_exit_estimated": False, "source": "real",
+        "entry_order_seq": "OLD1", "exit_order_seq": "OLD2",
+    }
+    named = live / "TMF00_named_bot"
+    named.mkdir()
+    (named / "session.json").write_text(json.dumps({
+        "strategy": "NamedPullback", "symbol": "TMF00", "bot_name": "named_bot",
+        "point_value": 10, "broker": {"position_size": 0, "trades": [trade]},
+    }), encoding="utf-8")
+    blank = live / "TMF00_blank_bot"
+    blank.mkdir()
+    blank_trade = dict(trade, entry_dt="2026-12-02 10:00", exit_dt="2026-12-02 11:00",
+                       entry_order_seq="OLD3", exit_order_seq="OLD4")
+    (blank / "session.json").write_text(json.dumps({
+        "strategy": "", "symbol": "TMF00", "bot_name": "blank_bot",
+        "point_value": 10, "broker": {"position_size": 0, "trades": [blank_trade]},
+    }), encoding="utf-8")
+    rows = [r for r in real_book.real_book(NOW, str(live))["trips"]
+            if r["era"] == "pre_cutover"]
+    by_entry = {r["entry_time"][:10]: r for r in rows}
+    assert by_entry["2026-12-01"]["strategy"] == "NamedPullback"
+    assert by_entry["2026-12-02"]["strategy"] == ""
+    dumped = json.dumps(rows)
+    assert "TMF00_named_bot" not in dumped and "TMF00_blank_bot" not in dumped
+    assert "session.json" not in dumped
+    assert all("source" not in r for r in rows)
+
+
+def test_trip_strategy_is_redacted(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False, state_extra={"sleeves": [
+        {"sleeve_id": "depv2", "strategy_name": f"DEPV2 {FAKE_ACCOUNT}",
+         "execution_mode": "real", "virtual_position": 0, "trades": 1},
+    ]})
+    _sleeve_session(live, "depv2", [_trade(
+        "LONG", "2026-12-09 10:00", 39010, 39010, "A1",
+        "2026-12-09 11:00", 39023, 39023, "A2")])
+    body = json.dumps(real_book.real_book(NOW, str(live)), ensure_ascii=False)
+    assert FAKE_ACCOUNT not in body
+    assert "F***2222" in real_book.real_book(NOW, str(live))["trips"][0]["strategy"]
+
+
+def test_page_round_trip_table_uses_strategy_not_source():
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    table = html[html.index('<table id="rb-trips">'):html.index('<table id="rb-days">')]
+    assert 'data-i18n="rb.strategy"' in table
+    assert 'data-i18n="rb.source"' not in table
+    assert "來源" not in table
+    trip = html[html.index("  tripRow(r) {"):html.index("  bookRow(o) {")]
+    assert 't("rb.strategy")' in trip and "r.strategy" in trip
+    assert 't("rb.source")' not in trip and "r.source" not in trip
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, en = i18n_tables(html)
+    assert zh["rb.strategy"] == "策略" and en["rb.strategy"] == "Strategy"
+    assert "rb.source" not in zh and "rb.source" not in en
+
+
+def test_current_trading_day_matches_trading_day_key(tmp_path):
+    from src.live.trading_guard import trading_day_key
+
+    live, _ = _book(tmp_path)
+    day = real_book.real_book(NOW, str(live))
+    night = datetime(2026, 12, 9, 20, 0, tzinfo=TZ_TPE)
+    night_book = real_book.real_book(night, str(live))
+    assert day["current_trading_day"] == trading_day_key(NOW) == "2026-12-08"
+    assert night_book["current_trading_day"] == trading_day_key(night) == "2026-12-09"
+    assert day["trading_day_key"] == day["current_trading_day"]
+
+
+def test_page_round_trip_range_filter_defaults_and_i18n():
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    box = html[html.index('id="rb-box"'):html.index('id="rb-trips"')]
+    assert 'id="rb-range"' in box
+    assert 'value="7d"' in box and "selected" in box
+    for value in ("today", "7d", "30d", "all"):
+        assert f'value="{value}"' in box
+    from tests.test_dashboard_i18n import i18n_tables
+    zh, en = i18n_tables(html)
+    assert zh["rb.range_today"] == "今天" and en["rb.range_today"] == "Today"
+    assert zh["rb.range_7d"] == "近 7 天" and en["rb.range_7d"] == "Last 7 days"
+    assert zh["rb.range_30d"] == "近 30 天" and en["rb.range_30d"] == "Last 30 days"
+    assert zh["rb.range_all"] == "全部" and en["rb.range_all"] == "All"
+    assert "全期累計" in zh["rb.period"] and en["rb.period"].startswith("All-time")
+    render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
+    assert "this.bookRange" in render
+    assert "rb.no_trips_range" in render
+    assert "rb.range_sum" in render and "rb.period" in render
+    assert 'bookRange: "7d"' in html
+
+
+def test_book_range_filter_js_uses_trading_day_window():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
+    prog = helpers + r"""
+const current = "2026-12-20";
+if (shiftIsoDay(current, -6) !== "2026-12-14") throw new Error("7d start");
+if (shiftIsoDay(current, -29) !== "2026-11-21") throw new Error("30d start");
+if (!dayInBookRange("2026-12-20", current, "today")) throw new Error("today in");
+if (dayInBookRange("2026-12-19", current, "today")) throw new Error("today out");
+if (!dayInBookRange("2026-12-14", current, "7d")) throw new Error("7d edge");
+if (dayInBookRange("2026-12-13", current, "7d")) throw new Error("7d before");
+if (!dayInBookRange("2026-11-21", current, "30d")) throw new Error("30d edge");
+if (dayInBookRange("2026-11-20", current, "30d")) throw new Error("30d before");
+if (!dayInBookRange("2026-01-01", current, "all")) throw new Error("all");
+if (dayInBookRange("", current, "7d")) throw new Error("blank day");
+const sum = summarizeBookTrips([
+  { gross_pnl: 130, net_pnl: 60, result: "win", missing: false, estimated: false },
+  { gross_pnl: -80, net_pnl: -150, result: "loss", missing: false, estimated: true },
+  { gross_pnl: null, net_pnl: null, result: "", missing: true, estimated: false },
+]);
+if (sum.trades !== 2 || sum.wins !== 1 || sum.losses !== 1) throw new Error(JSON.stringify(sum));
+if (sum.gross_pnl !== 50 || sum.missing !== 1 || sum.estimated !== 1) throw new Error(JSON.stringify(sum));
+console.log("ok");
+"""
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
+    assert run.returncode == 0, run.stderr + run.stdout
+    assert "ok" in run.stdout
+
+
+def test_book_range_survives_refresh_and_empty_range_keeps_all_time_summary():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
+    render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
+    prog = r"""
+const kids = [];
+const sumKids = [];
+const tripRows = [];
+const nodes = {};
+function $(id) {
+  if (!nodes[id]) nodes[id] = {
+    hidden: false, textContent: "", open: false, value: "7d",
+    tBodies: [{ replaceChildren(...xs) { if (id === "rb-trips") tripRows.push(...xs); } }],
+    replaceChildren(...xs) { if (id === "rb-sum") { sumKids.length = 0; sumKids.push(...xs); } },
+    ontoggle: null, onchange: null,
+  };
+  return nodes[id];
+}
+function el(tag, props, ...ch) { return { tag, props, ch: ch.filter(c => c != null) }; }
+function t(k, p) { return p ? k + JSON.stringify(p) : k; }
+function money(v) { return String(v); }
+function modeBadge() { return "mode"; }
+function signedLots(n) { return String(n); }
+function fmtInt(v) { return String(v); }
+function signedText(v) { return String(v); }
+function td() { return {}; }
+""" + helpers + r"""
+const App = {
+  book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
+          pending_target_net: null, broker_loss_current: false, broker_loss_today: 0,
+          updated_at: "", today: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
+          period: { gross_pnl: 9370, net_pnl: 9090, trades: 4, wins: 3, losses: 1, missing: 0, estimated: 0 },
+          current_trading_day: "2026-12-20", trading_day_key: "2026-12-20",
+          trips: [{ trading_day: "2026-12-01", gross_pnl: 1000, net_pnl: 930, result: "win" }],
+          days: [{ trading_day: "2026-12-01", gross_pnl: 1000, net_pnl: 930, trades: 1, wins: 1, losses: 0 }],
+          orders: [], orders_file: true, history: { notes: [] }, cost_per_rt_twd: 70 },
+  bookAll: false, bookOrdersOpen: false, bookRange: "today",
+  tripRow(r) { return { trip: r.trading_day }; },
+""" + render + r"""
+};
+App.renderBook();
+if (App.bookRange !== "today") throw new Error("range reset");
+if ($("rb-range").value !== "today") throw new Error("select not restored");
+const empty = JSON.stringify(tripRows);
+if (!empty.includes("rb.no_trips_range")) throw new Error(empty);
+const sumText = JSON.stringify(sumKids);
+if (!sumText.includes("rb.range_sum") || !sumText.includes("rb.period")) throw new Error(sumText);
+App.bookRange = "all";
+tripRows.length = 0;
+App.renderBook();
+if (!JSON.stringify(tripRows).includes("2026-12-01")) throw new Error("all hid trip");
+if ($("rb-range").value !== "all") throw new Error("all not kept");
 console.log("ok");
 """
     run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
