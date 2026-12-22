@@ -457,19 +457,18 @@ class DeployDriver(_Driver):
         app = self.app
         if getattr(app, "_live_runner", None) is None:
             return
-        outcome = self._restart_policy_or_new().observe_app(
-            app, bot_dir=self.bot_dir)
+        policy = self._restart_policy_or_new()
+        outcome = policy.observe_app(app, bot_dir=self.bot_dir)
         halted = bool(
             getattr(app, "_auth_expired_halted", False)
             or getattr(getattr(app, "_trading_guard", None), "halted", False)
         )
-        if isinstance(outcome, RestartDecision) and not halted:
+        if isinstance(outcome, RestartDecision) and halted:
+            # Same per-session dedup as observe_portfolio: poll 1 is
+            # AlertOnly, later polls are Noop and send no Discord.
+            outcome = policy._alert_once(outcome.session_key, "halted")
+        if isinstance(outcome, RestartDecision):
             self._begin_degraded_restart(outcome)
-        elif isinstance(outcome, RestartDecision) and halted:
-            skipped = self._restart_policy_or_new()._alert_once(
-                outcome.session_key, "halted")
-            if isinstance(skipped, AlertOnly):
-                self._alert_restart_skipped(skipped)
         elif isinstance(outcome, AlertOnly):
             self._alert_restart_skipped(outcome)
         else:

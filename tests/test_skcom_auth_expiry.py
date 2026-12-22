@@ -805,6 +805,28 @@ def test_portfolio_auth_expiry_while_market_closed_waits_then_restarts(
     coord.stop_all(keep_position=True)
 
 
+def test_halted_single_bot_alerts_restart_skipped_once(tmp_path, monkeypatch):
+    runner = _runner(tmp_path, "auto")
+    app, _discord = _headless_app(monkeypatch, runner, "auto")
+    driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto", size=1, confirmed=True)
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    app._auth_expired_halted = True
+    app._trading_guard.halted = True
+    app._trading_guard.halt_reason = "auth_expired"
+    driver._restart_policy = dr.DegradedRestartPolicy(
+        now=lambda: 1_700_000_000.0,
+        session_for_fn=lambda _dt: SESSION,
+        minutes_left_fn=lambda _symbol=None: 100,
+    )
+    driver._maybe_degraded_restart()
+    driver._maybe_degraded_restart()
+    assert driver._pending_restart_cmd is None
+    halted_skips = [
+        note for note in driver._discord.skipped if note.get("reason") == "halted"]
+    assert len(halted_skips) == 1
+
+
 def test_single_bot_already_restarted_halts_and_does_not_spawn_next_session(
         tmp_path, monkeypatch):
     runner = _runner(tmp_path, "auto")
