@@ -17,7 +17,7 @@ from datetime import datetime
 
 import pytest
 
-from scripts.dashboard import fileio, real_book, real_pnl, server, snapshot
+from scripts.dashboard import fileio, real_book, real_pnl, real_trips, server, snapshot
 from scripts.monitor.common import TZ_TPE
 from src.utils import sleeve_book
 
@@ -114,7 +114,9 @@ def _fresh_caches():
     real_book._orders_cache.clear()
     snapshot._stat_cache.clear()
     sleeve_book._STAT_CACHE.clear()
+    real_trips._trading_date_memo.clear()
     yield
+    real_trips._trading_date_memo.clear()
 
 
 def _legs(row):
@@ -555,13 +557,15 @@ def test_issue_1221_worked_example(tmp_path):
     assert [r["gross_pnl"] for r in rows] == [130, 5190, -80, 4130]
     assert sum(r["gross_pnl"] for r in rows) == 9370
     assert got["period"]["wins"] == 3 and got["period"]["losses"] == 1
-    # Owner rule: trading_day_key by exit fill, night session stays on the open date.
+    # #476: 實單帳本 labels the TAIFEX trading date. Friday night and
+    # Monday day share 2026-12-21, so 今天 matches the broker's day.
     by_day = {d["trading_day"]: d for d in got["days"]}
-    assert by_day["2026-12-18"]["gross_pnl"] == 5320
-    assert by_day["2026-12-18"]["wins"] == 2
-    assert by_day["2026-12-20"]["gross_pnl"] == 4050
-    assert got["today"]["trading_day"] == "2026-12-20"
-    assert got["today"]["gross_pnl"] == 4050
+    assert list(by_day) == ["2026-12-21"]
+    assert by_day["2026-12-21"]["gross_pnl"] == 9370
+    assert by_day["2026-12-21"]["wins"] == 3
+    assert got["today"]["trading_day"] == "2026-12-21"
+    assert got["today"]["gross_pnl"] == 9370
+    assert got["current_trading_day"] == "2026-12-21"
 
 
 def test_pre_cutover_real_trades_are_kept_once_and_paper_is_dropped(tmp_path):
@@ -889,16 +893,83 @@ def test_page_round_trip_table_uses_strategy_not_source():
     assert "rb.source" not in zh and "rb.source" not in en
 
 
-def test_current_trading_day_matches_trading_day_key(tmp_path):
-    from src.live.trading_guard import trading_day_key
-
+def test_current_trading_day_is_the_taifex_trading_date(tmp_path):
+    # #476: 實單帳本 follows the broker trading date, not trading_day_key's
+    # night-open date. Guard / broker_loss_current still use trading_day_key.
     live, _ = _book(tmp_path)
     day = real_book.real_book(NOW, str(live))
     night = datetime(2026, 12, 9, 20, 0, tzinfo=TZ_TPE)
     night_book = real_book.real_book(night, str(live))
-    assert day["current_trading_day"] == trading_day_key(NOW) == "2026-12-08"
-    assert night_book["current_trading_day"] == trading_day_key(night) == "2026-12-09"
+    assert day["current_trading_day"] == "2026-12-09"
+    assert night_book["current_trading_day"] == "2026-12-10"
     assert day["trading_day_key"] == day["current_trading_day"]
+    from src.live.trading_guard import trading_day_key
+    assert trading_day_key(NOW) == "2026-12-08"
+    assert day["broker_loss_current"] is True
+
+
+def _tpe(text):
+    return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=TZ_TPE)
+
+
+@pytest.mark.parametrize("when", [
+    "2026-12-18 17:17",
+    "2026-12-19 04:58",
+    "2026-12-21 09:16",
+    "2026-12-21 13:42",
+])
+def test_friday_night_and_monday_day_share_monday_trading_date(when):
+    assert real_trips.taifex_trading_date(_tpe(when)) == "2026-12-21"
+
+
+def test_monday_today_includes_friday_night_and_monday_day_trips(tmp_path):
+    orders = [
+        _order("D1", 0, 1, 39010, "2026-12-18 17:17:00"),
+        _order("D2", 1, 0, 39023, "2026-12-18 23:01:00"),
+        _order("D3", 0, 1, 39079, "2026-12-18 23:16:00"),
+        _order("D4", 1, 0, 39598, "2026-12-19 04:58:00"),
+        _order("D5", 0, 1, 39273, "2026-12-21 09:01:00"),
+        _order("D6", 1, 0, 39265, "2026-12-21 09:16:00"),
+        _order("D7", 0, 1, 39474, "2026-12-21 09:46:00"),
+        _order("D8", 1, 0, 39887, "2026-12-21 13:42:00"),
+    ]
+    live, _ = _book(tmp_path, orders=orders, sessions=False)
+    now = datetime(2026, 12, 21, 13, 42, tzinfo=TZ_TPE)
+    got = real_book.real_book(now, str(live))
+    rows = _trips(got)
+    assert [r["trading_day"] for r in rows] == ["2026-12-21"] * 4
+    assert got["current_trading_day"] == "2026-12-21"
+    assert got["today"]["trading_day"] == got["current_trading_day"]
+    assert got["today"]["gross_pnl"] == 9370
+    assert got["today"]["trades"] == 4
+
+
+@pytest.mark.parametrize("when", [
+    "2026-12-21 15:00",
+    "2026-12-22 10:00",
+])
+def test_monday_night_opens_tuesday_trading_date(when):
+    assert real_trips.taifex_trading_date(_tpe(when)) == "2026-12-22"
+
+
+def test_pre_holiday_night_session_buckets_to_next_open_day():
+    # Thu 2026-12-31 night; Fri 2027-01-01 is a TAIFEX holiday.
+    assert real_trips.taifex_trading_date(_tpe("2026-12-31 20:00")) == "2027-01-04"
+
+
+def test_calendar_unavailable_fallback_skips_weekend(monkeypatch):
+    def _boom(*_a, **_k):
+        raise RuntimeError("calendar unavailable")
+
+    monkeypatch.setattr(snapshot, "trading_day_start", _boom)
+    monkeypatch.setattr("src.regime.switch_logic.latest_night_session", _boom)
+    monkeypatch.setattr("src.regime.switch_logic._is_closed_day", _boom)
+    real_trips._trading_date_memo.clear()
+    assert real_trips.taifex_trading_date(_tpe("2026-12-18 17:17")) == "2026-12-21"
+    assert real_trips.taifex_trading_date(_tpe("2026-12-19 04:58")) == "2026-12-21"
+    assert real_trips.taifex_trading_date(_tpe("2026-12-21 09:16")) == "2026-12-21"
+    assert real_trips.taifex_trading_date(_tpe("2026-12-21 15:00")) == "2026-12-22"
+    assert real_trips.taifex_trading_date(_tpe("2026-12-20 10:00")) == "2026-12-21"
 
 
 def test_page_round_trip_range_filter_defaults_and_i18n():

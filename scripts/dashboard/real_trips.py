@@ -32,11 +32,10 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from scripts.dashboard import real_pnl, snapshot
 from scripts.monitor.common import TZ_TPE
-from src.live.trading_guard import trading_day_key
 from src.market_data.kline_config import SYMBOL_CONFIG
 from src.portfolio.models import PortfolioRiskConfig
 
@@ -46,6 +45,8 @@ _WALK_CAP = 4000
 _STRATEGY_CAP = 60
 _STRATEGY_JOIN_CAP = 200
 _CONTRIB_LIST_KEYS = ("contributions", "contributors", "sleeves", "legs")
+_LOOKAHEAD_DAYS = 14
+_trading_date_memo: dict[tuple, str] = {}
 
 
 def point_value_for(symbol: str) -> int | None:
@@ -104,9 +105,64 @@ def _parse_when(text) -> datetime | None:
     return snapshot.parse_tpe(text)
 
 
+def _as_tpe(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=TZ_TPE)
+    return dt.astimezone(TZ_TPE)
+
+
+def _first_open_after(night_open, is_closed) -> str | None:
+    for ahead in range(1, _LOOKAHEAD_DAYS + 1):
+        day = night_open + timedelta(days=ahead)
+        if not is_closed(day):
+            return day.isoformat()
+    return None
+
+
+def _weekend_closed(day) -> bool:
+    return day.weekday() >= 5
+
+
+def _fallback_trading_date(dt: datetime) -> str:
+    """Weekend-only TAIFEX date when the session calendar cannot be read."""
+    anchor = dt.date() if dt.hour >= 15 else dt.date() - timedelta(days=1)
+    found = _first_open_after(anchor, _weekend_closed)
+    return found if found is not None else (anchor + timedelta(days=1)).isoformat()
+
+
+def taifex_trading_date(dt: datetime) -> str:
+    """TAIFEX trading date (``YYYY-MM-DD``) for a TPE datetime.
+
+    A night session belongs to the next open day, so Friday night and the
+    following Monday day session share Monday's label. Uses
+    ``snapshot.trading_day_start`` (TAIFEX-holiday-aware via
+    ``latest_night_session``) and ``_is_closed_day``. Memoized by
+    ``(date, hour >= 15)``. If the calendar is unavailable, the first
+    non-weekend date strictly after the 15:00 open-date arithmetic.
+    """
+    dt = _as_tpe(dt)
+    key = (dt.date(), dt.hour >= 15)
+    cached = _trading_date_memo.get(key)
+    if cached is not None:
+        return cached
+    try:
+        start = snapshot.trading_day_start(dt)
+        if start.hour != 15:
+            raise RuntimeError("session calendar unavailable")
+        from src.regime.switch_logic import _is_closed_day
+        found = _first_open_after(start.date(), _is_closed_day)
+        if found is None:
+            raise RuntimeError("no open day in lookahead")
+        result = found
+    except Exception:  # noqa: BLE001 — a broken calendar must not break the page
+        result = _fallback_trading_date(dt)
+    _trading_date_memo[key] = result
+    return result
+
+
 def _day_key(text: str) -> str:
     when = _parse_when(text)
-    return trading_day_key(when) if when is not None else ""
+    return taifex_trading_date(when) if when is not None else ""
 
 
 def _weighted(notional: float, qty: int) -> float | None:
@@ -704,7 +760,7 @@ def _bucket(rows: list[dict]) -> dict:
 
 
 def summarize_trips(trips: list[dict], now: datetime) -> dict:
-    today_key = trading_day_key(now)
+    today_key = taifex_trading_date(now)
     by_day: dict[str, list[dict]] = {}
     for row in trips:
         key = row.get("trading_day") or ""
