@@ -162,13 +162,44 @@ def test_gui_headless_default_location_unchanged(tmp_path, monkeypatch):
     assert got["available"] == 308000
 
 
+def _drain_ui_queue(rb):
+    import queue
+
+    while True:
+        try:
+            rb._ui_queue.get_nowait()
+        except queue.Empty:
+            break
+
+
+def _future_rights_app(rb):
+    from types import SimpleNamespace
+
+    from src.live.account_monitor import AccountMonitor
+
+    app = rb.BacktestApp.__new__(rb.BacktestApp)
+    app._account_monitor = AccountMonitor()
+    app._equity_refresh_owed = False
+    app._trading_mode = "auto"
+    blank = SimpleNamespace(set=lambda _value: None)
+    for name in (
+        "real_equity_var", "real_available_var", "real_pnl_var",
+        "real_realized_var", "real_fees_var", "real_net_var",
+        "real_loss_limit_var", "real_maint_var", "real_pos_var",
+    ):
+        setattr(app, name, blank)
+    app._update_real_account_display = lambda: True
+    return app
+
+
 def test_portfolio_source_layout_dashboard_reads_fresh_snapshot(
         tmp_path, monkeypatch):
-    """Code at <pf>/src, bots at <pf>/data/live: dashboard base sees the snapshot.
+    """Checkout <pf>/src, cwd there, absolute log_dir <pf>/data/live.
 
-    Goes through the real portfolio.yaml loader and the same sleeve-dir
-    resolution the coordinator uses. Fails on master, where the writer
-    lands under <pf>/src/data/live.
+    The live auto coordinator uses that layout. The yaml is loaded through
+    the real config loader. The future_rights handler is the same drain
+    the portfolio app calls. Dashboard --base-dir is <pf>/data/live.
+    Fails on master, where the writer lands under <pf>/src/data/live.
     """
     monkeypatch.delenv("TAI_ACCOUNT_BALANCE", raising=False)
     pf = tmp_path / "pf"
@@ -181,21 +212,28 @@ def test_portfolio_source_layout_dashboard_reads_fresh_snapshot(
     monkeypatch.setattr("src.live.account_balance.project_root", lambda: str(src))
     monkeypatch.chdir(src)
 
+    log_dir = live.resolve().as_posix()
+    state_dir = state.resolve().as_posix()
+    assert os.path.isabs(log_dir)
+    src_abs = os.path.abspath(str(src))
+    assert os.path.commonpath([src_abs, os.path.abspath(log_dir)]) != src_abs
+
     cfg = pf / "portfolio.yaml"
     cfg.write_text(
         "portfolio:\n"
         "  symbol: TMF00\n"
-        f"  log_dir: \"{live.as_posix()}\"\n"
-        f"  state_dir: \"{state.as_posix()}\"\n"
+        f"  log_dir: \"{log_dir}\"\n"
+        f"  state_dir: \"{state_dir}\"\n"
         "sleeves:\n"
         "  - id: s1\n"
         "    strategy: M1SmaCrossStrategy\n"
-        "    mode: paper\n",
+        "    mode: real\n",
         encoding="utf-8",
     )
 
     import inspect
 
+    import run_backtest as rb
     from scripts.dashboard.account_balance import read_account_balance
     from scripts.run_portfolio import (
         _run_live_single_skcom, bind_account_balance_dir,
@@ -204,18 +242,25 @@ def test_portfolio_source_layout_dashboard_reads_fresh_snapshot(
     from src.live.account_balance import unbind_portfolio_bots_root
     from src.portfolio.config_loader import load_portfolio_config
 
-    assert "bind_account_balance_dir(coord)" in inspect.getsource(
-        _run_live_single_skcom)
+    assert os.path.abspath(os.getcwd()) == src_abs
+    live_src = inspect.getsource(_run_live_single_skcom)
+    assert "bind_account_balance_dir(coord)" in live_src
+    assert "super()._process_ui_queue()" in live_src
 
     _risk, _specs, _regime, opts = load_portfolio_config(cfg)
-    assert os.path.abspath(opts["log_dir"]) == os.path.abspath(str(live))
-    coord = build_coordinator_from_config(str(cfg), mode_override="paper")
+    assert os.path.isabs(opts["log_dir"])
+    assert os.path.abspath(opts["log_dir"]) == os.path.abspath(log_dir)
+    assert os.path.commonpath(
+        [src_abs, os.path.abspath(opts["log_dir"])]) != src_abs
+    coord = build_coordinator_from_config(str(cfg), mode_override="auto")
     try:
-        assert coord._bots_roots() == [os.path.abspath(str(live))]
+        assert coord._bots_roots() == [os.path.abspath(log_dir)]
         bind_account_balance_dir(coord)
-        parsed = parse_future_rights(_rights())
-        assert persist_from_rights(parsed, now=NOW) is True
-        got = read_account_balance(NOW, str(live))
+        app = _future_rights_app(rb)
+        _drain_ui_queue(rb)
+        rb._ui_queue.put_nowait(("future_rights", _rights()))
+        app._process_ui_queue()
+        got = read_account_balance(datetime.now(TPE), str(live))
         assert got["status"] == "fresh"
         assert got["equity"] == 512000
         assert got["available"] == 308000
