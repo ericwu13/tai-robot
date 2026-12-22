@@ -592,7 +592,7 @@ def test_pnl_lines_keep_their_own_range_despite_the_marker():
         "globalThis.document = { body: {} };\n"
         "globalThis.getComputedStyle = () => ({ fontFamily: 'x' });\n"
         "const self = { css() { return '#888888'; }, rgba(h, a) { return h; }, pnlHover() {},\n"
-        f"  makePnlChart(container, onClick) {{{_method_body('makePnlChart')}\n}} }};\n"
+        f"  makePnlChart(container, onClick, opts) {{{_method_body('makePnlChart')}\n}} }};\n"
         "self.makePnlChart({}, null);\n"
         "const wide = () => ({ priceRange: { minValue: -350, maxValue: 6690 }, margins: { above: 60, below: 60 } });\n"
         "console.log(JSON.stringify(made.map(([kind, o]) => [kind, o.priceScaleId || 'right',\n"
