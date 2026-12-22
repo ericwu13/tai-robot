@@ -219,20 +219,19 @@ def test_torn_last_line_and_malformed_lines_are_skipped(tmp_path):
     assert [r["seq"] for r in rows] == ["S1001", "S0946"]
 
 
-def test_tail_is_bounded_and_drops_the_cut_first_line(tmp_path, monkeypatch):
+def test_full_log_is_read_past_two_hundred_lines(tmp_path):
     live, state_dir = _book(tmp_path, orders=None)
     many = [_order(f"S{i:04d}", 0 if i % 2 == 0 else -1, -1 if i % 2 == 0 else 0,
                    38000 + i, "2026-12-09 09:00:00") for i in range(500)]
     path = state_dir / "net_orders.jsonl"
     path.write_text("".join(json.dumps(o) + "\n" for o in many), encoding="utf-8")
     recs = real_book.read_orders(str(path))
-    assert len(recs) == real_book.TAIL_LINES
-    assert recs[-1]["seq_no"] == "S0499" and recs[0]["seq_no"] == "S0300"
-    real_book._orders_cache.clear()
-    monkeypatch.setattr(real_book, "TAIL_BYTES", 1000)
-    recs = real_book.read_orders(str(path))
-    assert recs and recs[-1]["seq_no"] == "S0499"
-    assert all(isinstance(r, dict) and r["seq_no"].startswith("S") for r in recs)
+    assert len(recs) == 500
+    assert recs[-1]["seq_no"] == "S0499" and recs[0]["seq_no"] == "S0000"
+    got = real_book.real_book(NOW, str(live))
+    assert len(got["orders"]) == 500
+    # 250 flat-to-flat shorts: odd index closes the even-index open.
+    assert got["period"]["trips"] == 250
 
 
 def test_orders_file_reopened_only_when_it_changes(tmp_path, monkeypatch):
@@ -393,6 +392,7 @@ def test_api_portfolio_shape(tmp_path, book_server):
                 "legs", "matched", "hedge", "today"):
         assert key in row, key
     assert row["hedge"] is True and row["legs"][0]["bot_id"] == "TMF00_depv2"
+    assert "trips" in got and "period" in got and "today" in got
 
 
 def test_api_portfolio_on_a_per_bot_install(tmp_path, book_server):
@@ -410,4 +410,261 @@ def test_page_polls_the_book_with_the_fleet_and_links_sleeves():
     assert '"/api/portfolio"' in refresh
     render = html[html.index("renderBook() {"):html.index("newsQuery() {")]
     assert "this.open(" in render and "rb.hedge ?" in render
+    assert "filter(Boolean)" in render
+    assert "rb-trips" in html and "rb-orders-detail" in html
     assert 'getJson("/api/portfolio").catch(' in refresh     # optional: no banner
+
+
+def _trips(got):
+    return list(reversed(got["trips"]))
+
+
+def test_close_round_trip_gross_and_estimated_net(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    got = real_book.real_book(NOW, str(live))
+    rows = got["trips"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["side"], row["lots"], row["entry_price"], row["exit_price"]) == (
+        "LONG", 1, 39010, 39023)
+    assert row["gross_pnl"] == 130 and row["result"] == "win"
+    assert row["net_pnl"] == 60 and row["source"] == "net_orders.jsonl"
+    assert got["point_value"] == 10 and got["cost_per_rt_twd"] == 70
+    assert got["period"]["gross_pnl"] == 130 and got["period"]["wins"] == 1
+
+
+def test_flip_closes_one_trip_and_opens_the_next(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("F1", 0, 1, 40000, "2026-12-09 10:00:00"),
+        _order("F2", 1, -1, 39900, "2026-12-09 10:30:00"),
+        _order("F3", -1, 0, 39800, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    rows = _trips(real_book.real_book(NOW, str(live)))
+    assert [(r["side"], r["gross_pnl"], r["result"]) for r in rows] == [
+        ("LONG", -1000, "loss"), ("SHORT", 1000, "win")]
+
+
+def test_partial_fill_scale_in_and_scale_out(tmp_path):
+    orders = [
+        _order("P1", 0, 2, 40000, "2026-12-09 10:00:00", fill_qty=1),
+        _order("P1", 0, 2, 40100, "2026-12-09 10:00:04", fill_qty=1),
+        _order("P2", 2, 3, 40200, "2026-12-09 10:10:00"),
+        _order("P3", 3, 1, 40300, "2026-12-09 10:20:00"),
+        _order("P4", 1, 0, 40400, "2026-12-09 10:30:00"),
+    ]
+    live, _ = _book(tmp_path, orders=orders, sessions=False)
+    got = real_book.real_book(NOW, str(live))
+    assert got["open_episode"] is None
+    row = got["trips"][0]
+    # entry (40000+40100+40200)/3 = 40100; exit (40300*2+40400)/3 = 40333
+    assert row["lots"] == 3 and row["entry_price"] == 40100 and row["exit_price"] == 40333
+    assert row["gross_pnl"] == (40333 - 40100) * 3 * 10
+
+
+def test_open_episode_has_no_row_and_partial_exit_is_held(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("O1", 0, 2, 40000, "2026-12-09 10:00:00"),
+        _order("O2", 2, 1, 40100, "2026-12-09 10:10:00"),
+    ], sessions=False, state_extra={"current_real_net_qty": 1,
+                                    "avg_real_entry_price": 40000.0})
+    got = real_book.real_book(NOW, str(live))
+    assert got["trips"] == []
+    assert got["open_episode"]["lots"] == 1 and got["open_episode"]["partial_exit"] is True
+    assert got["period"]["trades"] == 0
+
+
+def test_late_fill_reprices_the_round_trip(tmp_path):
+    orders = [
+        _order("L1", 0, 1, 40000, "2026-12-09 10:00:00"),
+        _order("L2", 1, 0, 40100, "2026-12-09 11:00:00", source="estimate"),
+        {"event": "late_fill", "seq_no": "L2", "fill_price": 40150, "fill_qty": 1,
+         "fill_time": "2026-12-09 11:00:05", "price_source": "deal"},
+    ]
+    live, _ = _book(tmp_path, orders=orders, sessions=False)
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["exit_price"] == 40150 and row["gross_pnl"] == 1500
+    assert row["estimated"] is False
+
+
+def test_missing_price_is_not_guessed(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("M1", 0, 1, 0, "2026-12-09 10:00:00", fill_qty=0),
+        _order("M2", 1, 0, 40100, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    got = real_book.real_book(NOW, str(live))
+    row = got["trips"][0]
+    assert row["missing"] is True and row["gross_pnl"] is None
+    assert got["period"]["missing"] == 1 and got["period"]["trades"] == 0
+
+
+def test_estimated_price_is_marked_and_counted(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("E1", 0, 1, 40000, "2026-12-09 10:00:00", source="estimate"),
+        _order("E2", 1, 0, 40100, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    got = real_book.real_book(NOW, str(live))
+    row = got["trips"][0]
+    assert row["estimated"] is True and row["gross_pnl"] == 1000
+    assert got["period"]["estimated"] == 1 and got["period"]["trades"] == 1
+
+
+def test_leg_price_fallback_when_the_match_is_unambiguous(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("S0945", 0, -1, 0, "2026-12-07 09:45:00", fill_qty=0),
+        _order("S1343", -1, 0, 0, "2026-12-07 13:43:00", fill_qty=0),
+    ], sessions=False)
+    _sleeve_session(live, "short_only", [_trade(
+        "SHORT", "2026-12-07 09:45", 39300, 39310, "S0945",
+        "2026-12-07 13:43", 38900, 38898, "S1343")])
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert (row["entry_price"], row["exit_price"], row["gross_pnl"]) == (39310, 38898, 4120)
+    assert row["missing"] is False
+
+
+def test_unknown_entry_when_the_log_starts_in_a_position(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("U1", 1, 0, 40100, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    row = real_book.real_book(NOW, str(live))["trips"][0]
+    assert row["missing"] is True and row["entry_price"] is None
+    assert row["gross_pnl"] is None
+
+
+def test_issue_1221_worked_example(tmp_path):
+    orders = [
+        _order("D1", 0, 1, 39010, "2026-12-18 17:17:00"),
+        _order("D2", 1, 0, 39023, "2026-12-18 23:01:00"),
+        _order("D3", 0, 1, 39079, "2026-12-18 23:16:00"),
+        _order("D4", 1, 0, 39598, "2026-12-19 04:58:00"),
+        _order("D5", 0, 1, 39273, "2026-12-21 09:01:00"),
+        _order("D6", 1, 0, 39265, "2026-12-21 09:16:00"),
+        _order("D7", 0, 1, 39474, "2026-12-21 09:46:00"),
+        _order("D8", 1, 0, 39887, "2026-12-21 13:42:00"),
+    ]
+    live, _ = _book(tmp_path, orders=orders, sessions=False)
+    now = datetime(2026, 12, 21, 14, 0, tzinfo=TZ_TPE)
+    got = real_book.real_book(now, str(live))
+    rows = _trips(got)
+    assert [r["gross_pnl"] for r in rows] == [130, 5190, -80, 4130]
+    assert sum(r["gross_pnl"] for r in rows) == 9370
+    assert got["period"]["wins"] == 3 and got["period"]["losses"] == 1
+    # Owner rule: trading_day_key by exit fill, night session stays on the open date.
+    by_day = {d["trading_day"]: d for d in got["days"]}
+    assert by_day["2026-12-18"]["gross_pnl"] == 5320
+    assert by_day["2026-12-18"]["wins"] == 2
+    assert by_day["2026-12-20"]["gross_pnl"] == 4050
+    assert got["today"]["trading_day"] == "2026-12-20"
+    assert got["today"]["gross_pnl"] == 4050
+
+
+def test_pre_cutover_real_trades_are_kept_once_and_paper_is_dropped(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("C1", 0, 1, 39000, "2026-12-07 10:00:00"),
+        _order("C2", 1, 0, 39010, "2026-12-07 11:00:00"),
+    ], sessions=False)
+    real_trade = {
+        "tag": "Long", "side": "LONG", "qty": 1,
+        "entry_price": 38000, "exit_price": 38100,
+        "entry_dt": "2026-12-01 10:00", "exit_dt": "2026-12-01 11:00",
+        "pnl": 1000, "real_entry_price": 38000, "real_exit_price": 38100,
+        "real_exit_estimated": False, "source": "real",
+        "entry_order_seq": "OLD1", "exit_order_seq": "OLD2",
+    }
+    paper = dict(real_trade, source="paper", entry_order_seq="", exit_order_seq="",
+                 real_entry_price=0, real_exit_price=0, entry_dt="2026-12-02 10:00",
+                 exit_dt="2026-12-02 11:00")
+    post = dict(real_trade, entry_dt="2026-12-08 10:00", exit_dt="2026-12-08 11:00",
+                entry_order_seq="C1", exit_order_seq="C2")
+    _sleeve_session(live, "legacy_bot", [real_trade, paper, post])
+    archive = tmp_path / "data" / "archive" / "TMF00_legacy_bot"
+    archive.mkdir(parents=True)
+    (archive / "session.json").write_text(
+        (live / "TMF00_legacy_bot" / "session.json").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    got = real_book.real_book(NOW, str(live))
+    rows = _trips(got)
+    sources = [r["source"] for r in rows]
+    assert sources.count("TMF00_legacy_bot") == 1
+    pre = [r for r in rows if r["era"] == "pre_cutover"]
+    assert len(pre) == 1 and pre[0]["gross_pnl"] == 1000
+    assert got["history"]["duplicates_dropped"] == 1
+    assert got["history"]["coordinator_trips"] == 1
+    assert got["period"]["gross_pnl"] == 1100
+
+
+def test_pre_92_session_price_is_estimated(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("C1", 0, 1, 39000, "2026-12-07 10:00:00"),
+        _order("C2", 1, 0, 39010, "2026-12-07 11:00:00"),
+    ], sessions=False)
+    trade = {
+        "side": "SHORT", "qty": 1, "entry_price": 45100, "exit_price": 45012,
+        "entry_dt": "2026-06-26 15:01", "exit_dt": "2026-06-27 04:58",
+        "pnl": 880, "real_entry_price": 45104, "real_exit_price": 45811,
+        "source": "real", "real_entry_dt": "2026-06-26 15:01:02",
+        "real_exit_dt": "2026-06-27 04:58:38",
+    }
+    _sleeve_session(live, "old_real", [trade])
+    row = [r for r in real_book.real_book(NOW, str(live))["trips"]
+           if r["era"] == "pre_cutover"][0]
+    assert row["estimated"] is True and row["gross_pnl"] == 880
+
+
+def test_paper_coordinator_orders_are_not_round_trips(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("P1", 0, 1, 39000, "2026-12-09 10:00:00", mode="paper", source="paper"),
+        _order("P2", 1, 0, 39100, "2026-12-09 11:00:00", mode="paper", source="paper"),
+    ], sessions=False)
+    got = real_book.real_book(NOW, str(live))
+    assert got["trips"] == [] and got["orders"]
+
+
+def test_header_render_never_emits_null_text():
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = open(os.path.join(os.path.dirname(server.__file__), "static", "index.html"),
+                encoding="utf-8").read()
+    render = html[html.index("  renderBook() {"):html.index("  tripRow(r) {")]
+    assert "replaceChildren(...[" in render and "].filter(Boolean))" in render
+    prog = r"""
+const kids = [];
+const head = { replaceChildren(...xs) { kids.push(...xs); } };
+const nodes = { "rb-head": head };
+function $(id) {
+  if (!nodes[id]) nodes[id] = { hidden: false, textContent: "", open: false,
+    tBodies: [{ replaceChildren() {} }], replaceChildren() {}, ontoggle: null };
+  return nodes[id];
+}
+function el(tag, props, ...ch) { return { tag, ch: ch.filter(c => c != null).map(String) }; }
+function t(k) { return k; }
+function money(v) { return String(v); }
+function modeBadge() { return "mode"; }
+function signedLots(n) { return String(n); }
+function fmtInt(v) { return String(v); }
+function signedText(v) { return String(v); }
+const App = {
+  book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
+          pending_target_net: null, broker_loss_current: true, broker_loss_today: 0,
+          updated_at: "2026-12-17 17:42:00", today: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
+          period: { gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0 },
+          trips: [], days: [], orders: [], orders_file: true, history: { notes: [] } },
+  bookAll: false, bookOrdersOpen: false,
+""" + render + r"""
+};
+App.renderBook();
+const text = kids.map(k => typeof k === "string" ? k : (k && k.ch ? k.ch.join("") : String(k))).join(" ");
+if (kids.some(k => k == null) || /\bnull\b/.test(text)) {
+  console.error(JSON.stringify({ kids, text }));
+  process.exit(1);
+}
+console.log("ok");
+"""
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
+    assert run.returncode == 0, run.stderr + run.stdout
+    assert "ok" in run.stdout

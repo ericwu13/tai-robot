@@ -18,9 +18,11 @@ Sources (written by ``src/portfolio/coordinator.py``, read here only):
 - ``net_orders.jsonl`` beside it (``_append_net_order_log``): one line per
   booking. A partial fill books twice under one ``seq_no``; an
   ``event: late_fill`` line carries the deal price for a booking first
-  logged at an estimate. Only the last ``TAIL_LINES`` lines are read, from
-  the end, through ``fileio.open_shared`` and only when the file's size or
-  mtime changed. A torn last line and malformed lines are skipped.
+  logged at an estimate. The whole file is read through
+  ``fileio.open_shared`` and only when the file's size or mtime changed.
+  A torn last line and malformed lines are skipped. Completed round-trip
+  P&L is built from that full log plus pre-cutover real session trades
+  (``real_trips``).
 
 Each order joins to sleeve trades by seq: closed trades carry
 ``entry_order_seq`` / ``exit_order_seq`` (#432), the open position carries
@@ -39,18 +41,16 @@ import json
 import os
 from datetime import datetime
 
-from scripts.dashboard import fileio, snapshot
+from scripts.dashboard import fileio, real_trips, snapshot
 from src.live.trading_guard import trading_day_key
 from src.utils.sleeve_book import BookCache, _qty, _shown_avg
 
 STATE_NAME = "portfolio_state.json"      # coordinator.STATE_FILENAME
 ORDERS_NAME = "net_orders.jsonl"         # coordinator.NET_ORDERS_FILENAME
-TAIL_LINES = 200
-TAIL_BYTES = 512_000
 _TEXT_CAP = 200
 
-# path key -> (st_mtime_ns, st_size, parsed records)
-_orders_cache: dict[str, tuple[int, int, list[dict]]] = {}
+# path key -> (st_mtime_ns, st_size, parsed records, skipped lines)
+_orders_cache: dict[str, tuple[int, int, list[dict], int]] = {}
 
 
 def _state_candidates(base_dir: str) -> list[str]:
@@ -91,36 +91,42 @@ def find_state(base_dir: str, book: BookCache | None = None) -> tuple[str, str, 
     return "ok", found[0][0], found[0][1]
 
 
-def _load_tail(path: str) -> list[dict] | None:
-    """Last ``TAIL_LINES`` JSON objects. None when unreadable."""
+def _load_all(path: str) -> tuple[list[dict], int] | None:
+    """Every JSON object in the log, plus a count of skipped lines.
+
+    None when unreadable. A last line with no newline is still being
+    appended and is dropped.
+    """
     try:
         with fileio.open_shared(path) as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            start = max(0, size - TAIL_BYTES)
-            f.seek(start)
-            raw = f.read(size - start)
+            raw = f.read()
     except OSError:
         return None
+    if not raw:
+        return [], 0
     lines = raw.split(b"\n")
-    # A line still being appended has no newline yet; one cut by the seek
-    # is not whole either.
-    lines.pop()
-    if start > 0 and lines:
-        lines = lines[1:]
+    skipped = 0
+    if not raw.endswith(b"\n"):
+        lines.pop()
+        skipped += 1
     out = []
-    for line in lines[-TAIL_LINES:]:
+    for line in lines:
+        if not line.strip():
+            continue
         try:
             rec = json.loads(line.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
+            skipped += 1
             continue
         if isinstance(rec, dict):
             out.append(rec)
-    return out
+        else:
+            skipped += 1
+    return out, skipped
 
 
 def read_orders(path: str) -> list[dict]:
-    """Tail of ``net_orders.jsonl``, re-read only when its stat changed.
+    """Full ``net_orders.jsonl``, re-read only when its stat changed.
 
     The coordinator appends with a plain ``open(..., "a")``; a share-delete
     read never blocks it, and the stat check keeps quiet polls from
@@ -135,11 +141,18 @@ def read_orders(path: str) -> list[dict]:
     hit = _orders_cache.get(key)
     if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
         return hit[2]
-    recs = _load_tail(path)
-    if recs is None:
+    loaded = _load_all(path)
+    if loaded is None:
         return hit[2] if hit else []
-    _orders_cache[key] = (st.st_mtime_ns, st.st_size, recs)
+    recs, skipped = loaded
+    _orders_cache[key] = (st.st_mtime_ns, st.st_size, recs, skipped)
     return recs
+
+
+def skipped_order_lines(path: str) -> int:
+    key = os.path.normcase(os.path.abspath(path))
+    hit = _orders_cache.get(key)
+    return hit[3] if hit else 0
 
 
 def _int(value) -> int | None:
@@ -184,7 +197,7 @@ def group_orders(records: list[dict]) -> list[dict]:
 
     A partial fill's second booking (same seq, same from/to, order not yet
     filled) joins the first. A ``late_fill`` replaces the estimated price
-    of its order; one whose order is outside the tail is dropped.
+    of its order; one whose order is not in the log is dropped.
     """
     orders: list[dict] = []
     by_seq: dict[str, dict] = {}
@@ -355,19 +368,44 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) ->
     orders_path = os.path.join(os.path.dirname(path), ORDERS_NAME)
     has_log = os.path.isfile(orders_path)
     orders = group_orders(read_orders(orders_path)) if has_log else []
-    legs = leg_index(base_dir, state) if orders else {}
+    skipped = skipped_order_lines(orders_path) if has_log else 0
+    legs = leg_index(base_dir, state) if (orders or state.get("sleeves")) else {}
     day_start = snapshot.trading_day_start(now)
+    symbol = str(state.get("symbol") or "")
+    built = real_trips.build_trips(
+        base_dir, orders, legs, symbol=symbol, now=now)
+    settled = {id(src): row for src, row in zip(orders, built.pop("_settled_orders"))}
     rows = []
     for order in reversed(orders):
         matched = [dict(leg, hedge=_hedge(order["effect"], leg["action"]))
                    for leg in legs.get(order["seq"], [])] if order["seq"] else []
         when = snapshot.parse_tpe(order["time"])
+        extra = settled.get(id(order), {})
         rows.append({**order, "seq": _text(order["seq"])[:32], "legs": matched,
                      "matched": bool(matched),
                      "hedge": any(leg["hedge"] for leg in matched),
-                     "today": when is not None and when >= day_start})
+                     "today": when is not None and when >= day_start,
+                     "pnl_price": extra.get("pnl_price"),
+                     "pnl_price_source": extra.get("pnl_price_source") or "",
+                     "pnl_estimated": extra.get("pnl_estimated") is True})
+    history = dict(built["history"])
+    history["skipped_log_lines"] = skipped
+    if skipped:
+        history["notes"] = list(history.get("notes") or []) + ["skipped_log_lines"]
+    if not has_log:
+        history["notes"] = list(history.get("notes") or []) + ["coordinator_log_missing"]
     return {"available": True, "status": status, **_account(state, now),
             "orders_file": has_log, "orders": rows,
             "orders_today": sum(1 for r in rows if r["today"]),
-            "tail_lines": TAIL_LINES,
-            "trading_day_start": day_start.strftime("%Y-%m-%d %H:%M")}
+            "trading_day_start": day_start.strftime("%Y-%m-%d %H:%M"),
+            "trips": built["trips"],
+            "open_episode": built["open_episode"],
+            "point_value": built["point_value"],
+            "cost_per_rt_twd": built["cost_per_rt_twd"],
+            "cost_is_estimate": True,
+            "pnl_basis": "gross",
+            "today": built["today"],
+            "days": built["days"],
+            "period": built["period"],
+            "trading_day_key": built["trading_day_key"],
+            "history": history}
