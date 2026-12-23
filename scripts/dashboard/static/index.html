@@ -944,6 +944,7 @@ const I18N = {
     "header.dashboard": "儀表板 {p0}",
     "header.started": "啟動 {p0}",
     "header.portfolio": "投組 {p0}",
+    "header.capital_api": "群益API {p0}",
     "mkt.degraded": "休市判斷不可用（假日曆異常）",
     "mkt.closed": "休市中",
     "trades.filter_prefix": "篩選：",
@@ -1597,6 +1598,7 @@ const I18N = {
     "header.dashboard": "Dashboard {p0}",
     "header.started": "started {p0}",
     "header.portfolio": "Portfolio {p0}",
+    "header.capital_api": "Capital API {p0}",
     "mkt.degraded": "Session clock unavailable (holiday calendar error)",
     "mkt.closed": "Market closed",
     "trades.filter_prefix": "Filter: ",
@@ -2169,11 +2171,18 @@ function runtimeHeaderText(fleet, book) {
       parts.push(bit);
     }
   }
+  // The 群益 API version is a separate block, so "2.13.57" is never read
+  // as a tai-robot version (#489).
+  let api = "";
   if (book && book.available === true) {
     const pver = runtimeVersionLabel(book.app_version, book.git_commit);
     if (pver) parts.push(t("header.portfolio", {p0: pver}));
+    const cap = typeof book.capital_api_version === "string"
+      ? book.capital_api_version.trim().replace(/_/g, " ") : "";
+    if (cap) api = t("header.capital_api", {p0: cap});
   }
-  return parts.join(" · ");
+  const prog = parts.join(" · ");
+  return api ? (prog ? prog + " ｜ " + api : api) : prog;
 }
 
 const $ = (id) => document.getElementById(id);

@@ -159,6 +159,26 @@ class ComBrokerPort:
         _skc, _skq, _skr, sko = self._libs()
         return self._direct("GetUserAccount", sko.GetUserAccount)
 
+    def api_version(self, user_id: str) -> str:
+        """``SKCenterLib_GetSKAPIVersionAndBit``, e.g. ``2.13.57_x64``.
+
+        The version and bitness of the registered SKCOM this process
+        loaded (#489). "" when the call is missing, fails, or returns
+        something that is not a version. Never raises.
+        """
+        try:
+            skc, _skq, _skr, _sko = self._libs()
+            fn = getattr(skc, "SKCenterLib_GetSKAPIVersionAndBit", None)
+            if fn is None:
+                return ""
+            text = str(self._direct("GetSKAPIVersionAndBit", fn, user_id) or "").strip()
+        except Exception:
+            return ""
+        if (0 < len(text) <= 40 and text[0].isdigit()
+                and all(c.isalnum() or c in "._-" for c in text)):
+            return text
+        return ""
+
     def is_quote_connected(self):
         _skc, skq, _skr, _sko = self._libs()
         return self._direct("IsConnected", skq.SKQuoteLib_IsConnected)

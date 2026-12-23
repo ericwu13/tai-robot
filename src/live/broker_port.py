@@ -107,6 +107,9 @@ class BrokerPort(Protocol):
     def get_user_account(self):
         """``GetUserAccount``."""
 
+    def api_version(self, user_id: str) -> str:
+        """``SKCenterLib_GetSKAPIVersionAndBit``, e.g. ``2.13.57_x64``. "" on failure."""
+
     def is_quote_connected(self):
         """``SKQuoteLib_IsConnected`` for the app probes. Raw return, no before-call log."""
 

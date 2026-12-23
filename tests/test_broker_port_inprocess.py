@@ -641,3 +641,28 @@ def test_port_docstring_says_queue_puts_run_on_event_callbacks():
     lowered = doc.lower()
     assert "callback" in lowered
     assert "not only" in lowered or "not all" in lowered
+
+
+class _VersionCenter:
+    def __init__(self, value):
+        self.value = value
+
+    def SKCenterLib_GetSKAPIVersionAndBit(self, user):
+        if isinstance(self.value, Exception):
+            raise self.value
+        return self.value
+
+
+def test_api_version_reads_the_registered_skcom_and_never_raises():
+    # #489: SKCenterLib_GetSKAPIVersionAndBit returns e.g. "2.13.30_x64".
+    port, seen = _port((_VersionCenter("2.13.57_x64"), None, None, None))
+    assert port.api_version("user") == "2.13.57_x64"
+    assert seen == [("GetSKAPIVersionAndBit", ("user",))]
+    for bad in ("", None, "  ", "error 1001", "SK_FAIL", "2.13.57 x64;rm", "9" * 41):
+        other, _seen = _port((_VersionCenter(bad), None, None, None))
+        assert other.api_version("user") == "", bad
+    failing, _seen = _port((_VersionCenter(RuntimeError("COM")), None, None, None))
+    assert failing.api_version("user") == ""
+    older, older_seen = _port((object(), None, None, None))
+    assert older.api_version("user") == ""
+    assert older_seen == []

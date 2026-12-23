@@ -5603,6 +5603,14 @@ class BacktestApp:
                 except Exception as e:
                     _log(f"委託服務初始化失敗 Order service init failed: {e}")
 
+            # The registered SKCOM this process loaded (#489).
+            try:
+                self._capital_api_version = _broker.api_version(user_id)
+            except Exception:
+                self._capital_api_version = ""
+            _log("群益API 版本 Capital API version: "
+                 f"{self._capital_api_version or '?'}")
+
             self.set_status("連線中 Connecting...")
             self._adopt_link_machine()
             self._start_reply_poller()

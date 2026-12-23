@@ -1175,6 +1175,18 @@ class PortfolioHeartbeat:
             logger.warning("%s", msg)
 
 
+def carry_capital_api_version(app) -> None:
+    """Copy the login's SKCOM version onto the coordinator (#489).
+
+    ``persist_state`` then writes it to ``portfolio_state.json`` for the
+    dashboard header. A failed read ("") leaves the coordinator as it is.
+    """
+    coord = getattr(app, "_portfolio_coord", None)
+    version = str(getattr(app, "_capital_api_version", "") or "")
+    if coord is not None and version:
+        coord.capital_api_version = version
+
+
 def bind_portfolio_rejection(coord, tracker, poller) -> None:
     """OnNewData C/Y rows: FillPoller clears the gate; the net book stays put.
 
@@ -1513,6 +1525,12 @@ def _run_live_single_skcom(
 
         def _maybe_quote_stuck_resubscribe(self) -> None:
             portfolio_quote_stuck_resubscribe(self)
+
+        def _do_login(self, user_id: str = "", password: str = ""):
+            try:
+                return super()._do_login(user_id, password)
+            finally:
+                carry_capital_api_version(self)
 
         def _on_disconnected(self, *, from_event: bool = False):
             super()._on_disconnected(from_event=from_event)

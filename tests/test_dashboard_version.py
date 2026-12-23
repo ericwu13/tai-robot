@@ -307,3 +307,96 @@ def test_header_renders_runtime_with_and_without_commit_and_portfolio():
     assert "<script>" in xss["runtime"]
     # textContent assignment: innerHTML in the mock stays empty unless set.
     assert xss["html"] == ""
+
+
+# ── 群益 API version beside the tai-robot versions (#489) ──
+
+
+def test_login_reads_and_logs_the_capital_api_version(monkeypatch):
+    import run_backtest as rb
+    from tests.test_skcom_cert_recovery import LOGIN_ID, _login_app
+
+    app, calls, logged = _login_app(monkeypatch)
+    monkeypatch.setattr(rb.skC, "SKCenterLib_GetSKAPIVersionAndBit",
+                        lambda user: "2.13.57_x64", raising=False)
+    app._do_login(LOGIN_ID, "pw")
+    assert app._capital_api_version == "2.13.57_x64"
+    assert "GetSKAPIVersionAndBit" in calls
+    assert any("Capital API version: 2.13.57_x64" in line for line in logged)
+    assert LOGIN_ID not in "\n".join(logged)
+
+
+def test_login_without_the_version_call_logs_unknown(monkeypatch):
+    from tests.test_skcom_cert_recovery import LOGIN_ID, _login_app
+
+    app, _calls, logged = _login_app(monkeypatch)
+    app._do_login(LOGIN_ID, "pw")
+    assert app._capital_api_version == ""
+    assert any("Capital API version: ?" in line for line in logged)
+
+
+def test_portfolio_carries_the_login_version_to_the_coordinator():
+    from types import SimpleNamespace
+
+    from scripts.run_portfolio import carry_capital_api_version
+
+    coord = SimpleNamespace(capital_api_version="")
+    carry_capital_api_version(SimpleNamespace(
+        _portfolio_coord=coord, _capital_api_version="2.13.57_x64"))
+    assert coord.capital_api_version == "2.13.57_x64"
+    # A failed read keeps the known version; no coordinator is a no-op.
+    carry_capital_api_version(SimpleNamespace(
+        _portfolio_coord=coord, _capital_api_version=""))
+    assert coord.capital_api_version == "2.13.57_x64"
+    carry_capital_api_version(SimpleNamespace(
+        _portfolio_coord=None, _capital_api_version="2.13.59_x64"))
+    carry_capital_api_version(SimpleNamespace())
+
+
+def test_persist_state_writes_the_capital_api_version(tmp_path):
+    coord, _runner = _fresh_coord(tmp_path, bot_name="capi")
+    path = Path(coord.state_dir) / "portfolio_state.json"
+    coord.persist_state(now=datetime(2026, 12, 23, 10, 0))
+    assert json.loads(path.read_text(encoding="utf-8"))["capital_api_version"] == ""
+    coord.capital_api_version = "2.13.59_x64"
+    coord.persist_state(now=datetime(2026, 12, 23, 10, 1))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["capital_api_version"] == "2.13.59_x64"
+    assert raw["app_version"] == APP_VERSION
+
+
+def test_account_forwards_the_capital_api_version(tmp_path):
+    live, _ = _book(tmp_path, state_extra={"capital_api_version": "2.13.57_x64"})
+    assert real_book.real_book(NOW, str(live))["capital_api_version"] == "2.13.57_x64"
+    live2, _ = _book(tmp_path / "older")
+    assert real_book.real_book(NOW, str(live2))["capital_api_version"] == ""
+
+
+def test_header_capital_api_label_zh_and_en():
+    zh, en = i18n_tables(page_html())
+    assert zh["header.capital_api"] == "群益API {p0}"
+    assert en["header.capital_api"] == "Capital API {p0}"
+
+
+def test_header_shows_the_capital_api_version_as_a_separate_block():
+    dash = {"version": "2.19.44", "commit": "6a368f0",
+            "started_at": "2026-12-23T06:01:00+08:00"}
+    market = {"session": None, "closes_at": "", "degraded": False}
+    book = {"available": True, "app_version": "2.19.44", "git_commit": "6a368f0"}
+    cases = [
+        {"lang": "en", "fleet": {"host": "STEVEN", "market": market, "dashboard": dash},
+         "book": dict(book, capital_api_version="2.13.57_x64")},
+        {"lang": "zh", "fleet": {"host": "STEVEN", "market": market, "dashboard": dash},
+         "book": dict(book, capital_api_version="2.13.59_x64")},
+        {"lang": "en", "fleet": {"host": "STEVEN", "market": market, "dashboard": dash},
+         "book": dict(book)},
+        {"lang": "en", "fleet": {"host": "STEVEN", "market": market},
+         "book": {"available": True, "app_version": "",
+                  "capital_api_version": "2.13.57_x64"}},
+    ]
+    en_api, zh_api, no_api, api_only = _node(_header_prog(cases))
+    assert en_api["runtime"].endswith(
+        "Portfolio v2.19.44 · 6a368f0 ｜ Capital API 2.13.57 x64")
+    assert zh_api["runtime"].endswith("｜ 群益API 2.13.59 x64")
+    assert "｜" not in no_api["runtime"] and "API" not in no_api["runtime"]
+    assert api_only["runtime"] == "Capital API 2.13.57 x64"

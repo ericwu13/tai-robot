@@ -67,8 +67,11 @@ def _refuse_overfill(seq: str, qty: int, remaining: int) -> None:
 #   [38] deal number on D rows. A login replays the day's D rows; [38]
 #        is the same on the replay, [30] is not (production rows,
 #        2026-12-04). One order's deal rows are told apart by it.
-#   [-1] the order's own seq on a 48-field row. A P row carries its own
-#        request seq at [0] and the order's seq here.
+#   [47] SeqNo, the order's own 13-digit seq on a full row. A P row
+#        carries its own request seq at [0] and the order's seq here.
+#        Capital API 2.13.57 sends 48 fields, so it was also the last
+#        field. 2.13.59 appends OFSTPFlag [48] and Timefff [49] (群益
+#        manual 4-3-g), so the last field is no longer the seq.
 _IDX_SEQ = 0
 _IDX_TYPE = 2
 _IDX_ERR = 3
@@ -79,6 +82,7 @@ _IDX_QTY = 20
 _IDX_DATE = 23
 _IDX_TIME = 24
 _IDX_DEAL = 38
+_IDX_SEQNO = 47
 _FULL_FIELDS = 48
 _MIN_FIELDS = 25
 
@@ -140,9 +144,10 @@ def parse_new_data(raw) -> NewDataRow | None:
         qty = 0
     seq = fields[_IDX_SEQ].strip()
     row_type = fields[_IDX_TYPE].strip()
-    if not seq and row_type == "D":
-        seq = fields[-1].strip()
     full = len(fields) >= _FULL_FIELDS
+    order_seq = fields[_IDX_SEQNO].strip() if full else ""
+    if not seq and row_type == "D":
+        seq = order_seq if full else fields[-1].strip()
     return NewDataRow(
         seq_no=seq,
         row_type=row_type,
@@ -154,7 +159,7 @@ def parse_new_data(raw) -> NewDataRow | None:
         date=fields[_IDX_DATE].strip(),
         time=fields[_IDX_TIME].strip(),
         deal_no=fields[_IDX_DEAL].strip() if full else "",
-        order_seq=fields[-1].strip() if full else "",
+        order_seq=order_seq,
     )
 
 
