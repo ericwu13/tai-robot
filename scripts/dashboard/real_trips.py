@@ -47,6 +47,9 @@ _STRATEGY_JOIN_CAP = 200
 _CONTRIB_LIST_KEYS = ("contributions", "contributors", "sleeves", "legs")
 _LOOKAHEAD_DAYS = 14
 _trading_date_memo: dict[tuple, str] = {}
+# (base_dir, boundary, point_value, cost_rt, session stats) -> (trips, meta)
+_pre_cutover_cache: dict[tuple, tuple[tuple[dict, ...], dict]] = {}
+_PRE_CUTOVER_CACHE_CAP = 32
 
 
 def point_value_for(symbol: str) -> int | None:
@@ -604,6 +607,23 @@ def _seq_set(orders: list[dict]) -> set[str]:
     return {str(o.get("seq") or "").strip() for o in orders if str(o.get("seq") or "").strip()}
 
 
+def session_stat_signature(base_dir: str) -> tuple[tuple[str, int, int], ...]:
+    """``(path, mtime_ns, size)`` for every discovered ``session.json``."""
+    rows = []
+    for dirpath in _session_dirs(base_dir):
+        path = os.path.join(dirpath, "session.json")
+        try:
+            st = os.stat(path)
+            rows.append((path, st.st_mtime_ns, st.st_size))
+        except OSError:
+            rows.append((path, -1, -1))
+    return tuple(rows)
+
+
+def _copy_pre_cutover(trips, meta) -> tuple[list[dict], dict]:
+    return [dict(row) for row in trips], dict(meta)
+
+
 def pre_cutover_trips(
     base_dir: str,
     orders: list[dict],
@@ -613,6 +633,33 @@ def pre_cutover_trips(
     boundary: datetime | None,
 ) -> tuple[list[dict], dict]:
     """Real closed session trades that ended before the coordinator log."""
+    key = (
+        os.path.abspath(os.path.normpath(base_dir)),
+        boundary,
+        point_value,
+        cost_rt,
+        session_stat_signature(base_dir),
+    )
+    hit = _pre_cutover_cache.get(key)
+    if hit is not None:
+        return _copy_pre_cutover(*hit)
+    trips, meta = _build_pre_cutover_trips(
+        base_dir, orders, point_value=point_value, cost_rt=cost_rt,
+        boundary=boundary)
+    if len(_pre_cutover_cache) >= _PRE_CUTOVER_CACHE_CAP:
+        _pre_cutover_cache.clear()
+    _pre_cutover_cache[key] = (tuple(dict(row) for row in trips), dict(meta))
+    return _copy_pre_cutover(trips, meta)
+
+
+def _build_pre_cutover_trips(
+    base_dir: str,
+    orders: list[dict],
+    *,
+    point_value: int | None,
+    cost_rt: float,
+    boundary: datetime | None,
+) -> tuple[list[dict], dict]:
     seqs = _seq_set(orders)
     dirs = _session_dirs(base_dir)
     trips: list[dict] = []

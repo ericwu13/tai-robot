@@ -438,6 +438,7 @@ details.pnl[open] > summary::before { content: "▾"; }
           <tbody></tbody>
         </table>
       </div>
+      <div class="rb-foot"><button type="button" id="rb-trips-more" hidden></button></div>
       <div class="scroll-x">
         <table id="rb-days">
           <thead><tr>
@@ -794,6 +795,7 @@ const I18N = {
     "rb.period": "全期累計（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
     "rb.period_net": "全期累計淨額（估成本 {p0}／口） {p1}",
     "rb.no_trips_range": "此區間沒有已平倉的實單來回",
+    "rb.trips_more": "載入更多",
     "rb.today_gross": "交易日回合毛額",
     "rb.excluded": "缺價未計 {p0} 筆",
     "rb.estimated_n": "含估價 {p0} 筆",
@@ -1448,6 +1450,7 @@ const I18N = {
     "rb.period": "All-time (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
     "rb.period_net": "All-time net (est. cost {p0}/lot) {p1}",
     "rb.no_trips_range": "No completed real round trips in this range",
+    "rb.trips_more": "Load more",
     "rb.today_gross": "Trading-day realized gross",
     "rb.excluded": "{p0} missing-price trips excluded",
     "rb.estimated_n": "{p0} trips include estimates",
@@ -2684,6 +2687,7 @@ const App = {
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
   pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, bookRange: "7d", balance: null,
+  _bookReqSeq: 0, _loadingMoreBook: false,
   fleetPnlRange: FLEET_PNL_RANGE_DEFAULT, fleetPnlCustom: false, fleetPnlSavedLogical: null,
   fleetPnlPresetLogical: null, fleetPnlSavedLen: 0, fleetPnlSavedFirst: null,
 
@@ -2790,14 +2794,88 @@ const App = {
     return r.json();
   },
 
+  portfolioUrl(offset) {
+    const range = BOOK_RANGES.includes(this.bookRange) ? this.bookRange : "7d";
+    let url = "/api/portfolio?range=" + encodeURIComponent(range);
+    if (range === "all") url += "&limit=50&offset=" + (offset || 0);
+    return url;
+  },
+
+  applyBookPayload(next, append, seq) {
+    if (!next) return this.book;
+    if (seq !== undefined && seq !== this._bookReqSeq) return this.book;
+    if (next.available && next.range !== this.bookRange) return this.book;
+    if (append && this.book && this.book.available && next.available
+        && next.revision && next.revision === this.book.revision
+        && next.offset === (this.book.trips || []).length
+        && this.bookRange === "all") {
+      this.book = Object.assign({}, next, {
+        trips: (this.book.trips || []).concat(next.trips || []),
+        has_more: next.has_more,
+        offset: next.offset,
+      });
+      return this.book;
+    }
+    // Keep already loaded 全部 pages when the 5 s poll sees the same book.
+    if (!append && this.bookRange === "all" && this.book && next.available
+        && this.book.revision && next.revision === this.book.revision
+        && (this.book.trips || []).length > (next.trips || []).length) {
+      this.book = Object.assign({}, next, {
+        trips: this.book.trips,
+        has_more: this.book.has_more,
+        offset: this.book.offset,
+      });
+      return this.book;
+    }
+    this.book = next;
+    return this.book;
+  },
+
+  async refreshBook() {
+    const seq = ++this._bookReqSeq;
+    const next = await this.getJson(this.portfolioUrl(0)).catch(() => null);
+    if (seq !== this._bookReqSeq) return this.book;
+    if (next && next.available && next.range !== this.bookRange) return this.book;
+    if (next) this.applyBookPayload(next, false, seq);
+    return this.book;
+  },
+
+  async loadMoreBookTrips() {
+    if (this._loadingMoreBook) return;
+    if (this.bookRange !== "all" || !this.book || !this.book.has_more) return;
+    this._loadingMoreBook = true;
+    const moreBtn = $("rb-trips-more");
+    if (moreBtn) moreBtn.disabled = true;
+    const seq = this._bookReqSeq;
+    try {
+      const offset = (this.book.trips || []).length;
+      const next = await this.getJson(this.portfolioUrl(offset)).catch(() => null);
+      if (!next) return;
+      if (seq !== this._bookReqSeq || this.bookRange !== "all") return;
+      if (next.available && next.range !== this.bookRange) return;
+      if (this.book.revision && next.revision && next.revision !== this.book.revision) {
+        await this.refreshBook();
+      } else if (next.offset === (this.book.trips || []).length) {
+        this.applyBookPayload(next, true, seq);
+      }
+      const y = window.scrollY;
+      this.renderBook();
+      window.scrollTo(0, y);
+    } finally {
+      this._loadingMoreBook = false;
+      const btn = $("rb-trips-more");
+      if (btn) btn.disabled = false;
+    }
+  },
+
   async refreshFleet() {
     try {
       // The book is optional: a failed /api/portfolio must not raise the
       // connection banner or blank the fleet; a failed poll keeps the last book.
       const [fleet, book, balance] = await Promise.all([this.getJson("/api/fleet"),
-        this.current ? Promise.resolve(this.book) : this.getJson("/api/portfolio").catch(() => this.book),
+        this.current ? Promise.resolve(this.book) : this.refreshBook().catch(() => this.book),
         this.getJson("/api/account").catch(() => this.balance)]);
-      this.fleet = fleet; this.book = book; this.balance = balance;
+      this.fleet = fleet; this.balance = balance;
       this.lastOk = Date.now();
       $("banner").classList.remove("show");
       this.renderHeader();
@@ -3078,7 +3156,7 @@ const App = {
       rangeSel.value = this.bookRange;
       rangeSel.onchange = () => {
         this.bookRange = BOOK_RANGES.includes(rangeSel.value) ? rangeSel.value : "7d";
-        this.renderBook();
+        this.refreshBook().then(() => this.renderBook());
       };
     }
     const currentDay = bookTradingDay(b);
@@ -3106,13 +3184,23 @@ const App = {
     $("rb-sum").replaceChildren(...sumBits.filter(Boolean));
     $("rb-legend").textContent = t("rb.legend");
     if (!allTrips.length) {
+      const periodHasTrips = (period.trips || period.trades || 0) > 0;
       tripsBody.replaceChildren(el("tr", null, el("td", { colspan: "10", class: "empty" },
-        b.orders_file ? t("rb.no_trips") : t("rb.no_log"))));
+        periodHasTrips ? t("rb.no_trips_range")
+          : (b.orders_file ? t("rb.no_trips") : t("rb.no_log")))));
     } else if (!trips.length) {
       tripsBody.replaceChildren(el("tr", null, el("td", { colspan: "10", class: "empty" },
         t("rb.no_trips_range"))));
     } else {
       tripsBody.replaceChildren(...trips.map((r) => this.tripRow(r)));
+    }
+    const tripsMore = $("rb-trips-more");
+    if (tripsMore) {
+      const showMore = this.bookRange === "all" && !!b.has_more;
+      tripsMore.hidden = !showMore;
+      tripsMore.disabled = !!this._loadingMoreBook;
+      tripsMore.textContent = t("rb.trips_more");
+      tripsMore.onclick = () => { this.loadMoreBookTrips(); };
     }
     const days = (b.days || []).filter((d) => dayInBookRange(d.trading_day, currentDay, this.bookRange));
     daysBody.replaceChildren(...days.map((d) => el("tr", null,
