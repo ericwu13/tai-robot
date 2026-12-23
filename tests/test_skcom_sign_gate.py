@@ -210,6 +210,30 @@ def test_startup_sign_json_error_blocks_entries_and_alerts(tmp_path, monkeypatch
     assert LOGIN_ID not in notes[0]
 
 
+def test_startup_sign_fail_alert_waits_until_discord_exists(tmp_path, monkeypatch):
+    """Headless login verifies the cert before deploy installs Discord."""
+    log_dir = str(tmp_path / "CapitalLog_Backtest")
+    os.makedirs(log_dir)
+    app, _calls, logged, _discord = _login_with_sign(
+        monkeypatch, log_dir, SIGN_JSON_ERROR + "\n")
+    monkeypatch.setattr(rb, "_discord", None)
+    app._do_login(LOGIN_ID, "pw")
+    assert app._cert_sign_failed is True
+    assert getattr(app, "_cert_sign_failed_alerted", False) is False
+    assert "signing failed (Order.log)" in "\n".join(logged)
+
+    discord = _Discord()
+    monkeypatch.setattr(rb, "_discord", discord)
+    app._flush_cert_sign_failed_alert()
+    notes = _priority_notes(discord)
+    assert len(notes) == 1
+    assert "signing failed" in notes[0]
+    assert app._cert_sign_failed_alerted is True
+    app._flush_cert_sign_failed_alert()
+    app._activate_cert_sign_gate("startup")
+    assert len(_priority_notes(discord)) == 1
+
+
 # ── 2. startup 驗章成功 ──────────────────────────────────────────────
 
 

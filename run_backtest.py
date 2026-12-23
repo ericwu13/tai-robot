@@ -10666,6 +10666,12 @@ class BacktestApp:
                 evolution_channel_id=evolution_channel_id,
                 daily_report_channel_id=daily_report_channel_id,
                 regime_channel_id=regime_channel_id)
+        flush_sign = getattr(self, "_flush_cert_sign_failed_alert", None)
+        if callable(flush_sign):
+            try:
+                flush_sign()
+            except Exception:
+                pass
         _deploy_mode_zh = {"paper": "模擬", "semi_auto": "半自動",
                            "auto": "全自動"}.get(trading_mode, trading_mode)
         if _discord.enabled:
@@ -12847,9 +12853,12 @@ class BacktestApp:
         """Entries-only gate. Never touches ``_auth_expired``."""
         already = bool(getattr(self, "_cert_sign_failed", False))
         self._cert_sign_failed = True
-        if already or getattr(self, "_cert_sign_failed_alerted", False):
-            return
-        self._cert_sign_failed_alerted = True
+        if not already:
+            self._cert_sign_failed_source = str(source or "")
+        self._flush_cert_sign_failed_alert()
+
+    def _cert_sign_failed_alert_text(self) -> str:
+        source = getattr(self, "_cert_sign_failed_source", "") or "startup"
         held = False
         try:
             from src.live.degraded_restart import holding_open_position
@@ -12857,17 +12866,35 @@ class BacktestApp:
         except Exception:
             held = False
         yes_no = "yes" if held else "no"
-        msg = (
+        return (
             f"⚠️ SKCOM 簽章失敗 signing failed ({source}) — "
             f"新實單進場暫停 new real entries blocked; "
             f"實倉 open real position: {yes_no}"
         )
-        try:
-            _log(f"[CERT] {msg}")
-        except Exception:
-            pass
+
+    def _flush_cert_sign_failed_alert(self) -> None:
+        """Send the one priority sign-fail alert once Discord is available.
+
+        Headless login runs ``_verify_order_cert`` before deploy installs
+        ``_discord``. Do not latch ``_cert_sign_failed_alerted`` while the
+        notifier is still missing, or the startup alert is lost.
+        """
+        if not getattr(self, "_cert_sign_failed", False):
+            return
+        if getattr(self, "_cert_sign_failed_alerted", False):
+            return
+        msg = self._cert_sign_failed_alert_text()
+        if not getattr(self, "_cert_sign_failed_logged", False):
+            self._cert_sign_failed_logged = True
+            try:
+                _log(f"[CERT] {msg}")
+            except Exception:
+                pass
         discord = _discord
-        if discord is None or not getattr(discord, "enabled", False):
+        if discord is None:
+            return
+        if not getattr(discord, "enabled", False):
+            self._cert_sign_failed_alerted = True
             return
         try:
             discord.notify(msg, priority=True)
@@ -12876,12 +12903,17 @@ class BacktestApp:
                 _log(f"[CERT] discord alert failed: [{type(exc).__name__}] {exc}")
             except Exception:
                 pass
+            return
+        self._cert_sign_failed_alerted = True
 
     def _clear_cert_sign_gate_on_ok(self) -> None:
         was_gated = bool(getattr(self, "_cert_sign_failed", False))
         self._cert_sign_failed = False
         self._cert_sign_failed_alerted = False
+        self._cert_sign_failed_logged = False
         self._token_renewal_failed_alerted = False
+        self._token_renewal_failed_logged = False
+        self._token_renewal_failed_pending = False
         if not was_gated:
             return
         msg = (
@@ -12908,6 +12940,15 @@ class BacktestApp:
         """30s token-renewal watch and gated sign re-check. Never raises."""
         try:
             self._watch_skcom_token_renewal()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_token_renewal_failed_pending", False):
+                self._alert_token_renewal_failed()
+        except Exception:
+            pass
+        try:
+            self._flush_cert_sign_failed_alert()
         except Exception:
             pass
         try:
@@ -12940,6 +12981,7 @@ class BacktestApp:
             self._skcom_center_off = 0
         failed = self._token_fail_in_day(log_dir, day) or failed
         if failed:
+            self._token_renewal_failed_pending = True
             self._alert_token_renewal_failed()
 
     def _token_fail_in_day(self, log_dir: str, day: str) -> bool:
@@ -12956,17 +12998,22 @@ class BacktestApp:
     def _alert_token_renewal_failed(self) -> None:
         if getattr(self, "_token_renewal_failed_alerted", False):
             return
-        self._token_renewal_failed_alerted = True
         msg = (
             "⚠️ SKCOM token renewal failed — "
             "AutoUpdate Token Failed / RequestPasswordUpdateToken JSON data error"
         )
-        try:
-            _log(f"[CERT] {msg}")
-        except Exception:
-            pass
+        if not getattr(self, "_token_renewal_failed_logged", False):
+            self._token_renewal_failed_logged = True
+            try:
+                _log(f"[CERT] {msg}")
+            except Exception:
+                pass
         discord = _discord
-        if discord is None or not getattr(discord, "enabled", False):
+        if discord is None:
+            return
+        if not getattr(discord, "enabled", False):
+            self._token_renewal_failed_alerted = True
+            self._token_renewal_failed_pending = False
             return
         try:
             discord.notify(msg, priority=True)
@@ -12976,6 +13023,9 @@ class BacktestApp:
                      f"[{type(exc).__name__}] {exc}")
             except Exception:
                 pass
+            return
+        self._token_renewal_failed_alerted = True
+        self._token_renewal_failed_pending = False
 
     def _on_cert_not_verified(self, source, code, detail="") -> bool:
         """One in-process cert re-read per reconnect episode, then #484.
