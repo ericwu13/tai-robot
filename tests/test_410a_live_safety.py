@@ -168,7 +168,11 @@ def test_knobs_are_never_saved_or_restored():
 
 
 def test_no_state_fields_keeps_master_restart(tmp_path):
-    """A ShortOnly-style class persists nothing and a restart leaves it alone."""
+    """A no-STATE_FIELDS class persists implicit stop_points across restart.
+
+    Undeclared attributes stay out of the snapshot. A missing, empty, or
+    null strategy_state leaves the instance unchanged.
+    """
 
     class _NoStateShort(BacktestStrategy):
         kline_type = 0
@@ -176,6 +180,7 @@ def test_no_state_fields_keeps_master_restart(tmp_path):
 
         def __init__(self):
             self.stop_points = None
+            self.note = "undeclared"
 
         def required_bars(self) -> int:
             return 1
@@ -196,26 +201,31 @@ def test_no_state_fields_keeps_master_restart(tmp_path):
     runner.broker.on_bar_close(1, 40000, "2026-12-01 10:00")
     assert src.stop_points == 40
     assert runner.broker.position_size == 1
-    assert src.get_state() == {}
+    assert src.get_state() == {"stop_points": 40}
+    assert "note" not in src.get_state()
     session = runner._base_session_data()
-    assert "strategy_state" not in session
-    assert "strategy_state_class" not in session
+    assert session["strategy_state"] == {"stop_points": 40}
+    assert session["strategy_state_class"] == type(src).__qualname__
 
     fresh = _NoStateShort()
     restarted = _runner(fresh, tmp_path, "nostate-new")
     restarted.restore_session(session)
-    assert fresh.stop_points is None
+    assert fresh.stop_points == 40
+    assert fresh.note == "undeclared"
 
     for name, blob in (("missing", "absent"), ("empty", {}), ("null", None)):
         held = _NoStateShort()
         held.stop_points = 7
         again = _runner(held, tmp_path, f"nostate-{name}")
         payload = dict(session)
-        if blob != "absent":
+        if blob == "absent":
+            payload.pop("strategy_state", None)
+            payload.pop("strategy_state_class", None)
+        else:
             payload["strategy_state"] = blob
         again.restore_session(payload)
         assert held.stop_points == 7
-        assert held.get_state() == {}
+        assert held.get_state() == {"stop_points": 7}
 
 
 def test_depv2_round_trip_and_unknown_key_ignored(tmp_path):
