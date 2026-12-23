@@ -823,6 +823,7 @@ def package():
     extras = {
         os.path.join(project, "settings.example.yaml"): os.path.join(DIST_DIR, "settings.yaml"),
         os.path.join(project, "必看安裝說明.txt"): os.path.join(DIST_DIR, "必看安裝說明.txt"),
+        os.path.join(project, "LICENSE"): os.path.join(DIST_DIR, "LICENSE.txt"),
     }
     for src, dst in extras.items():
         if os.path.isfile(src):

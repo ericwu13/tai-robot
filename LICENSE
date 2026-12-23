@@ -1,0 +1,24 @@
+Copyright (c) 2026 ericwu13 and the tai-robot contributors.
+All rights reserved.
+
+This repository and its releases are proprietary. This is not an open source
+license.
+
+No permission is granted to use, run, copy, modify, publish, distribute,
+sublicense or sell any part of the source code, documentation, trading
+strategies or compiled releases, in original or modified form, without prior
+written permission from the copyright holder.
+
+Exceptions:
+
+1. GitHub's Terms of Service let other GitHub users view a public repository
+   and fork it within GitHub. This notice neither limits nor extends that.
+2. People the copyright holder has authorized, such as project members and
+   invited testers, may use the software as agreed with them.
+3. Third-party software that this project includes or depends on stays under
+   its own license or terms. That covers the Capital API (SKCOM) components,
+   the Python packages and the JavaScript libraries.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. THE COPYRIGHT HOLDER IS NOT LIABLE FOR ANY CLAIM, DAMAGES OR TRADING
+LOSS ARISING FROM THE SOFTWARE OR ITS USE.
