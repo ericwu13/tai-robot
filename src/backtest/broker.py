@@ -985,6 +985,7 @@ class SimulatedBroker:
         self.entry_strategy = trade.strategy
         self.real_entry_price = int(trade.real_entry_price or 0)
         self.real_entry_dt = trade.real_entry_dt or ""
+        self.real_lots = trade.real_lots
         self.entry_order_seq = str(trade.entry_order_seq or "")
         self.entry_seq_tracked = bool(trade.seq_tracked)
         if trade.source:

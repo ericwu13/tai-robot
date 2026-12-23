@@ -84,6 +84,45 @@ class _LongOnce(_ShortOnce):
             self.done = True
 
 
+class _ShortTwoHold(_ShortTwoLots):
+    display_name = "ShortTwoHold"
+
+
+class _ExitShortNextBar(_ShortOnce):
+    """Short on the first bar, flatten on the next."""
+
+    display_name = "ExitShortNextBar"
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.done:
+            broker.entry("ShortEntry", OrderSide.SHORT, qty=1)
+            self.done = True
+            return
+        if broker.position_size > 0:
+            broker.close("ShortEntry", "flat")
+
+
+class _LongOnSecondBar(BacktestStrategy):
+    display_name = "LongOnSecondBar"
+    kline_type = 0
+    kline_minute = 1
+
+    def __init__(self) -> None:
+        self.bars = 0
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        self.bars += 1
+        if self.bars >= 2 and broker.position_size == 0:
+            broker.entry("LongEntry", OrderSide.LONG, qty=1)
+
+
+class _HoldShortTwo(_ShortTwoLots):
+    display_name = "HoldShortTwo"
+
+
 class _FlipToLong(_ShortOnce):
     """Short on the first bar, then reverse to long on the next."""
 
@@ -259,6 +298,100 @@ def test_exit_partial_fill_allocates_only_filled_qty(tmp_path):
     assert holders == 1
     # Yaml order: zeta held a real lot and is first among real holders.
     assert _trades(coord.sleeves["zeta"])[-1]["real_exit_price"] == EXIT_PX
+
+
+def test_two_deal_exit_keeps_both_one_lot_holders_real(tmp_path):
+    """2 sleeves × 1 lot, exit filled 1+1: both stay real with seq."""
+    coord, sent = _shared_shorts(tmp_path, first="zeta", second="alpha", max_net=2)
+    entry_seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(entry_seq, FILL_PX, qty=2, now=_day_at(11, 46))
+    coord.on_1m_bar(_bar(_day_at(13, 43), 38942), now=_day_at(13, 43))
+    assert sent[-1].qty == 2
+    exit_seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(exit_seq, EXIT_PX, qty=1, now=_day_at(13, 43),
+                               fill_dt="20261222 13:43:04")
+    assert coord.note_seq_fill(exit_seq, EXIT_PX, qty=1, now=_day_at(13, 43),
+                               fill_dt="20261222 13:43:05")
+    allocated = 0
+    for sid in ("zeta", "alpha"):
+        trade = _trades(coord.sleeves[sid])[-1]
+        assert trade["real_lots"] == 1, sid
+        assert trade["source"] == "real", sid
+        assert trade["exit_order_seq"] == exit_seq, sid
+        allocated += int(trade["real_lots"])
+    assert allocated == 2
+
+
+def test_two_deal_exit_keeps_one_sleeve_two_real_lots(tmp_path):
+    """1 sleeve × 2 lots, exit filled 1+1: the sleeve keeps real_lots == 2."""
+    sent: list[NetOrderIntent] = []
+    coord = _coord(
+        tmp_path, {"zeta": _ShortTwoHold()}, real=("zeta",),
+        executor=_recorder(sent), risk=_risk(max_net=2),
+    )
+    coord.specs[0].max_lots = 2
+    coord.start_all()
+    coord.on_1m_bar(_bar(_day_at(11, 45)), now=_day_at(11, 45))
+    assert sent[-1].qty == 2
+    entry_seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(entry_seq, FILL_PX, qty=2, now=_day_at(11, 46))
+    assert coord.sleeves["zeta"].broker.real_lots == 2
+    coord.on_1m_bar(_bar(_day_at(13, 43), 38942), now=_day_at(13, 43))
+    assert sent[-1].qty == 2
+    exit_seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(exit_seq, EXIT_PX, qty=1, now=_day_at(13, 43))
+    assert coord.note_seq_fill(exit_seq, EXIT_PX, qty=1, now=_day_at(13, 43))
+    trade = _trades(coord.sleeves["zeta"])[-1]
+    assert trade["real_lots"] == 2
+    assert trade["source"] == "real"
+    assert trade["exit_order_seq"] == exit_seq
+
+
+def test_same_order_exit_and_entry_share_filled_lots(tmp_path):
+    """c SHORT 2, a exits SHORT 1, b enters LONG 1: net -3 → -1, BUY 2."""
+    sent: list[NetOrderIntent] = []
+    coord = _coord(
+        tmp_path,
+        {"c": _HoldShortTwo(), "a": _ExitShortNextBar(), "b": _LongOnSecondBar()},
+        real=("c", "a", "b"), executor=_recorder(sent),
+        risk=_risk(max_net=3, max_lots_gross=6),
+    )
+    coord.specs[0].max_lots = 2
+    coord.start_all()
+    coord.on_1m_bar(_bar(_day_at(11, 45)), now=_day_at(11, 45))
+    assert sent[-1].buy_sell == "SELL" and sent[-1].qty == 3
+    assert coord.note_seq_fill(coord._pending_order["seq"], FILL_PX, qty=3,
+                               now=_day_at(11, 45))
+    coord.on_1m_bar(_bar(_day_at(11, 46), 39205), now=_day_at(11, 46))
+    assert sent[-1].buy_sell == "BUY" and sent[-1].qty == 2
+    seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(seq, 39205, qty=2, now=_day_at(11, 46),
+                               fill_dt="20261222 11:46:02")
+    exit_trade = _trades(coord.sleeves["a"])[-1]
+    assert exit_trade["real_lots"] == 1
+    assert exit_trade["source"] == "real"
+    assert coord.sleeves["b"].broker.real_lots == 1
+    assert coord.sleeves["b"].broker.real_entry_price == 39205
+    allocated = int(exit_trade["real_lots"]) + int(coord.sleeves["b"].broker.real_lots)
+    assert allocated == 2
+
+
+def test_single_sleeve_two_lot_entry_partial_fill(tmp_path):
+    """want=2, filled=1: the sleeve gets the one filled lot."""
+    sent: list[NetOrderIntent] = []
+    coord = _coord(
+        tmp_path, {"zeta": _ShortTwoHold()}, real=("zeta",),
+        executor=_recorder(sent), risk=_risk(max_net=2),
+    )
+    coord.specs[0].max_lots = 2
+    coord.start_all()
+    coord.on_1m_bar(_bar(_day_at(11, 45)), now=_day_at(11, 45))
+    assert sent[-1].qty == 2
+    seq = coord._pending_order["seq"]
+    assert coord.note_seq_fill(seq, FILL_PX, qty=1, now=_day_at(11, 46))
+    assert coord.note_order_rejected(seq, now=_day_at(11, 46))
+    assert coord.sleeves["zeta"].broker.real_lots == 1
+    assert coord.sleeves["zeta"].broker.real_entry_price == FILL_PX
 
 
 # ── 6. Restart persistence + legacy fallback ───────────────────────────
@@ -568,8 +701,8 @@ def test_fleet_pnl_history_puts_estimated_trips_on_real_est_only(tmp_path):
         _order("S1", 0, -1, 45000, "2026-11-05 16:00:00"),
         _order("S2", -1, 0, 44900, "2026-11-05 16:30:00"),
     ]
-    # Drop the exit fill price so the trip is estimated.
-    orders[1]["fill_price"] = 0
+    # Keep a fill price but mark the exit as an estimate so the trip is
+    # estimated. Zeroing fill_price recovers the sleeve-leg deal and stays real.
     orders[1]["price_source"] = "estimate"
     live = _write_portfolio_fleet(tmp_path, sleeve_real_pnl=1000, orders=orders)
     now = datetime(2026, 11, 5, 17, 0, tzinfo=TZ_TPE)
@@ -579,16 +712,10 @@ def test_fleet_pnl_history_puts_estimated_trips_on_real_est_only(tmp_path):
     point = pts[-1]
     estimated = [t for t in book["trips"]
                  if t.get("gross_pnl") is not None and t.get("estimated")]
-    if estimated:
-        assert point["real_pnl"] == 0
-        assert point["real_est_pnl"] == sum(t["gross_pnl"] for t in estimated)
-    else:
-        # If the trip stayed fully priced, real and real_est still come from trips
-        # and must not equal the doubled sleeve sum.
-        trip_pnl = sum(t["gross_pnl"] for t in book["trips"]
-                       if t.get("gross_pnl") is not None)
-        assert point["real_est_pnl"] == trip_pnl
-        assert point["real_pnl"] != 2000
+    assert estimated, book["trips"]
+    assert point["real_pnl"] == 0
+    assert point["real_est_pnl"] == sum(t["gross_pnl"] for t in estimated)
+    assert point["real_est_pnl"] != 2000
 
 
 # ── 10. real_pnl.classify × real_lots ──────────────────────────────────
@@ -633,6 +760,11 @@ def test_classify_real_lots_zero_one_two_and_absent():
     leftover_seq = real_pnl.classify(
         _classified_trade(real_lots=0, source="paper"), PV)
     assert leftover_seq["status"] == ""
+
+    assert real_pnl.is_real_order(_classified_trade(real_lots=0)) is False
+    mixed = real_pnl.classify(_classified_trade(qty=2, real_lots=1, pnl=2000), PV)
+    assert mixed["status"] == "real"
+    assert mixed["real_pnl"] == (44980 - 44921) * 1 * PV
 
 
 # ── 11. effective_entry_price stop parity ──────────────────────────────

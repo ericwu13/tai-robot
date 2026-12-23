@@ -59,6 +59,7 @@ from .sleeve_fills import (
     apply_price,
     apply_stop_ref,
     clear_seq,
+    holder_real_lots,
     integer_weights,
     mark_unallocated_paper,
     plan_order_legs,
@@ -1859,6 +1860,11 @@ class PortfolioCoordinator:
                 logger.warning("[PORTFOLIO] seq stamp failed %s: %s", leg.sleeve_id, exc)
                 continue
             if ok:
+                if leg.action == "exit":
+                    try:
+                        leg.hold_lots = holder_real_lots(runner.broker, leg)
+                    except Exception:
+                        leg.hold_lots = None
                 stamped.append(leg)
                 self._save_sleeve(runner)
             self._emit(
@@ -1900,11 +1906,12 @@ class PortfolioCoordinator:
             if runner is None:
                 continue
             lots = int(allocated.get(id(leg), 0) or 0)
-            try:
-                stamp_real_lots(runner.broker, leg, lots)
-            except Exception as exc:
-                logger.warning("[PORTFOLIO] real_lots stamp failed %s: %s",
-                               leg.sleeve_id, exc)
+            if lots > 0:
+                try:
+                    stamp_real_lots(runner.broker, leg, lots)
+                except Exception as exc:
+                    logger.warning("[PORTFOLIO] real_lots stamp failed %s: %s",
+                                   leg.sleeve_id, exc)
             if lots > 0 and px > 0:
                 try:
                     ok = apply_price(runner.broker, leg, rec.seq, px, when)

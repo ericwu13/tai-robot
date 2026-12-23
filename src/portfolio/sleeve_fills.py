@@ -59,6 +59,9 @@ class SleeveLeg:
     exit_bar_index: int = -1
     exact: bool = False
     lots: int = 1
+    # Pre-exit real lots, snapshotted when the order is accepted so a
+    # later partial fill cannot shrink the cap (#493).
+    hold_lots: int | None = None
 
 
 @dataclass
@@ -378,20 +381,24 @@ def allocate_real_lots(
     for leg in exit_legs:
         if remaining <= 0:
             break
-        broker = brokers.get(leg.sleeve_id)
-        hold = holder_real_lots(broker, leg) if broker is not None else 0
+        if leg.hold_lots is not None:
+            hold = max(0, int(leg.hold_lots))
+        else:
+            broker = brokers.get(leg.sleeve_id)
+            hold = holder_real_lots(broker, leg) if broker is not None else 0
         take = min(remaining, hold, max(0, int(leg.lots or 0) or hold))
         out[id(leg)] = take
         remaining -= take
 
-    if not exit_legs:
-        for leg in entry_legs:
-            if remaining <= 0:
-                break
-            want = max(0, int(leg.lots or 0) or 1)
-            take = min(remaining, want)
-            out[id(leg)] = take
-            remaining -= take
+    # Leftover filled qty after exits goes to same-order entries
+    # (exit + opposite entry without crossing flat).
+    for leg in entry_legs:
+        if remaining <= 0:
+            break
+        want = max(0, int(leg.lots or 0) or 1)
+        take = min(remaining, want)
+        out[id(leg)] = take
+        remaining -= take
     return out
 
 
