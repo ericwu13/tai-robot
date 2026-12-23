@@ -2687,6 +2687,7 @@ const App = {
   bars: [], markers: [], oldestDay: null, newestDay: null, hasMore: false,
   loadingOlder: false, barsLoaded: false, pnl: null, fleetPnl: null, tradeSession: null, newsOpen: false, news: null,
   pnlMkt: null, fleetPnlMkt: null, showMkt: true, book: null, bookAll: false, bookOrdersOpen: false, bookRange: "7d", balance: null,
+  _bookReqSeq: 0, _loadingMoreBook: false,
   fleetPnlRange: FLEET_PNL_RANGE_DEFAULT, fleetPnlCustom: false, fleetPnlSavedLogical: null,
   fleetPnlPresetLogical: null, fleetPnlSavedLen: 0, fleetPnlSavedFirst: null,
 
@@ -2800,10 +2801,14 @@ const App = {
     return url;
   },
 
-  applyBookPayload(next, append) {
+  applyBookPayload(next, append, seq) {
     if (!next) return this.book;
+    if (seq !== undefined && seq !== this._bookReqSeq) return this.book;
+    if (next.available && next.range !== this.bookRange) return this.book;
     if (append && this.book && this.book.available && next.available
-        && next.revision && next.revision === this.book.revision) {
+        && next.revision && next.revision === this.book.revision
+        && next.offset === (this.book.trips || []).length
+        && this.bookRange === "all") {
       this.book = Object.assign({}, next, {
         trips: (this.book.trips || []).concat(next.trips || []),
         has_more: next.has_more,
@@ -2827,24 +2832,40 @@ const App = {
   },
 
   async refreshBook() {
+    const seq = ++this._bookReqSeq;
     const next = await this.getJson(this.portfolioUrl(0)).catch(() => null);
-    if (next) this.applyBookPayload(next, false);
+    if (seq !== this._bookReqSeq) return this.book;
+    if (next && next.available && next.range !== this.bookRange) return this.book;
+    if (next) this.applyBookPayload(next, false, seq);
     return this.book;
   },
 
   async loadMoreBookTrips() {
+    if (this._loadingMoreBook) return;
     if (this.bookRange !== "all" || !this.book || !this.book.has_more) return;
-    const offset = (this.book.trips || []).length;
-    const next = await this.getJson(this.portfolioUrl(offset)).catch(() => null);
-    if (!next) return;
-    if (this.book.revision && next.revision && next.revision !== this.book.revision) {
-      await this.refreshBook();
-    } else {
-      this.applyBookPayload(next, true);
+    this._loadingMoreBook = true;
+    const moreBtn = $("rb-trips-more");
+    if (moreBtn) moreBtn.disabled = true;
+    const seq = this._bookReqSeq;
+    try {
+      const offset = (this.book.trips || []).length;
+      const next = await this.getJson(this.portfolioUrl(offset)).catch(() => null);
+      if (!next) return;
+      if (seq !== this._bookReqSeq || this.bookRange !== "all") return;
+      if (next.available && next.range !== this.bookRange) return;
+      if (this.book.revision && next.revision && next.revision !== this.book.revision) {
+        await this.refreshBook();
+      } else if (next.offset === (this.book.trips || []).length) {
+        this.applyBookPayload(next, true, seq);
+      }
+      const y = window.scrollY;
+      this.renderBook();
+      window.scrollTo(0, y);
+    } finally {
+      this._loadingMoreBook = false;
+      const btn = $("rb-trips-more");
+      if (btn) btn.disabled = false;
     }
-    const y = window.scrollY;
-    this.renderBook();
-    window.scrollTo(0, y);
   },
 
   async refreshFleet() {
@@ -2854,7 +2875,7 @@ const App = {
       const [fleet, book, balance] = await Promise.all([this.getJson("/api/fleet"),
         this.current ? Promise.resolve(this.book) : this.refreshBook().catch(() => this.book),
         this.getJson("/api/account").catch(() => this.balance)]);
-      this.fleet = fleet; this.book = book; this.balance = balance;
+      this.fleet = fleet; this.balance = balance;
       this.lastOk = Date.now();
       $("banner").classList.remove("show");
       this.renderHeader();
@@ -3167,6 +3188,7 @@ const App = {
     if (tripsMore) {
       const showMore = this.bookRange === "all" && !!b.has_more;
       tripsMore.hidden = !showMore;
+      tripsMore.disabled = !!this._loadingMoreBook;
       tripsMore.textContent = t("rb.trips_more");
       tripsMore.onclick = () => { this.loadMoreBookTrips(); };
     }

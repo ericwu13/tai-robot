@@ -331,3 +331,126 @@ def test_page_portfolio_range_query_refetch_and_all_load_more():
     assert 'bookRange: "7d"' in html
     for value in ("today", "7d", "30d", "all"):
         assert f'value="{value}"' in html
+    assert "_bookReqSeq" in html
+    assert "next.range !== this.bookRange" in html or "next.range === this.bookRange" in html
+    assert "seq !== this._bookReqSeq" in html
+    assert "this.book = book" not in refresh
+    load_more = html[html.index("async loadMoreBookTrips()"):html.index("async refreshFleet()")]
+    assert "_loadingMoreBook" in load_more
+    assert "next.offset === (this.book.trips || []).length" in load_more
+    assert 'this.bookRange !== "all"' in load_more or 'this.bookRange === "all"' in load_more
+
+
+# ── 5. review follow-ups ────────────────────────────────────────────────
+
+def test_revision_ignores_heartbeat_stats_and_tracks_orders_log(tmp_path):
+    live, state_dir = _book(tmp_path, orders=_history_orders(), sessions=False)
+    session = _sleeve_session(live, "legacy_bot", [_trade(
+        "LONG", "2026-12-09 10:00", 39000, 39000, "T1",
+        "2026-12-09 11:00", 39010, 39010, "T2")])
+    first = real_book.real_book(NOW, str(live), book_range="all")
+    revision = first["revision"]
+    mtime_ns = first["mtime_ns"]
+
+    session_path = session / "session.json"
+    st = session_path.stat()
+    os.utime(session_path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+    session_path.write_text(session_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+    state_path = state_dir / "portfolio_state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["updated_at"] = "2026-12-09T14:00:01+08:00"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    second = real_book.real_book(NOW, str(live), book_range="all")
+    assert second["revision"] == revision
+    assert second["mtime_ns"] == mtime_ns
+
+    orders_path = state_dir / "net_orders.jsonl"
+    with open(orders_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_order("Z1", 0, 1, 39100, "2026-12-09 13:50:00")) + "\n")
+        fh.write(json.dumps(_order("Z2", 1, 0, 39110, "2026-12-09 13:55:00")) + "\n")
+    third = real_book.real_book(NOW, str(live), book_range="all")
+    assert third["revision"] != revision
+    assert third["mtime_ns"] != mtime_ns
+    assert third["trips_total"] == first["trips_total"] + 1
+
+
+def test_gzip_q0_stays_plain_and_uppercase_gzip_compresses(tmp_path, book_server):
+    live, _ = _book(tmp_path, orders=_history_orders(), sessions=False)
+    url = book_server(live) + "/api/portfolio?range=all&limit=50"
+    status, headers, plain = _get(url)
+    assert status == 200 and len(plain) >= 512
+
+    status, headers, body = _get(url, encoding="gzip;q=0")
+    assert status == 200
+    assert not headers.get("Content-Encoding")
+    assert body == plain
+
+    status, headers, body = _get(url, encoding="gzip;q=0.0")
+    assert status == 200
+    assert not headers.get("Content-Encoding")
+    assert body == plain
+
+    status, headers, packed = _get(url, encoding="GZIP")
+    assert status == 200
+    assert headers.get("Content-Encoding") == "gzip"
+    assert gzip.decompress(packed) == plain
+
+
+def test_portfolio_yaml_stat_invalidates_full_book_cache(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
+        _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
+    ], sessions=False)
+    yaml_path = tmp_path / "portfolio.yaml"
+    yaml_path.write_text("risk:\n  cost_per_rt_twd: 70\n", encoding="utf-8")
+    first = real_book.real_book(NOW, str(live))
+    assert first["cost_per_rt_twd"] == 70
+    assert first["trips"][0]["net_pnl"] == 60
+
+    yaml_path.write_text("risk:\n  cost_per_rt_twd: 40\n", encoding="utf-8")
+    st = yaml_path.stat()
+    os.utime(yaml_path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+    second = real_book.real_book(NOW, str(live))
+    assert second["cost_per_rt_twd"] == 40
+    assert second["trips"][0]["net_pnl"] == 90
+
+
+def test_mutating_cached_book_or_pre_cutover_rows_does_not_stick(tmp_path):
+    live, session_path = _pre_cutover_book(tmp_path)
+    orders = real_book.group_orders(real_book.read_orders(
+        str(tmp_path / "data" / "portfolio_state" / "net_orders.jsonl")))
+    boundary = real_trips.coordinator_boundary(orders)
+    trips, meta = real_trips.pre_cutover_trips(
+        str(live), orders, point_value=10, cost_rt=70.0, boundary=boundary)
+    trips[0]["gross_pnl"] = -1
+    trips.append({"gross_pnl": 0})
+    meta["pre_cutover_trips"] = 0
+    again, meta2 = real_trips.pre_cutover_trips(
+        str(live), orders, point_value=10, cost_rt=70.0, boundary=boundary)
+    assert again[0]["gross_pnl"] == 1000
+    assert meta2["pre_cutover_trips"] == 1
+    assert len(again) == 1
+
+    got = real_book.real_book(NOW, str(live), book_range="7d")
+    if got["orders"] and got["orders"][0].get("legs") is not None:
+        got["orders"][0]["legs"].append({"mutated": True})
+    notes = got["history"].setdefault("notes", [])
+    notes.append("mutated")
+    got["trips"].append({"mutated": True})
+    fresh = real_book.real_book(NOW, str(live), book_range="7d")
+    assert "mutated" not in (fresh["history"].get("notes") or [])
+    assert all(not row.get("mutated") for row in fresh["trips"])
+    if fresh["orders"]:
+        assert all(not leg.get("mutated") for leg in fresh["orders"][0].get("legs") or [])
+    assert session_path.is_file()
+
+
+def test_cache_key_locks_stay_bounded_across_many_offsets():
+    cache = server._Cache(60.0)
+    for i in range(80):
+        key = f"portfolio:all:{i}:50"
+        assert cache.get(key, lambda i=i: str(i).encode()) == str(i).encode()
+    assert len(cache._items) <= server.CACHE_MAX_KEYS
+    assert len(cache._key_locks) <= server.CACHE_MAX_KEYS + 1

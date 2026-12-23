@@ -2130,12 +2130,13 @@ def test_cache_ttl_hit_skips_build_and_zero_ttl_never_hits():
 
 def test_cache_evicts_when_more_than_64_keys_are_stored():
     cache = server._Cache(60.0)
-    for i in range(65):
+    for i in range(64):
         body = str(i).encode()
         assert cache.get(str(i), lambda body=body: body) == body
-    assert len(cache._items) == 65
-    assert cache.get("65", lambda: b"65") == b"65"
-    assert set(cache._items) == {"65"}
+    assert len(cache._items) == 64
+    assert cache.get("64", lambda: b"64") == b"64"
+    assert set(cache._items) == {"64"}
+    assert len(cache._key_locks) <= server.CACHE_MAX_KEYS
     calls = []
 
     def rebuild():

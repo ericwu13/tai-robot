@@ -462,27 +462,33 @@ def _file_stat(path: str) -> tuple[int, int]:
         return 0, 0
 
 
-def _book_revision(orders_path: str, state_path: str, sessions: tuple) -> tuple[str, int]:
+def _portfolio_yaml_stat(base_dir: str) -> tuple[int, int]:
+    install = os.path.dirname(os.path.dirname(os.path.abspath(base_dir)))
+    return _file_stat(os.path.join(install, "portfolio.yaml"))
+
+
+def _book_revision(orders_path: str, trips_total: int) -> tuple[str, int]:
+    """Pagination token: ``net_orders.jsonl`` stat plus all-time trip count.
+
+    Heartbeats rewrite ``session.json`` and ``portfolio_state.json`` without
+    changing completed trips, so those files must not move this token.
+    """
     orders_mtime, orders_size = _file_stat(orders_path)
-    state_mtime, state_size = _file_stat(state_path)
     digest = hashlib.sha256()
-    digest.update(f"{orders_mtime}:{orders_size}:{state_mtime}:{state_size}".encode())
-    for path, mtime_ns, size in sessions:
-        digest.update(f"|{path}:{mtime_ns}:{size}".encode())
+    digest.update(f"{orders_mtime}:{orders_size}:{int(trips_total)}".encode())
     return digest.hexdigest()[:16], orders_mtime
 
 
+def _deepcopy_jsonish(value):
+    if isinstance(value, dict):
+        return {k: _deepcopy_jsonish(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_deepcopy_jsonish(v) for v in value]
+    return value
+
+
 def _copy_book(payload: dict) -> dict:
-    out = dict(payload)
-    for key in ("orders", "trips", "days"):
-        rows = payload.get(key)
-        if isinstance(rows, list):
-            out[key] = [dict(row) if isinstance(row, dict) else row for row in rows]
-    for key in ("today", "period", "history", "guard", "open_episode"):
-        value = payload.get(key)
-        if isinstance(value, dict):
-            out[key] = dict(value)
-    return out
+    return _deepcopy_jsonish(payload)
 
 
 def _page_trips(trips: list[dict], offset: int, limit: int | None) -> tuple[list[dict], bool]:
@@ -543,6 +549,7 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None,
         orders_path,
         _file_stat(orders_path),
         sessions,
+        _portfolio_yaml_stat(base_dir),
     )
     cached = _full_book_cache.get(cache_key)
     if cached is None:
@@ -612,7 +619,7 @@ def _build_full_book(now, base_dir, status, path, state, orders_path, day_start,
         history["notes"] = list(history.get("notes") or []) + ["skipped_log_lines"]
     if not has_log:
         history["notes"] = list(history.get("notes") or []) + ["coordinator_log_missing"]
-    revision, mtime_ns = _book_revision(orders_path, path, sessions)
+    revision, mtime_ns = _book_revision(orders_path, len(built["trips"]))
     return {"available": True, "status": status, **_account(state, now),
             "orders_file": has_log, "orders": rows,
             "orders_today": sum(1 for r in rows if r["today"]),
