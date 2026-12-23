@@ -51,12 +51,13 @@ def _refuse_overfill(seq: str, qty: int, remaining: int) -> None:
     except Exception:
         logger.warning("overfill alert failed", exc_info=True)
 
-# OnNewData comma-field indices (Capital API 2.13.57, futures TF).
-# Source: the SDK's own example, PythonExample/Reply_Service/Reply.py:
+# OnNewData comma-field indices (Capital API 2.13.57 and 2.13.59, futures TF).
+# Source: the SDK's own example, PythonExample/Reply_Service/Reply.py, and
+# the 2.13.59 manual 4-3-g:
 #   [0]  委託序號 KeyNo — 13-digit seq, matches SendFutureOrderCLR's return
-#        *** Type-D (deal/fill) rows have EMPTY field[0]; the seq is at
-#        field[-1] (last field, index 47 in a 48-field row). parse_new_data
-#        falls back to field[-1] when field[0] is empty on D rows. ***
+#        *** Type-D (deal/fill) rows have EMPTY field[0]; their seq is
+#        SeqNo [47]. parse_new_data falls back to [47] when field[0] is
+#        empty on D rows, and to field[-1] only on a row of under 48. ***
 #   [2]  委託種類 Type — N=new, C=cancel, U=qty chg, P=price chg, D=deal/fill
 #   [3]  委託狀態 OrderErr — "Y" marks an error row
 #   [8]  商品代碼 product
@@ -253,7 +254,7 @@ class RealFillTracker:
             self._credited.discard(old)
 
     def _order_for(self, row: NewDataRow) -> tuple[str, dict | None]:
-        """``(registered seq, order)`` for a row. Field [0] first, then [-1]."""
+        """``(registered seq, order)`` for a row. Field [0] first, then SeqNo [47]."""
         order = self._orders.get(row.seq_no)
         if order is not None:
             return row.seq_no, order

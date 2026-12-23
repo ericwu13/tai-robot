@@ -24,7 +24,7 @@ def make_row(seq="2315604562747", typ="D", err="N", product="TM0000",
 
     For type-N (order accepted), seq is at field[0] — matches real COM
     behaviour.  For type-D (deal/fill), COM sends empty field[0] with
-    seq at the last field; use ``make_deal_row`` for that case.
+    seq at field[47] (SeqNo); use ``make_deal_row`` for that case.
     """
     f = [""] * 26
     f[0] = seq
@@ -77,7 +77,7 @@ def test_parse_deal_row():
 
 
 def test_parse_deal_row_empty_field0_seq_at_end():
-    """Type-D rows from COM have empty field[0] and seq at field[-1]."""
+    """Type-D rows from COM have empty field[0] and seq at field[47] (SeqNo)."""
     row = parse_new_data(make_deal_row())
     assert row is not None
     assert row.seq_no == "2315605184242"
@@ -89,7 +89,7 @@ def test_parse_deal_row_empty_field0_seq_at_end():
 
 def test_tracker_matches_deal_row_with_empty_field0():
     """End-to-end: type-N registers seq at field[0], type-D arrives with
-    empty field[0] and seq at field[-1] — tracker must still match."""
+    empty field[0] and seq at field[47] — tracker must still match."""
     t = RealFillTracker()
     t.register_order("2315605184242", "exit", bar_index=500, sim_price=43670)
     n_row = make_row(seq="2315605184242", typ="N", price="0.0000")
