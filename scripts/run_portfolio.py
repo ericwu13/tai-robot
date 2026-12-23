@@ -1366,6 +1366,11 @@ def place_portfolio_net_order(
     if app is not None and getattr(app, "_auth_expired", False):
         rb._log("[PORTFOLIO] Order skipped: SKCOM auth expired")
         return None
+    if (app is not None and getattr(app, "_cert_sign_failed", False)
+            and not intent.is_risk_reducing):
+        rb._log("[PORTFOLIO] Entry skipped: SKCOM signing failed")
+        _decline("cert_sign_failed", "SKCOM signing failed")
+        return None
     order_symbol = rb.resolve_order_symbol(intent.symbol)
     rights = getattr(account_monitor, "rights", None) if account_monitor is not None else None
     if not intent.is_risk_reducing and rights:

@@ -160,6 +160,7 @@ from src.live.session_store import load_session, session_summary
 from src.live.deploy_request import DeployRequest
 from src.live import mode_request as _mreq
 from src.live import trading_guard as _tg
+from src.live import skcom_sign_log as _skcom_sign_log
 from src.market_data.kline_config import (
     TV_INTERVALS, INTERVAL_SECONDS, SYMBOL_CONFIG, CACHE_SUFFIXES,
     LIVE_CHART_TIMEFRAMES, resolve_order_symbol, get_near_month_symbol,
@@ -5594,9 +5595,13 @@ class BacktestApp:
                     cert_ok = self._verify_order_cert("startup", user_id)
                     _broker.get_user_account()
                     cert_code = getattr(self, "_last_cert_code", None)
-                    if cert_ok:
+                    if cert_ok and not getattr(
+                            self, "_cert_sign_reread_pending", False):
                         _log("委託服務初始化 Order service initialized "
                              f"(cert verified, ReadCertByID={cert_code})")
+                    elif cert_ok:
+                        _log("委託服務初始化 Order service initialized "
+                             f"(ReadCertByID={cert_code}; waiting for Order.log sign result)")
                     else:
                         _log("委託服務初始化 Order service initialized "
                              f"(cert not verified, ReadCertByID={cert_code})")
@@ -10665,6 +10670,12 @@ class BacktestApp:
                 evolution_channel_id=evolution_channel_id,
                 daily_report_channel_id=daily_report_channel_id,
                 regime_channel_id=regime_channel_id)
+        flush_sign = getattr(self, "_flush_cert_sign_failed_alert", None)
+        if callable(flush_sign):
+            try:
+                flush_sign()
+            except Exception:
+                pass
         _deploy_mode_zh = {"paper": "模擬", "semi_auto": "半自動",
                            "auto": "全自動"}.get(trading_mode, trading_mode)
         if _discord.enabled:
@@ -11510,6 +11521,15 @@ class BacktestApp:
             except Exception as exc:
                 _log_debug(
                     f"[WATCHDOG] auth-expiry recovery skipped: "
+                    f"[{type(exc).__name__}] {exc}")
+
+        health = getattr(self, "_check_skcom_sign_health", None)
+        if callable(health):
+            try:
+                health()
+            except Exception as exc:
+                _log_debug(
+                    f"[WATCHDOG] SKCOM sign health skipped: "
                     f"[{type(exc).__name__}] {exc}")
 
         if action is None:
@@ -12677,10 +12697,14 @@ class BacktestApp:
     _FORCE_CLOSE_RETRY_DELAYS = [5000, 10000, 15000]  # ms
 
     def _verify_order_cert(self, source: str, user_id: str | None = None) -> bool:
-        """``ReadCertByID`` only. Success is 0 or 2005. Never logs the login id.
+        """``ReadCertByID`` plus the Order.log sign result. Never logs the login id.
 
         Does not call ``SKOrderLib_Initialize``. A raise or any other
-        return code is a failed verify.
+        return code is a failed verify. Signing is trusted only when the
+        Order.log lines appended after this call end with
+        ``OrderSendSign result: 驗章成功``. A failed sign returns False
+        and turns on the entries-only ``_cert_sign_failed`` gate. A
+        missing or unreadable log keeps the ReadCertByID result.
         """
         if user_id is None:
             try:
@@ -12688,6 +12712,10 @@ class BacktestApp:
             except Exception:
                 user_id = ""
         user_id = str(user_id or "").strip()
+        self._cert_sign_gen = int(getattr(self, "_cert_sign_gen", 0) or 0) + 1
+        gen = self._cert_sign_gen
+        self._last_sign_result = "unknown"
+        self._cert_sign_reread_pending = False
         if not user_id:
             self._last_cert_code = None
             try:
@@ -12695,6 +12723,18 @@ class BacktestApp:
             except Exception:
                 pass
             return False
+        log_dir = ""
+        day = ""
+        order_offset = 0
+        try:
+            log_dir = _skcom_sign_log.capital_log_dir()
+            day = _skcom_sign_log.log_day()
+            order_offset, _center_offset = _skcom_sign_log.snapshot_offsets(
+                log_dir, day)
+        except Exception:
+            log_dir = ""
+            day = ""
+            order_offset = 0
         try:
             code = _broker.read_cert(user_id)
         except Exception as exc:
@@ -12716,14 +12756,289 @@ class BacktestApp:
             text = format_return_code(code)
         except Exception:
             text = str(code)
+        if ok:
+            sign = self._read_order_sign_result(log_dir, day, order_offset)
+            self._last_sign_result = sign
+            if sign == "failed":
+                try:
+                    _log(f"[CERT] ReadCertByID {source} returned {text}")
+                    _log(f"[CERT] {source} signing failed (Order.log)")
+                except Exception:
+                    pass
+                self._activate_cert_sign_gate(source)
+                return False
+            if sign == "unknown" and self._can_reread_sign_log(log_dir, day):
+                self._cert_sign_reread_pending = True
+                self._schedule_sign_reread(
+                    gen, source, log_dir, day, order_offset, 1)
+            elif sign == "ok":
+                self._cert_sign_reread_pending = False
+                self._clear_cert_sign_gate_on_ok()
+            else:
+                self._cert_sign_reread_pending = False
+                try:
+                    _log("[CERT] sign result not in Order.log; "
+                         "using ReadCertByID code")
+                except Exception:
+                    pass
+        else:
+            self._cert_sign_reread_pending = False
         try:
-            if ok:
+            if ok and not getattr(self, "_cert_sign_reread_pending", False):
                 _log(f"[CERT] ReadCertByID {source} returned {text} — cert verified")
             else:
                 _log(f"[CERT] ReadCertByID {source} returned {text}")
         except Exception:
             pass
         return ok
+
+    def _read_order_sign_result(self, log_dir: str, day: str, offset: int) -> str:
+        try:
+            if not log_dir or not day:
+                return "unknown"
+            path = _skcom_sign_log.order_log_path(log_dir, day)
+            lines, _new = _skcom_sign_log.read_appended(path, offset)
+            return _skcom_sign_log.sign_result(lines)
+        except Exception:
+            return "unknown"
+
+    def _can_reread_sign_log(self, log_dir: str, day: str = "") -> bool:
+        root = getattr(self, "root", None)
+        after = getattr(root, "after", None)
+        if not callable(after):
+            return False
+        try:
+            if not log_dir or not day:
+                return False
+            # A missing file is master's unknown path. Re-read only when
+            # SKCOM has already created today's Order.log.
+            return os.path.isfile(_skcom_sign_log.order_log_path(log_dir, day))
+        except Exception:
+            return False
+
+    def _schedule_sign_reread(self, gen: int, source: str, log_dir: str,
+                              day: str, offset: int, attempt: int) -> None:
+        root = getattr(self, "root", None)
+        after = getattr(root, "after", None)
+        if not callable(after):
+            return
+
+        def _reread(expected_gen=gen, src=source, folder=log_dir,
+                    stamp=day, off=offset, n=attempt):
+            self._on_sign_reread(expected_gen, src, folder, stamp, off, n)
+
+        try:
+            after(500, _reread)
+        except Exception:
+            pass
+
+    def _on_sign_reread(self, gen: int, source: str, log_dir: str, day: str,
+                        offset: int, attempt: int) -> None:
+        try:
+            if int(gen) != int(getattr(self, "_cert_sign_gen", 0) or 0):
+                return
+            sign = self._read_order_sign_result(log_dir, day, offset)
+            if sign == "unknown" and attempt < 3:
+                self._schedule_sign_reread(
+                    gen, source, log_dir, day, offset, attempt + 1)
+                return
+            self._last_sign_result = sign
+            self._cert_sign_reread_pending = False
+            if sign == "failed":
+                try:
+                    _log(f"[CERT] {source} signing failed (Order.log)")
+                except Exception:
+                    pass
+                self._activate_cert_sign_gate(source)
+                return
+            if sign == "ok":
+                self._clear_cert_sign_gate_on_ok()
+                try:
+                    _log(f"[CERT] ReadCertByID {source} — cert verified")
+                except Exception:
+                    pass
+                return
+            try:
+                _log("[CERT] sign result not in Order.log; "
+                     "using ReadCertByID code")
+                _log(f"[CERT] ReadCertByID {source} — cert verified")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _activate_cert_sign_gate(self, source: str) -> None:
+        """Entries-only gate. Never touches ``_auth_expired``."""
+        already = bool(getattr(self, "_cert_sign_failed", False))
+        self._cert_sign_failed = True
+        if not already:
+            self._cert_sign_failed_source = str(source or "")
+        self._flush_cert_sign_failed_alert()
+
+    def _cert_sign_failed_alert_text(self) -> str:
+        source = getattr(self, "_cert_sign_failed_source", "") or "startup"
+        held = False
+        try:
+            from src.live.degraded_restart import holding_open_position
+            held = bool(holding_open_position(self))
+        except Exception:
+            held = False
+        yes_no = "yes" if held else "no"
+        return (
+            f"⚠️ SKCOM 簽章失敗 signing failed ({source}) — "
+            f"新實單進場暫停 new real entries blocked; "
+            f"實倉 open real position: {yes_no}"
+        )
+
+    def _flush_cert_sign_failed_alert(self) -> None:
+        """Send the one priority sign-fail alert once Discord is available.
+
+        Headless login runs ``_verify_order_cert`` before deploy installs
+        ``_discord``. Do not latch ``_cert_sign_failed_alerted`` while the
+        notifier is still missing, or the startup alert is lost.
+        """
+        if not getattr(self, "_cert_sign_failed", False):
+            return
+        if getattr(self, "_cert_sign_failed_alerted", False):
+            return
+        discord = _discord
+        if discord is None or not getattr(discord, "enabled", False):
+            return
+        # Position is read only when the alert is actually sent, after deploy
+        # has created the runner.
+        msg = self._cert_sign_failed_alert_text()
+        if not getattr(self, "_cert_sign_failed_logged", False):
+            self._cert_sign_failed_logged = True
+            try:
+                _log(f"[CERT] {msg}")
+            except Exception:
+                pass
+        try:
+            discord.notify(msg, priority=True)
+        except Exception as exc:
+            try:
+                _log(f"[CERT] discord alert failed: [{type(exc).__name__}] {exc}")
+            except Exception:
+                pass
+            return
+        self._cert_sign_failed_alerted = True
+
+    def _clear_cert_sign_gate_on_ok(self) -> None:
+        was_gated = bool(getattr(self, "_cert_sign_failed", False))
+        self._cert_sign_failed = False
+        self._cert_sign_failed_alerted = False
+        self._cert_sign_failed_logged = False
+        self._token_renewal_failed_alerted = False
+        self._token_renewal_failed_logged = False
+        self._token_renewal_failed_pending = False
+        if not was_gated:
+            return
+        msg = (
+            "✅ SKCOM 簽章恢復 signing recovered — "
+            "新實單進場恢復 new real entries allowed"
+        )
+        try:
+            _log(f"[CERT] {msg}")
+        except Exception:
+            pass
+        discord = _discord
+        if discord is None or not getattr(discord, "enabled", False):
+            return
+        try:
+            discord.notify(msg, priority=True)
+        except Exception as exc:
+            try:
+                _log(f"[CERT] discord recovery notice failed: "
+                     f"[{type(exc).__name__}] {exc}")
+            except Exception:
+                pass
+
+    def _check_skcom_sign_health(self) -> None:
+        """30s token-renewal watch and gated sign re-check. Never raises."""
+        try:
+            self._watch_skcom_token_renewal()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "_token_renewal_failed_pending", False):
+                self._alert_token_renewal_failed()
+        except Exception:
+            pass
+        try:
+            self._flush_cert_sign_failed_alert()
+        except Exception:
+            pass
+        try:
+            if not getattr(self, "_cert_sign_failed", False):
+                return
+            now = time.monotonic()
+            last = getattr(self, "_last_sign_recheck_mono", None)
+            if last is not None and (now - float(last)) < 300:
+                return
+            self._last_sign_recheck_mono = now
+            self._verify_order_cert("sign_recheck")
+        except Exception:
+            pass
+
+    def _watch_skcom_token_renewal(self) -> None:
+        log_dir = _skcom_sign_log.capital_log_dir()
+        day = _skcom_sign_log.log_day()
+        prev_day = getattr(self, "_skcom_token_day", None)
+        if prev_day is None:
+            order_off, center_off = _skcom_sign_log.snapshot_offsets(log_dir, day)
+            self._skcom_token_day = day
+            self._skcom_order_off = order_off
+            self._skcom_center_off = center_off
+            return
+        failed = False
+        if prev_day != day:
+            failed = self._token_fail_in_day(log_dir, prev_day) or failed
+            self._skcom_token_day = day
+            self._skcom_order_off = 0
+            self._skcom_center_off = 0
+        failed = self._token_fail_in_day(log_dir, day) or failed
+        if failed:
+            self._token_renewal_failed_pending = True
+            self._alert_token_renewal_failed()
+
+    def _token_fail_in_day(self, log_dir: str, day: str) -> bool:
+        order_off = int(getattr(self, "_skcom_order_off", 0) or 0)
+        center_off = int(getattr(self, "_skcom_center_off", 0) or 0)
+        order_lines, order_off = _skcom_sign_log.read_appended(
+            _skcom_sign_log.order_log_path(log_dir, day), order_off)
+        center_lines, center_off = _skcom_sign_log.read_appended(
+            _skcom_sign_log.center_log_path(log_dir, day), center_off)
+        self._skcom_order_off = order_off
+        self._skcom_center_off = center_off
+        return _skcom_sign_log.token_renewal_failed(center_lines, order_lines)
+
+    def _alert_token_renewal_failed(self) -> None:
+        if getattr(self, "_token_renewal_failed_alerted", False):
+            return
+        msg = (
+            "⚠️ SKCOM token renewal failed — "
+            "AutoUpdate Token Failed / RequestPasswordUpdateToken JSON data error"
+        )
+        if not getattr(self, "_token_renewal_failed_logged", False):
+            self._token_renewal_failed_logged = True
+            try:
+                _log(f"[CERT] {msg}")
+            except Exception:
+                pass
+        discord = _discord
+        if discord is None or not getattr(discord, "enabled", False):
+            return
+        try:
+            discord.notify(msg, priority=True)
+        except Exception as exc:
+            try:
+                _log(f"[CERT] discord token alert failed: "
+                     f"[{type(exc).__name__}] {exc}")
+            except Exception:
+                pass
+            return
+        self._token_renewal_failed_alerted = True
+        self._token_renewal_failed_pending = False
 
     def _on_cert_not_verified(self, source, code, detail="") -> bool:
         """One in-process cert re-read per reconnect episode, then #484.
@@ -12745,6 +13060,14 @@ class BacktestApp:
             ok = bool(self._verify_order_cert(f"1038:{source}"))
         except Exception:
             ok = False
+        sign_failed = (
+            getattr(self, "_last_sign_result", None) == "failed"
+            and cert_verify_succeeded(getattr(self, "_last_cert_code", None))
+        )
+        if sign_failed:
+            # ReadCertByID succeeded but Order.log shows a failed sign.
+            # Keep the retry latch; do not log recovered; do not expire auth.
+            return False
         if ok:
             self._cert_1038_reverified = True
             try:
@@ -12906,6 +13229,12 @@ class BacktestApp:
                 "實單失敗 Order FAILED: SKCOM auth expired", "exit")
             self._log_order_decision(
                 "REAL_ORDER_BLOCKED", "SKCOM auth expired")
+            return False
+        if getattr(self, "_cert_sign_failed", False) and action_type == "entry":
+            self._live_log_msg(
+                "實單失敗 Order FAILED: SKCOM signing failed", "exit")
+            self._log_order_decision(
+                "REAL_ORDER_BLOCKED", "SKCOM signing failed")
             return False
 
         # Margin check for new positions (entries). A reply recovery
