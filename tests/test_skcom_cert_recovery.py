@@ -604,3 +604,68 @@ def test_cancel_order_routes_auth_and_cert_codes(monkeypatch, code, msg):
         assert calls.count("ReadCertByID") == 1
         assert app._auth_expired is True
         assert app._auth_expired_code == 1038
+
+
+# ── 8. 1038 recovery still requires a successful Order.log sign ───────
+
+
+def test_1038_recovery_sign_failure_does_not_log_recovered(tmp_path, monkeypatch):
+    """ReadCertByID 0/2005 is not recovery when Order.log shows a failed sign."""
+    import os
+    from src.live import skcom_sign_log
+
+    day = "20261223"
+    log_dir = str(tmp_path / "CapitalLog_Backtest")
+    os.makedirs(log_dir)
+    monkeypatch.setattr(skcom_sign_log, "capital_log_dir", lambda: log_dir)
+    monkeypatch.setattr(skcom_sign_log, "log_day", lambda now=None: day)
+
+    calls = _install_com(monkeypatch, order=(CERT_MSG, 1038), cert=0)
+    app = _live_app()
+    logs = []
+    discord = _Discord()
+    monkeypatch.setattr(rb, "_log", logs.append)
+    monkeypatch.setattr(rb, "_discord", discord)
+    monkeypatch.setattr(rb, "_app", app)
+
+    original = rb.skO.ReadCertByID
+
+    def _read_cert(user):
+        path = os.path.join(log_dir, f"{day}_Order.log")
+        with open(path, "ab") as fh:
+            fh.write("OrderSendSign result JSON data error\n".encode("cp950"))
+        return original(user)
+
+    rb.skO.ReadCertByID = _read_cert
+
+    assert app._send_real_order(0, "TM0000", "entry", 22000, new_close=0) is False
+    assert calls.count("SendFutureOrderCLR") == 1
+    text = "\n".join(str(line) for line in logs)
+    assert "1038 recovered" not in text
+    assert app._cert_1038_retried is True
+    assert app._cert_1038_reverified is False
+    assert app._auth_expired is False
+    assert app._cert_sign_failed is True
+    notes = [msg for msg, priority in discord.notes if priority]
+    assert notes
+    assert LOGIN_ID not in text
+
+    # Subsequent 1038 keeps master's restart latch.
+    assert app._send_real_order(1, "TM0000", "exit", 22000) is False
+    assert app._auth_expired is True
+    assert app._auth_expired_code == 1038
+
+
+def test_1038_read_cert_failure_keeps_master_path(monkeypatch):
+    calls = _install_com(monkeypatch, order=(CERT_MSG, 1038), cert=1038)
+    app = _live_app()
+    monkeypatch.setattr(rb, "_discord", _Discord())
+    monkeypatch.setattr(rb, "_app", app)
+    logs = []
+    monkeypatch.setattr(rb, "_log", logs.append)
+    assert app._send_real_order(0, "TM0000", "entry", 22000, new_close=0) is False
+    assert calls.count("ReadCertByID") == 1
+    assert app._auth_expired is True
+    assert app._auth_expired_code == 1038
+    assert getattr(app, "_cert_sign_failed", False) is False
+    assert "1038 recovered" not in "\n".join(str(line) for line in logs)
