@@ -859,3 +859,27 @@ class TestFillPollPosition:
         m = AccountMonitor()
         result = m.update_fill_poll_position("##,sentinel", None, "TX")
         assert result is None
+
+
+# ── Capital API 2.13.58 / 2.13.59 OnOpenInterest layouts (#489) ──
+# 群益 manual 4-2-d: 2.13.59 appends 商品－下單代碼 as field 11, and
+# since 2.13.58 an empty book answers ``001,查無資料,帳號``.
+
+def test_capital_2_13_59_open_interest_row_with_order_code_parses_the_same():
+    old = parse_open_interest("TF,ACCT,TM01,S,2,0,38630.00,,,ID")
+    new = parse_open_interest("TF,ACCT,TM01,S,2,0,38630.00,,,ID,FITM")
+    assert new == old
+    assert (new["market"], new["product"], new["side"], new["qty"]) == (
+        "TF", "TM01", "S", 2)
+    assert new["avg_cost"] == "38630.00"
+
+
+def test_capital_2_13_58_empty_book_with_account_is_flat():
+    assert parse_open_interest("001,查無資料,ACCT") is None
+    m = AccountMonitor()
+    gen = m.begin_oi_query()
+    assert m.apply_open_interest("001,查無資料,ACCT", generation=gen) == "flat"
+    assert m.apply_open_interest("##", generation=gen) == "flat"
+    assert m.oi_snapshot_received is True
+    assert m.positions == []
+    assert m.update_fill_poll_position("001,查無資料,ACCT", None, "TX") == 0

@@ -397,6 +397,9 @@ class PortfolioCoordinator:
         self.app_version = _runtime.version
         self.git_commit = _runtime.commit
         self.started_at = _runtime.started_at
+        # Registered SKCOM version, e.g. "2.13.57_x64". run_portfolio
+        # sets it after login (#489); "" until then.
+        self.capital_api_version = ""
 
         # Bridge file inputs (signal.json + events.json). No push bus.
         self._signal_path = str(signal_path or "")
@@ -2594,6 +2597,7 @@ class PortfolioCoordinator:
         payload["app_version"] = str(getattr(self, "app_version", "") or "")
         payload["git_commit"] = str(getattr(self, "git_commit", "") or "")
         payload["started_at"] = str(getattr(self, "started_at", "") or "")
+        payload["capital_api_version"] = str(getattr(self, "capital_api_version", "") or "")
         try:
             _atomic_write_json(self.state_dir / STATE_FILENAME, payload)
         except OSError as exc:

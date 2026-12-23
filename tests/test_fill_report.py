@@ -24,7 +24,7 @@ def make_row(seq="2315604562747", typ="D", err="N", product="TM0000",
 
     For type-N (order accepted), seq is at field[0] — matches real COM
     behaviour.  For type-D (deal/fill), COM sends empty field[0] with
-    seq at the last field; use ``make_deal_row`` for that case.
+    seq at field[47] (SeqNo); use ``make_deal_row`` for that case.
     """
     f = [""] * 26
     f[0] = seq
@@ -43,10 +43,11 @@ def make_row(seq="2315604562747", typ="D", err="N", product="TM0000",
 def make_deal_row(seq="2315605184242", price="43632.000000", qty="1",
                   product="TM2608", book="u2967",
                   date="20260727", time="10:46:00"):
-    """Build a realistic type-D OnNewData row — empty field[0], seq at end.
+    """Build a realistic type-D OnNewData row — empty field[0], seq at [47].
 
     This matches the actual COM API behaviour observed in production:
-    type-N rows carry seq at field[0], type-D rows carry it at field[-1].
+    type-N rows carry seq at field[0], type-D rows carry it at field[47]
+    (SeqNo), the last of 48 fields on Capital API 2.13.57.
     """
     f = [""] * 48
     f[1] = "TF"
@@ -76,7 +77,7 @@ def test_parse_deal_row():
 
 
 def test_parse_deal_row_empty_field0_seq_at_end():
-    """Type-D rows from COM have empty field[0] and seq at field[-1]."""
+    """Type-D rows from COM have empty field[0] and seq at field[47] (SeqNo)."""
     row = parse_new_data(make_deal_row())
     assert row is not None
     assert row.seq_no == "2315605184242"
@@ -88,7 +89,7 @@ def test_parse_deal_row_empty_field0_seq_at_end():
 
 def test_tracker_matches_deal_row_with_empty_field0():
     """End-to-end: type-N registers seq at field[0], type-D arrives with
-    empty field[0] and seq at field[-1] — tracker must still match."""
+    empty field[0] and seq at field[47] — tracker must still match."""
     t = RealFillTracker()
     t.register_order("2315605184242", "exit", bar_index=500, sim_price=43670)
     n_row = make_row(seq="2315605184242", typ="N", price="0.0000")
@@ -267,7 +268,8 @@ def test_cancel_after_complete_fill_is_ignored():
 
 def test_cancel_row_with_order_seq_in_last_field_matches():
     # A P row (2026-08-18) has its own request seq at [0] and the order's
-    # seq at [-1]. A C row in that layout still belongs to the order.
+    # seq at [47], the last field on 2.13.57. A C row in that layout
+    # still belongs to the order.
     seen = []
     t = RealFillTracker(on_order_rejected=seen.append)
     t.register_order("2315609131848", "entry", bar_index=1, sim_price=41700)
@@ -477,3 +479,54 @@ def test_fill_price_correction_message_shape():
 # GetFulfillReport(1) layout and matching moved to tests/test_issue_218.py.
 # The synthetic 24-field fixture that used to live here pinned the wrong
 # indices (issue #218).
+
+
+# ── Capital API 2.13.59 OnNewData layout (#489) ──
+# 群益 manual 4-3-g: SeqNo stays at [47]; 2.13.59 appends OFSTPFlag [48]
+# and Timefff [49] (HH:mm:ss.fff). The last field is no longer the seq.
+
+def _v2_13_59(row, timefff="10:46:00.123"):
+    """Widen a 48-field 2.13.57 row to the 50-field 2.13.59 layout."""
+    f = row.split(",")
+    assert len(f) == 48
+    return ",".join(f + ["", timefff])
+
+
+def test_capital_2_13_59_deal_row_reads_seq_from_field_47():
+    row = parse_new_data(_v2_13_59(_deal("2315626931462", "0000001133")))
+    assert row is not None
+    assert row.seq_no == "2315626931462"
+    assert row.order_seq == "2315626931462"
+    assert row.deal_no == "0000001133"
+    assert row.time == "16:46:00"
+    assert row.is_fill
+
+
+def test_capital_2_13_57_and_2_13_59_rows_parse_the_same():
+    old = _deal("2315626931462", "0000001133")
+    assert parse_new_data(_v2_13_59(old)) == parse_new_data(old)
+    p_row = make_deal_row(seq="2315609131848", price="0.0000").split(",")
+    p_row[0] = "2315609134133"
+    p_row[2] = "P"
+    p_row = ",".join(p_row)
+    assert parse_new_data(_v2_13_59(p_row)) == parse_new_data(p_row)
+
+
+def test_capital_2_13_59_deal_row_books_once_and_replay_is_ignored():
+    t = RealFillTracker()
+    t.register_order("2315626931462", "exit", bar_index=1, sim_price=41700)
+    first = t.on_new_data(_v2_13_59(_deal("2315626931462", "0000001133")))
+    assert first is not None and (first.qty, first.price) == (1, 41720)
+    replay = _deal("2315626931462", "0000001133", msg_no="2120000011718")
+    assert t.on_new_data(_v2_13_59(replay, "16:46:05.001")) is None
+
+
+def test_capital_2_13_59_cancel_row_matches_the_order_seq():
+    seen = []
+    t = RealFillTracker(on_order_rejected=seen.append)
+    t.register_order("2315609131848", "entry", bar_index=1, sim_price=41700)
+    f = make_deal_row(seq="2315609131848", price="0.0000", qty="1").split(",")
+    f[0] = "2315609134133"
+    f[2] = "C"
+    assert t.on_new_data(_v2_13_59(",".join(f))) is None
+    assert len(seen) == 1 and seen[0].seq_no == "2315609131848"
