@@ -2665,8 +2665,24 @@ class PortfolioCoordinator:
         try:
             with open(self.state_dir / NET_ORDERS_FILENAME, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError as exc:
+                    logger.warning(
+                        "[PORTFOLIO] %s fsync failed (%s); line written",
+                        NET_ORDERS_FILENAME, exc)
+        except OSError as exc:
+            # Both: the module log, and on_status, which run_portfolio
+            # routes to rb._log (the process log). Never raise into the
+            # trading loop. seq_no and event only — no account fields.
+            msg = (
+                f"[PORTFOLIO] WARNING {NET_ORDERS_FILENAME} not written ({exc}); "
+                f"seq={rec.get('seq_no', '')} event={rec.get('event', 'booking')} "
+                "missing from the real ledger"
+            )
+            logger.warning(msg)
+            self._emit("on_status", msg)
 
     def snapshot(self, *, now: datetime | None = None) -> PortfolioSnapshot:
         moment = _now_tpe(now)
