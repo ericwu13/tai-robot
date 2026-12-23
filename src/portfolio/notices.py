@@ -9,9 +9,84 @@ Pure functions; nothing here raises on a missing field.
 
 from __future__ import annotations
 
-from typing import Any
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
 
 _ACTION = {"entry": "進場 entry", "exit": "出場 exit"}
+_TZ_TPE = timezone(timedelta(hours=8))
+ORDER_FAILED_REMINDER_S = 15 * 60
+
+
+def _notice_stamp(ts) -> str:
+    try:
+        return datetime.fromtimestamp(float(ts), _TZ_TPE).strftime(
+            "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "?"
+
+
+class OrderFailedNoticeGate:
+    """First order-failed alert, then a reminder every 15 minutes.
+
+    ``clock`` returns unix seconds so tests can advance time without
+    sleeping. A failed Discord post must not call ``mark_posted``, so
+    the next decline retries the same alert. ``note_accepted`` clears
+    the episode.
+    """
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.time
+        self.reset()
+
+    def reset(self) -> None:
+        self.key = ""
+        self.count = 0
+        self.first_at = 0.0
+        self.last_at = 0.0
+        self._posted = False
+        self._last_posted_at = 0.0
+
+    def consider(self, key: str) -> dict | None:
+        now = float(self._clock())
+        key = str(key or "")
+        if key != self.key:
+            self.key = key
+            self.count = 1
+            self.first_at = now
+            self.last_at = now
+            self._posted = False
+            return {
+                "reminder": False,
+                "count": 1,
+                "first_at": now,
+                "last_at": now,
+            }
+        if not self._posted:
+            self.last_at = now
+            return {
+                "reminder": False,
+                "count": self.count,
+                "first_at": self.first_at,
+                "last_at": now,
+            }
+        self.count += 1
+        self.last_at = now
+        if now - self._last_posted_at < ORDER_FAILED_REMINDER_S:
+            return None
+        return {
+            "reminder": True,
+            "count": self.count,
+            "first_at": self.first_at,
+            "last_at": now,
+        }
+
+    def mark_posted(self) -> None:
+        self._posted = True
+        self._last_posted_at = float(self._clock())
+
+    def note_accepted(self) -> None:
+        self.reset()
 
 
 def _int(value: Any) -> int:
@@ -110,15 +185,25 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
             True,
         )
     if kind == "order_failed":
-        return (
-            "❌ **委託失敗 Order Failed**\n"
-            f"{_legs_line(payload)}\n"
-            f"{_order_line(payload)} | {net}\n"
-            f"原因 Reason: {payload.get('failure') or '?'}\n"
-            "同一原因不再重複通知，直到下一筆委託成功 "
-            "The same reason is not posted again until an order is accepted.",
-            True,
-        )
+        lines = [
+            "❌ **委託失敗 Order Failed**",
+            f"{_legs_line(payload)}",
+            f"{_order_line(payload)} | {net}",
+            f"原因 Reason: {payload.get('failure') or '?'}",
+        ]
+        if payload.get("reminder"):
+            count = _int(payload.get("repeat_count"))
+            lines.append(
+                f"重複提醒 Repeat: {count} 次 | "
+                f"首次 First: {_notice_stamp(payload.get('first_at'))} | "
+                f"最近 Last: {_notice_stamp(payload.get('last_at'))}"
+            )
+            lines.append(
+                "同一原因每 15 分鐘提醒一次，直到下一筆委託成功 "
+                "The same reason is reminded every 15 minutes until an "
+                "order is accepted."
+            )
+        return ("\n".join(lines), True)
     return str(payload), False
 
 

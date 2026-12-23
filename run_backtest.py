@@ -144,7 +144,8 @@ from src.live.reply_link_poller import (
     REPLY_POLL_S, ReplyLinkPoller, format_event_sink,
 )
 from src.live.reply_watch import (
-    ReplyChannelWatch, extract_auth_expired_code, format_return_code,
+    ReplyChannelWatch, cert_verify_succeeded, extract_auth_expired_code,
+    extract_cert_not_verified_code, format_return_code,
     mark_reply_arrived,
 )
 from src.live.quote_stuck_recovery import QuoteStuckRecovery
@@ -1637,24 +1638,37 @@ def _return_code_text(code) -> str:
 
 
 def _maybe_note_sk_return(app, source, value, detail="") -> bool:
-    """Route one SKOrderLib return or callback into the auth-expiry handler.
+    """Route one SKOrderLib return or callback into auth/cert handling.
 
-    Partial test apps may not define the handler. A raise here must not
-    drop the caller's existing error path.
+    507/101/1109 latch ``_on_auth_expired``. 1038 tries one in-process
+    ``ReadCertByID`` per reconnect episode, then latches the same handler
+    when that re-read fails or 1038 returns. Partial test apps may not
+    define the handler. A raise here must not drop the caller's existing
+    error path.
     """
     try:
         code = extract_auth_expired_code(value)
         if code is None and detail not in ("", None):
             code = extract_auth_expired_code(detail)
-        if code is None:
+        if code is not None:
+            handler = getattr(app, "_on_auth_expired", None)
+            if callable(handler):
+                handler(source, code, detail if detail not in ("", None) else value)
+            else:
+                app._auth_expired = True
+                app._auth_expired_code = code
+            return True
+        cert_code = extract_cert_not_verified_code(value)
+        if cert_code is None and detail not in ("", None):
+            cert_code = extract_cert_not_verified_code(detail)
+        if cert_code is None:
             return False
-        handler = getattr(app, "_on_auth_expired", None)
+        handler = getattr(app, "_on_cert_not_verified", None)
         if callable(handler):
-            handler(source, code, detail if detail not in ("", None) else value)
-        else:
-            app._auth_expired = True
-            app._auth_expired_code = code
-        return True
+            return bool(handler(
+                source, cert_code,
+                detail if detail not in ("", None) else value))
+        return False
     except Exception:
         return False
 
@@ -3273,11 +3287,27 @@ class BacktestApp:
 
         The OnOpenInterest callback is async. The entry gate follows the
         machine (OnComplete + this call), not that later callback.
+        A reconnect also re-reads the order certificate: 群益's daily
+        reset can drop the in-process verify (issue #486). This does
+        not call ``SKOrderLib_Initialize``.
         """
+        self._cert_1038_retried = False
+        self._cert_1038_reverified = False
         if not _com_available or skO is None:
             return
         user_id = self.login_user_var.get().strip()
         account = getattr(self, "_futures_account", "") or ""
+        verify = getattr(self, "_verify_order_cert", None)
+        if user_id and callable(verify):
+            try:
+                verify("reconnect", user_id)
+            except Exception as e:
+                try:
+                    from src.utils.log_redact import scrub_ids
+                    safe = scrub_ids(str(e))
+                except Exception:
+                    safe = type(e).__name__
+                _log(f"[RECONNECT] ReadCertByID raised: [{type(e).__name__}] {safe}")
         if not user_id or not account:
             _log_debug("[RECONNECT] reconcile skipped — no futures account yet")
             return
@@ -3589,6 +3619,10 @@ class BacktestApp:
         self._auth_expired_alerted = False
         self._auth_expired_halted = False
         self._auth_expired_halt_alerted = False
+        # One reactive ReadCertByID per reconnect episode (#486).
+        self._cert_1038_retried = False
+        self._cert_1038_reverified = False
+        self._last_cert_code = None
         # Reconnection state
         self._conn_monitor = ConnectionMonitor()
         self._reconnect_timer_id = None
@@ -5557,9 +5591,15 @@ class BacktestApp:
             if skO is not None:
                 try:
                     _broker.initialize_order()
-                    _broker.read_cert(user_id)
+                    cert_ok = self._verify_order_cert("startup", user_id)
                     _broker.get_user_account()
-                    _log("委託服務初始化 Order service initialized (cert verified)")
+                    cert_code = getattr(self, "_last_cert_code", None)
+                    if cert_ok:
+                        _log("委託服務初始化 Order service initialized "
+                             f"(cert verified, ReadCertByID={cert_code})")
+                    else:
+                        _log("委託服務初始化 Order service initialized "
+                             f"(cert not verified, ReadCertByID={cert_code})")
                 except Exception as e:
                     _log(f"委託服務初始化失敗 Order service init failed: {e}")
 
@@ -12628,6 +12668,86 @@ class BacktestApp:
 
     _FORCE_CLOSE_RETRY_DELAYS = [5000, 10000, 15000]  # ms
 
+    def _verify_order_cert(self, source: str, user_id: str | None = None) -> bool:
+        """``ReadCertByID`` only. Success is 0 or 2005. Never logs the login id.
+
+        Does not call ``SKOrderLib_Initialize``. A raise or any other
+        return code is a failed verify.
+        """
+        if user_id is None:
+            try:
+                user_id = self.login_user_var.get().strip()
+            except Exception:
+                user_id = ""
+        user_id = str(user_id or "").strip()
+        if not user_id:
+            self._last_cert_code = None
+            try:
+                _log(f"[CERT] ReadCertByID {source} skipped: no login id")
+            except Exception:
+                pass
+            return False
+        try:
+            code = _broker.read_cert(user_id)
+        except Exception as exc:
+            self._last_cert_code = None
+            try:
+                from src.utils.log_redact import scrub_ids
+                safe = scrub_ids(str(exc))
+            except Exception:
+                safe = type(exc).__name__
+            try:
+                _log(f"[CERT] ReadCertByID {source} raised: "
+                     f"[{type(exc).__name__}] {safe}")
+            except Exception:
+                pass
+            return False
+        self._last_cert_code = code
+        ok = cert_verify_succeeded(code)
+        try:
+            text = format_return_code(code)
+        except Exception:
+            text = str(code)
+        try:
+            if ok:
+                _log(f"[CERT] ReadCertByID {source} returned {text} — cert verified")
+            else:
+                _log(f"[CERT] ReadCertByID {source} returned {text}")
+        except Exception:
+            pass
+        return ok
+
+    def _on_cert_not_verified(self, source, code, detail="") -> bool:
+        """One in-process cert re-read per reconnect episode, then #484.
+
+        Does not resend the rejected order. Returns True when 1038 was
+        latched into ``_on_auth_expired``.
+        """
+        if getattr(self, "_auth_expired", False):
+            return True
+        retried = bool(getattr(self, "_cert_1038_retried", False))
+        if retried:
+            # A second 1038 in this episode, whether or not the first
+            # re-read succeeded, needs the keep-position restart.
+            self._on_auth_expired(source, code, detail)
+            return True
+        self._cert_1038_retried = True
+        ok = False
+        try:
+            ok = bool(self._verify_order_cert(f"1038:{source}"))
+        except Exception:
+            ok = False
+        if ok:
+            self._cert_1038_reverified = True
+            try:
+                _log("[CERT] 1038 recovered by ReadCertByID; "
+                     "rejected order is not resent")
+            except Exception:
+                pass
+            return False
+        self._on_auth_expired(source, code, detail)
+        return True
+
     def _on_auth_expired(self, source, code, detail="") -> None:
         """Latch SKOrderLib auth expiry. Does not persist a halt.
 
@@ -13748,6 +13868,7 @@ class BacktestApp:
             msg, code = _broker.cancel_order_by_seq(
                 user_id, self._futures_account, seq, False)
             _log(f"CANCEL ORDER: seq={seq} code={code} message={msg}")
+            _maybe_note_sk_return(self, "CancelOrderBySeqNo", code, msg)
             self._log_order_decision(
                 "REAL_ORDER_CANCEL_SENT", f"seq={seq} code={code} msg={msg}")
             try:
