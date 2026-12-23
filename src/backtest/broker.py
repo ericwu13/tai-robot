@@ -98,6 +98,16 @@ def round_trip_cost(entry_price, exit_price, point_value, qty: int = 1) -> int:
     return per_lot * lots
 
 
+def _opt_lots(value) -> int | None:
+    """Persisted ``real_lots``: None when absent/invalid, else the integer."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _opt_price(value) -> int | None:
     """Coerce a persisted price to a positive int, or None if absent/invalid."""
     if value is None or isinstance(value, bool):
@@ -181,6 +191,9 @@ class Trade:
     # shows "est." next to the real P&L.
     real_exit_estimated: bool = False
     source: str = ""            # "backtest", "paper", or "real"
+    # Broker-filled lots allocated to this sleeve (#493). None = legacy
+    # row written before the field existed; 0 = this leg stayed paper.
+    real_lots: int | None = None
     # SendFutureOrderCLR seq no of the real order sent for each leg, stamped
     # when the broker accepted the order (REAL ORDER OK). "" = no real order
     # was sent for that leg. Unlike ``source`` this does not wait for a fill
@@ -379,6 +392,9 @@ class SimulatedBroker:
         # Deal price of a shared portfolio net order that carried this
         # open entry (#436 item 2). Stop reference only, never P&L.
         self.net_fill_price: int = 0
+        # Broker-filled lots on the open position (#493). None = not yet
+        # allocated / legacy restore; 0 = capped out, this sleeve is paper.
+        self.real_lots: int | None = None
 
         self.trades: list[Trade] = []
         self.equity_curve: list[int] = []
@@ -535,6 +551,7 @@ class SimulatedBroker:
                 self.real_entry_price = 0
                 self.real_entry_dt = ""
                 self.net_fill_price = 0
+                self.real_lots = None
                 self.entry_order_seq = ""
                 self.entry_seq_tracked = True
                 self.pending_exit_order_seq = ""
@@ -644,7 +661,9 @@ class SimulatedBroker:
         # order can fail — the simulated trade still closes, but it never
         # touched the real account. No confirmed real entry fill → paper.
         source = self.trade_source
-        if source == "real" and self.real_entry_price == 0:
+        if self.real_lots == 0:
+            source = "paper"
+        elif source == "real" and self.real_entry_price == 0:
             source = "paper"
 
         trade = Trade(
@@ -676,6 +695,7 @@ class SimulatedBroker:
             exit_order_seq=self.pending_exit_order_seq,
             seq_tracked=self.entry_seq_tracked,
             cost=cost,
+            real_lots=self.real_lots,
         )
         self.trades.append(trade)
         self._cumulative_pnl += pnl
@@ -692,6 +712,7 @@ class SimulatedBroker:
         self.real_entry_price = 0
         self.real_entry_dt = ""
         self.net_fill_price = 0
+        self.real_lots = None
         self.entry_order_seq = ""
         self.entry_seq_tracked = False
         self.pending_exit_order_seq = ""
@@ -992,6 +1013,7 @@ class SimulatedBroker:
             "real_entry_price": self.real_entry_price,
             "real_entry_dt": self.real_entry_dt,
             "net_fill_price": self.net_fill_price,
+            "real_lots": self.real_lots,
             "entry_order_seq": self.entry_order_seq,
             "entry_seq_tracked": self.entry_seq_tracked,
             "pending_exit_order_seq": self.pending_exit_order_seq,
@@ -1016,6 +1038,7 @@ class SimulatedBroker:
                     "exit_order_seq": t.exit_order_seq,
                     "seq_tracked": t.seq_tracked,
                     "cost": t.cost,
+                    "real_lots": t.real_lots,
                 }
                 for t in self.trades
             ],
@@ -1072,6 +1095,13 @@ class SimulatedBroker:
             int(data.get("net_fill_price", 0) or 0)
             if broker.position_size != 0 else 0
         )
+        if broker.position_size != 0 and "real_lots" in data and data.get("real_lots") is not None:
+            try:
+                broker.real_lots = int(data.get("real_lots"))
+            except (TypeError, ValueError):
+                broker.real_lots = None
+        else:
+            broker.real_lots = None
         broker.entry_order_seq = str(data.get("entry_order_seq", "") or "")
         broker.entry_seq_tracked = bool(data.get("entry_seq_tracked", False))
         broker.pending_exit_order_seq = str(data.get("pending_exit_order_seq", "") or "")
@@ -1107,6 +1137,7 @@ class SimulatedBroker:
                 exit_order_seq=str(t.get("exit_order_seq", "") or ""),
                 seq_tracked=bool(t.get("seq_tracked", False)),
                 cost=round_half_up(t.get("cost", 0)),
+                real_lots=_opt_lots(t.get("real_lots")) if "real_lots" in t else None,
             )
             for t in data.get("trades", [])
         ]

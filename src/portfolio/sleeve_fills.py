@@ -10,11 +10,14 @@ trade gets only what is true of it:
   sum of the contributions. That sleeve gets the per-bot hooks: the
   order seq when the order is accepted, the deal price when it fills.
 * shared: any other order (netted, deduped, scaled, session-gated, two
-  sleeves in one order). Its seq goes on each sleeve leg that moved in
-  the order's direction and no price does, so ``real_pnl`` lists the
-  trade as a real order without a fill price, not as paper. Its first
-  deal price is only the stop reference of each still-open entry leg
-  (``net_fill_price``, #436 item 2).
+  sleeves in one order). Integer ``real_lots`` are allocated at fill
+  time from the actual broker-filled qty (#493): entries in
+  ``portfolio.yaml`` sleeve order up to each sleeve's requested lots;
+  exits first to sleeves that hold ``real_lots > 0``. Allocated legs
+  get the deal price. Unallocated legs stay paper, with no seq left
+  stamped. The first deal price is still the stop reference of each
+  still-open entry leg (``net_fill_price``, #436 item 2), allocated
+  or not, so live stops match master.
 
 The sim trade an exit belongs to has always closed before the order is
 sent, and a sim trade can also close before its own entry fill arrives.
@@ -55,6 +58,7 @@ class SleeveLeg:
     entry_dt: str
     exit_bar_index: int = -1
     exact: bool = False
+    lots: int = 1
 
 
 @dataclass
@@ -63,6 +67,8 @@ class OrderLegs:
     legs: list[SleeveLeg]
     book_before: LegBook
     priced: bool = False
+    filled_qty: int = 0
+    done: bool = False
 
 
 def _sign(value: int) -> int:
@@ -150,7 +156,13 @@ def plan_order_legs(
     delta = int(target_net) - int(current_net)
     before, after, by_weight = _leg_values(book, now)
     closing_only = int(target_net) != int(plan_target)
-    sids = sorted(set(before) | set(after))
+    # Insertion order is portfolio.yaml sleeve order (the coordinator
+    # builds the broker map from specs). Alphabetical sort would give a
+    # capped lot to the wrong sleeve (#493).
+    sids = list(before)
+    for sid in after:
+        if sid not in before:
+            sids.append(sid)
     moved = [sid for sid in sids if before.get(sid, 0) != after.get(sid, 0)]
 
     # The book after this order: reversed and newly opened sleeves stay 0
@@ -189,13 +201,15 @@ def plan_order_legs(
             entry = book.entries.get(sid)
             trade = _closed_trade(broker, entry)
             if trade is not None and open_entry_id(broker) != entry:
+                lots = abs(int(l0)) or abs(int(trade.qty or 1)) or 1
                 legs.append(SleeveLeg(sid, "exit", entry[0], entry[1],
-                                      int(trade.exit_bar_index)))
+                                      int(trade.exit_bar_index), lots=lots))
         if (l1 and (l0 == 0 or flips) and not closing_only
                 and _sign(l1) == _sign(delta)):
             entry = open_entry_id(broker)
             if entry is not None and signed_position(broker) * l1 > 0:
-                legs.append(SleeveLeg(sid, "entry", entry[0], entry[1]))
+                lots = abs(int(l1)) or abs(signed_position(broker)) or 1
+                legs.append(SleeveLeg(sid, "entry", entry[0], entry[1], lots=lots))
 
     if len(moved) == 1 and len(legs) == 1:
         leg = legs[0]
@@ -302,6 +316,123 @@ def apply_stop_ref(broker: Any, leg: SleeveLeg, seq: str, price: int) -> bool:
     """A shared order's deal price as the open entry leg's stop reference."""
     if leg.action != "entry" or not _open_matches(broker, leg):
         return False
-    if broker.entry_order_seq != seq:
+    # Seq may already be cleared on a capped-out paper leg; the stop
+    # reference is not P&L proof and must still match master.
+    if broker.entry_order_seq not in ("", seq):
         return False
     return bool(broker.try_set_net_fill_price(int(price or 0), leg.entry_bar_index))
+
+
+def _trade_real_lots(trade: Any) -> int | None:
+    lots = getattr(trade, "real_lots", None)
+    if lots is None:
+        return None
+    try:
+        return int(lots)
+    except (TypeError, ValueError):
+        return None
+
+
+def holder_real_lots(broker: Any, leg: SleeveLeg) -> int:
+    """Lots this sleeve currently holds as real. Legacy missing field → qty."""
+    if leg.action == "exit":
+        trade = _closed_trade(broker, (leg.entry_bar_index, leg.entry_dt),
+                              leg.exit_bar_index)
+        if trade is not None:
+            lots = _trade_real_lots(trade)
+            if lots is None:
+                return max(0, int(getattr(trade, "qty", 0) or 0) or 1)
+            return max(0, lots)
+    lots = getattr(broker, "real_lots", None)
+    if lots is None:
+        size = int(getattr(broker, "position_size", 0) or 0)
+        return size if size > 0 else max(0, int(leg.lots or 1))
+    return max(0, int(lots))
+
+
+def allocate_real_lots(
+    legs: list[SleeveLeg],
+    filled_qty: int,
+    brokers: dict[str, Any],
+    sleeve_order: list[str],
+) -> dict[int, int]:
+    """``id(leg) → allocated lots``. Sum is ``filled_qty`` when requests cover it.
+
+    Entries walk ``sleeve_order`` and fill each sleeve up to ``leg.lots``.
+    Exits give lots first to sleeves whose ``holder_real_lots`` is > 0,
+    still capped at ``filled_qty``; leftover filled qty stays unallocated.
+    """
+    remaining = max(0, int(filled_qty or 0))
+    out = {id(leg): 0 for leg in legs}
+    by_sid: dict[str, list[SleeveLeg]] = {}
+    for leg in legs:
+        by_sid.setdefault(leg.sleeve_id, []).append(leg)
+    order = [sid for sid in sleeve_order if sid in by_sid]
+    for sid in by_sid:
+        if sid not in order:
+            order.append(sid)
+
+    exit_legs = [leg for sid in order for leg in by_sid[sid] if leg.action == "exit"]
+    entry_legs = [leg for sid in order for leg in by_sid[sid] if leg.action == "entry"]
+
+    for leg in exit_legs:
+        if remaining <= 0:
+            break
+        broker = brokers.get(leg.sleeve_id)
+        hold = holder_real_lots(broker, leg) if broker is not None else 0
+        take = min(remaining, hold, max(0, int(leg.lots or 0) or hold))
+        out[id(leg)] = take
+        remaining -= take
+
+    if not exit_legs:
+        for leg in entry_legs:
+            if remaining <= 0:
+                break
+            want = max(0, int(leg.lots or 0) or 1)
+            take = min(remaining, want)
+            out[id(leg)] = take
+            remaining -= take
+    return out
+
+
+def stamp_real_lots(broker: Any, leg: SleeveLeg, lots: int) -> None:
+    """Write allocated ``real_lots`` on the open position or the closed trade."""
+    lots = max(0, int(lots or 0))
+    if leg.action == "entry" and _open_matches(broker, leg):
+        broker.real_lots = lots
+        return
+    trade = _closed_trade(
+        broker, (leg.entry_bar_index, leg.entry_dt),
+        leg.exit_bar_index if leg.action == "exit" else None)
+    if trade is not None:
+        trade.real_lots = lots
+        if lots > 0:
+            trade.source = "real"
+        elif lots == 0:
+            trade.source = "paper"
+
+
+def mark_unallocated_paper(broker: Any, leg: SleeveLeg, seq: str) -> None:
+    """Capped-out leg: paper, 0 real lots, no leftover seq (#493)."""
+    stamp_real_lots(broker, leg, 0)
+    clear_seq(broker, leg, seq)
+    if leg.action == "entry" and _open_matches(broker, leg):
+        broker.real_lots = 0
+        broker.real_entry_price = 0
+        broker.real_entry_dt = ""
+        return
+    trade = _closed_trade(
+        broker, (leg.entry_bar_index, leg.entry_dt),
+        leg.exit_bar_index if leg.action == "exit" else None)
+    if trade is None:
+        return
+    trade.real_lots = 0
+    trade.source = "paper"
+    if leg.action == "entry":
+        trade.entry_order_seq = ""
+        trade.real_entry_price = 0
+        trade.real_entry_dt = ""
+    else:
+        trade.exit_order_seq = ""
+        trade.real_exit_price = 0
+        trade.real_exit_dt = ""
