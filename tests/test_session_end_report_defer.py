@@ -104,7 +104,7 @@ def _incident_trade(exit_bar_index: int = 12233) -> Trade:
 
 
 def _deal_row(seq: str, price: str) -> str:
-    """A type-D OnNewData row (empty field[0], seq at field[-1])."""
+    """A type-D OnNewData row (empty field[0], seq at field[47], SeqNo)."""
     f = [""] * 48
     f[1] = "TF"
     f[2] = "D"
@@ -115,7 +115,7 @@ def _deal_row(seq: str, price: str) -> str:
     f[20] = "1"
     f[23] = "20260807"
     f[24] = "13:43:17"
-    f[-1] = seq
+    f[47] = seq
     return ",".join(f)
 
 
