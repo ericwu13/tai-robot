@@ -22,7 +22,7 @@ _MASTER_DEAL_BYTES = (
     b'"ts": "2026-12-01T09:00:00+08:00", "seq_no": "2315600000099", '
     b'"execution_mode": "auto", "fill_price": 41005, "fill_qty": 1, '
     b'"fill_time": "2026-12-01 09:01:02", "price_source": "deal", '
-    b'"realized_net_pnl_twd": 0.0}\n'
+    b'"realized_net_pnl_twd": 0.0}' + os.linesep.encode("ascii")
 )
 
 
