@@ -56,31 +56,47 @@ def clear_reply_arrived() -> None:
 # 507 is the live SKOrderLib auth-timeout the gateway returns as
 # ``[507] 驗證逾時，請重新登入。`` (issue #483). 101 is a login-token
 # fault and 1109 is SK_ERROR_THERE_IS_NO_TOKEN; both also need a re-login.
+# 1038 is SK_ERROR_CERT_NOT_VERIFIED (issue #486). It stays out of
+# AUTH_EXPIRED_CODES so the first hit can re-read the certificate
+# in-process before the #484 restart path.
 SK_RETURN_CODE_NAMES = {
     0: "SK_SUCCESS",
     101: "SK_ERROR_LOGIN_TOKEN",
     507: "SK_ERROR_AUTH_TIMEOUT",
+    1038: "SK_ERROR_CERT_NOT_VERIFIED",
     1109: "SK_ERROR_THERE_IS_NO_TOKEN",
     2003: "SK_WARNING_LOGIN_ALREADY",
+    2005: "SK_WARNING_CERT_VERIFIED_ALREADY",
     9996: "SK_ERROR_UPDATE_API_REQUIRED",
 }
 
 AUTH_EXPIRED_CODES = frozenset({507, 101, 1109})
+CERT_NOT_VERIFIED_CODE = 1038
+CERT_VERIFY_OK_CODES = frozenset({0, 2005})
 
 
-def extract_auth_expired_code(value) -> int | None:
-    """Return an auth-expiry code, or None when ``value`` is not one.
+def cert_verify_succeeded(code) -> bool:
+    """True when ``ReadCertByID`` returned success or already-verified."""
+    if isinstance(code, bool) or code is None:
+        return False
+    try:
+        return int(code) in CERT_VERIFY_OK_CODES
+    except (TypeError, ValueError):
+        return False
 
-    Sync SKOrderLib returns are ints. Async OnOpenInterest / OnFutureRights
-    errors arrive as ``\"507, …\"`` or ``\"[507] …\"``. ``bool`` is rejected
-    because ``True`` is an ``int`` subclass. Success, ``2003``, the OI
-    markers ``001`` / ``##``, and a parseable position or rights row are
-    not auth expiry.
+
+def _extract_code_in(value, codes) -> int | None:
+    """Parse a SKOrderLib code that belongs to ``codes``.
+
+    Sync returns are ints. Async errors arrive as ``\"507, …\"`` or
+    ``\"[507] …\"``. ``bool`` is rejected because ``True`` is an ``int``
+    subclass. Success, ``2003``, the OI markers ``001`` / ``##``, and a
+    parseable position or rights row are not a match.
     """
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, int):
-        return value if value in AUTH_EXPIRED_CODES else None
+        return value if value in codes else None
     if not isinstance(value, str):
         return None
     text = value.strip()
@@ -107,9 +123,19 @@ def extract_auth_expired_code(value) -> int | None:
         number = int(token)
     except (TypeError, ValueError):
         return None
-    if number in AUTH_EXPIRED_CODES:
+    if number in codes:
         return number
     return None
+
+
+def extract_auth_expired_code(value) -> int | None:
+    """Return an auth-expiry code, or None when ``value`` is not one."""
+    return _extract_code_in(value, AUTH_EXPIRED_CODES)
+
+
+def extract_cert_not_verified_code(value) -> int | None:
+    """Return 1038 when ``value`` is cert-not-verified, else None."""
+    return _extract_code_in(value, frozenset({CERT_NOT_VERIFIED_CODE}))
 
 
 def format_return_code(code, lookup=None) -> str:

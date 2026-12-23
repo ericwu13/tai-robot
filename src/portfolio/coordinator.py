@@ -45,6 +45,7 @@ from .models import (
     SleeveSpec,
     SleeveStateSnapshot,
 )
+from .notices import OrderFailedNoticeGate
 from .overlay import (
     compute_causal_inv_vol_multipliers,
     compute_net_target,
@@ -374,6 +375,7 @@ class PortfolioCoordinator:
         self._executor_decline: tuple[str, str] | None = None
         # Key of the last order-failed notice; "" after an accepted order.
         self._decline_notified: str = ""
+        self._order_failed_gate = OrderFailedNoticeGate()
         # Per seq: the sleeve legs and account action of a sent order, for
         # its sent / fill / late-price notices. Memory only, bounded.
         self._order_notices: dict[str, dict[str, Any]] = {}
@@ -778,8 +780,9 @@ class PortfolioCoordinator:
     def _send_to_executor(self, intent: NetOrderIntent) -> tuple[str, bool]:
         """Call the executor once. ``(seq or "", simulate)``.
 
-        No seq posts one order-failed notice per distinct reason until an
-        order is accepted again: the rebalance retries every bar.
+        No seq posts the first order-failed notice immediately, then a
+        reminder every 15 minutes while the same reason repeats. An
+        accepted order clears that reminder state.
         """
         self._accept_as_fill = False
         self._executor_decline = None
@@ -790,6 +793,12 @@ class PortfolioCoordinator:
         self._executor_decline = None
         if res_seq:
             self._decline_notified = ""
+            gate = getattr(self, "_order_failed_gate", None)
+            if gate is not None:
+                try:
+                    gate.note_accepted()
+                except Exception:
+                    pass
             return str(res_seq), simulate
         self._guarded("order failed notice", self._notify_order_failed, intent, decline)
         return "", simulate
@@ -798,10 +807,27 @@ class PortfolioCoordinator:
         self, intent: NetOrderIntent, decline: tuple[str, str] | None,
     ) -> None:
         key, detail = decline or ("declined", "executor returned no order seq")
-        if key == self._decline_notified:
+        gate = getattr(self, "_order_failed_gate", None)
+        decision = None
+        if gate is not None:
+            try:
+                decision = gate.consider(key)
+            except Exception:
+                logger.warning(
+                    "[PORTFOLIO] order-failed reminder gate failed",
+                    exc_info=True)
+                decision = {"reminder": False, "count": 1}
+            if decision is None:
+                return
+        elif key == self._decline_notified:
             return
         payload = self._order_payload("order_failed", intent, "")
         payload["failure"] = detail
+        if decision is not None:
+            payload["reminder"] = bool(decision.get("reminder"))
+            payload["repeat_count"] = decision.get("count")
+            payload["first_at"] = decision.get("first_at")
+            payload["last_at"] = decision.get("last_at")
         legs: list = []
         try:
             legs = self._plan_legs(intent)[0]
@@ -810,6 +836,11 @@ class PortfolioCoordinator:
         payload["legs"] = self._leg_notes(intent, legs)
         if self._notify_order_event(payload):
             self._decline_notified = key
+            if gate is not None:
+                try:
+                    gate.mark_posted()
+                except Exception:
+                    pass
 
     def note_broker_loss(self, loss_today: int, *, day_key: str) -> bool:
         """Feed one broker loss reading into the guard.
