@@ -745,6 +745,9 @@ class TestRealFillAttribution:
         assert _status(trade) == "real"
 
     def test_netted_order_stamps_seq_without_price(self, tmp_path):
+        # #493 Option B: a 2-lot shared fill allocates 1 lot to each sleeve
+        # and stamps the broker fill price. The old "seq without price /
+        # missing" record was the double-count / under-count bug.
         sent: list[NetOrderIntent] = []
         coord = _coord(tmp_path, {"a": _ShortOnce(), "b": _ShortOnceB()},
                        real=("a", "b"), executor=_recorder(sent))
@@ -763,9 +766,10 @@ class TestRealFillAttribution:
             trade = _trades(coord.sleeves[sid])[-1]
             assert trade["entry_order_seq"] == entry_seq, sid
             assert trade["exit_order_seq"] == exit_seq, sid
-            assert trade["real_entry_price"] == 0 and trade["real_exit_price"] == 0, sid
-            # A real order without a price of its own: not a paper trade.
-            assert _status(trade) == "missing", sid
+            assert trade["real_lots"] == 1, sid
+            assert trade["real_entry_price"] == 39310 and trade["real_exit_price"] == 38898, sid
+            assert trade["source"] == "real", sid
+            assert _status(trade) == "real", sid
 
     def test_rejected_order_unstamps_and_the_resend_is_priced(self, tmp_path):
         sent: list[NetOrderIntent] = []
@@ -1240,8 +1244,10 @@ class TestSharedEntryStopReference:
         for sid in ("a", "b"):
             broker = coord.sleeves[sid].broker
             assert broker.effective_entry_price() == 39310, sid
-            # P&L records are unchanged: still a shared order without a price.
-            assert broker.real_entry_price == 0, sid
+            # #493: both sleeves received a filled lot, so each carries the
+            # broker fill. Stop level stays the deal price, as on master.
+            assert broker.real_entry_price == 39310, sid
+            assert broker.real_lots == 1, sid
             assert _session(coord.sleeves[sid])["broker"]["net_fill_price"] == 39310
 
     def test_first_deal_wins_and_estimates_never_count(self, tmp_path):
@@ -1252,6 +1258,7 @@ class TestSharedEntryStopReference:
         assert coord.sleeves["a"].broker.effective_entry_price() == 39300
 
     def test_exit_records_stay_missing(self, tmp_path):
+        # #493: a fully filled 2-lot shared order prices both sleeve trades.
         coord, sent, seq = self._shared(tmp_path)
         assert coord.note_seq_fill(seq, 39310, qty=2, now=_at(9, 46))
         coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
@@ -1261,7 +1268,8 @@ class TestSharedEntryStopReference:
             broker = coord.sleeves[sid].broker
             assert broker.net_fill_price == 0 and broker.effective_entry_price() == 0
             trade = _trades(coord.sleeves[sid])[-1]
-            assert trade["real_entry_price"] == 0 and _status(trade) == "missing"
+            assert trade["real_entry_price"] == 39310 and trade["real_exit_price"] == 38898
+            assert trade["real_lots"] == 1 and _status(trade) == "real"
             assert "net_fill_price" not in trade
 
     def test_netted_to_zero_sleeves_keep_the_sim_entry(self, tmp_path):

@@ -175,7 +175,68 @@ def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False
             _merge(combined, _bot_sessions(now, bot_dir, session_of, book))
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
-    return _cumulate(combined, current_session(now))
+    points = _cumulate(combined, current_session(now))
+    return _overlay_portfolio_real(now, base_dir, points, session_of)
+
+
+def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
+                            session_of) -> list[dict]:
+    """When portfolio state exists, fleet real lines come from ``real_trips``.
+
+    ``sim_*`` stays the sleeve-session sum. Each closed trip with
+    ``gross_pnl`` is bucketed by ``_SessionOf`` on ``exit_time`` so the
+    x-axis matches ``sim_*`` (Friday night stays on Friday's label).
+    Estimated trips go on ``real_est_*`` only.
+    """
+    try:
+        from scripts.dashboard import real_book
+        book = real_book.real_book(now, base_dir)
+    except Exception:  # noqa: BLE001 — a missing book keeps the sleeve sum
+        return points
+    if not book.get("available"):
+        return points
+    per: dict[str, dict[str, int]] = {}
+    for trip in book.get("trips") or []:
+        if trip.get("gross_pnl") is None:
+            continue
+        session = session_of(trip.get("exit_time"))
+        if session is None:
+            continue
+        row = per.setdefault(session, {"real_pnl": 0, "real_est_pnl": 0})
+        pnl = int(trip["gross_pnl"])
+        row["real_est_pnl"] += pnl
+        if not trip.get("estimated"):
+            row["real_pnl"] += pnl
+    by_session = {p["session"]: dict(p) for p in points}
+    current = current_session(now)
+    for session, row in per.items():
+        if session not in by_session:
+            blank = dict.fromkeys(_KEYS, 0)
+            by_session[session] = {
+                "session": session, "sim_cumulative": 0,
+                "real_cumulative": 0, "real_est_cumulative": 0,
+                **blank, "is_current": session == current,
+            }
+        by_session[session]["real_pnl"] = row["real_pnl"]
+        by_session[session]["real_est_pnl"] = row["real_est_pnl"]
+    for session, point in by_session.items():
+        if session not in per:
+            point["real_pnl"] = 0
+            point["real_est_pnl"] = 0
+    rebuilt = []
+    real = real_est = 0
+    sim = 0
+    for session in sorted(by_session):
+        point = by_session[session]
+        sim += int(point.get("sim_pnl") or 0)
+        real += int(point.get("real_pnl") or 0)
+        real_est += int(point.get("real_est_pnl") or 0)
+        point["sim_cumulative"] = sim
+        point["real_cumulative"] = real
+        point["real_est_cumulative"] = real_est
+        point["is_current"] = session == current
+        rebuilt.append(point)
+    return rebuilt
 
 
 def market_days(now: datetime, file_list: list[tuple[str, str]], since: str) -> list[dict]:

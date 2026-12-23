@@ -110,6 +110,13 @@ def is_real_order(trade: dict) -> bool:
     day-average exit price planted from GetFulfillReport;
     ``docs/real_order_signature.md`` is the log audit that clears those.
     """
+    lots = trade.get("real_lots")
+    if lots is not None and lots != "":
+        try:
+            if int(lots) <= 0:
+                return False
+        except (TypeError, ValueError):
+            pass
     if str(trade.get("source") or "") == "real":
         return True
     if (str(trade.get("entry_order_seq") or "").strip()
@@ -157,7 +164,13 @@ def classify(trade: dict, point_value: int) -> dict:
     entry = real_entry or sim_entry
     exit_ = real_exit or sim_exit
     sign = 1 if side == "LONG" else -1
-    qty = _int(trade.get("qty")) or 1
+    lots = trade.get("real_lots")
+    if lots is not None and lots != "":
+        qty = _int(lots)
+        if qty <= 0:
+            return out
+    else:
+        qty = _int(trade.get("qty")) or 1
     real_pnl = (exit_ - entry) * sign * qty * point_value
     out.update(status="real" if real_entry and real_exit else "estimated",
                real_pnl=real_pnl, slippage=real_pnl - _int(trade.get("pnl")))

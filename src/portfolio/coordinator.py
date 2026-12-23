@@ -55,12 +55,16 @@ from .overlay import (
 from .sleeve_fills import (
     LegBook,
     OrderLegs,
+    allocate_real_lots,
     apply_price,
     apply_stop_ref,
     clear_seq,
+    holder_real_lots,
     integer_weights,
+    mark_unallocated_paper,
     plan_order_legs,
     snapshot as leg_snapshot,
+    stamp_real_lots,
     stamp_seq,
 )
 
@@ -355,6 +359,8 @@ class PortfolioCoordinator:
         # Sleeves whose session-end close was a real trade: their report
         # waits for the real exit price (BacktestApp._session_end_exit_pending).
         self._session_end_report_pending: set[str] = set()
+        # Once-per-session portfolio real P&L line (#493). Restored below.
+        self._portfolio_real_pnl_report_key: str = ""
         self._halt_tick_noted: str | None = None
         # Set only when a STOP flatten is still unconfirmed at the fill timeout.
         self._pending_target_net: int | None = None
@@ -523,6 +529,8 @@ class PortfolioCoordinator:
         raw = self._read_state_file()
         if raw is None:
             return
+        self._portfolio_real_pnl_report_key = str(
+            raw.get("portfolio_real_pnl_report_key") or "")
         try:
             ov = raw.get("overlay")
             if isinstance(ov, dict):
@@ -1547,7 +1555,9 @@ class PortfolioCoordinator:
             self._book_realized(correction)
         if seg is self._fill_segment:
             self._avg_real_entry_price = new_avg
-        self._guarded("sleeve fill price", self._price_order_legs, seq, price, fill_dt, moment)
+        filled_qty = abs(int(fill.get("delta") or 0))
+        self._guarded("sleeve fill price", self._price_order_legs,
+                      seq, price, fill_dt, moment, filled_qty, True)
         self._append_late_fill_log(
             seq, price=price, qty=take, fill_time=_deal_time_text(fill_dt, moment),
             booked=booked, correction=correction,
@@ -1764,6 +1774,12 @@ class PortfolioCoordinator:
         else:
             self._guarded("sleeve attribution", self._attribute_order, intent, "")
         self._commit_book(intent, seq_no, moment)
+        if seq_no:
+            self._guarded(
+                "sleeve fill price", self._price_order_legs, seq_no,
+                int(intent.price_hint or 0), "", moment,
+                abs(int(intent.delta_qty)), True,
+            )
         return intent
 
     def _guarded(self, what: str, fn: Callable[..., Any], *args: Any) -> None:
@@ -1778,11 +1794,16 @@ class PortfolioCoordinator:
 
     def _real_brokers(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for sid, runner in self.sleeves.items():
-            spec = self._spec_by_id.get(sid)
-            if spec is not None and spec.enabled and spec.execution_mode == "real":
+        for spec in self.specs:
+            sid = spec.sleeve_id
+            runner = self.sleeves.get(sid)
+            if (runner is not None and spec.enabled
+                    and spec.execution_mode == "real"):
                 out[sid] = runner.broker
         return out
+
+    def _sleeve_order(self) -> list[str]:
+        return [spec.sleeve_id for spec in self.specs]
 
     def _fresh_leg_book(self) -> LegBook:
         """The book matches the sleeves only when both are flat; else unknown."""
@@ -1839,6 +1860,11 @@ class PortfolioCoordinator:
                 logger.warning("[PORTFOLIO] seq stamp failed %s: %s", leg.sleeve_id, exc)
                 continue
             if ok:
+                if leg.action == "exit":
+                    try:
+                        leg.hold_lots = holder_real_lots(runner.broker, leg)
+                    except Exception:
+                        leg.hold_lots = None
                 stamped.append(leg)
                 self._save_sleeve(runner)
             self._emit(
@@ -1851,37 +1877,71 @@ class PortfolioCoordinator:
         while len(self._order_legs) > 32:
             self._order_legs.pop(next(iter(self._order_legs)))
 
-    def _price_order_legs(self, seq: str, price: int, fill_dt: str, moment: datetime) -> None:
-        """The deal price goes on the order's exact leg. Shared legs keep only the
-        seq; an open shared entry leg takes it as its stop reference."""
+    def _price_order_legs(
+        self, seq: str, price: int, fill_dt: str, moment: datetime,
+        filled_qty: int | None = None, order_done: bool = False,
+    ) -> None:
+        """Allocate broker-filled lots, then stamp prices (#493).
+
+        ``filled_qty`` is the cumulative actual fill. Allocated legs get
+        the deal price; every still-open entry leg keeps the deal as its
+        stop reference. When the order is done, unallocated legs become
+        paper and lose the seq so ``real_pnl`` does not call them missing.
+        """
         rec = self._order_legs.get(str(seq or "").strip())
-        if rec is None or rec.priced or int(price or 0) <= 0:
+        if rec is None:
             return
+        if filled_qty is None:
+            filled_qty = rec.filled_qty
+        filled_qty = max(int(rec.filled_qty or 0), int(filled_qty or 0))
+        rec.filled_qty = filled_qty
+        rec.done = rec.done or bool(order_done)
+        brokers = self._real_brokers()
+        allocated = allocate_real_lots(
+            rec.legs, filled_qty, brokers, self._sleeve_order())
         when = _deal_time_text(fill_dt, moment)
+        px = int(price or 0)
         for leg in rec.legs:
             runner = self.sleeves.get(leg.sleeve_id)
             if runner is None:
                 continue
-            if not leg.exact:
+            lots = int(allocated.get(id(leg), 0) or 0)
+            if lots > 0:
                 try:
-                    if apply_stop_ref(runner.broker, leg, rec.seq, int(price)):
-                        self._emit("on_status", f"[PORTFOLIO] shared entry fill @{int(price)} "
-                                   f"seq={rec.seq} -> sleeve {leg.sleeve_id} stop reference")
-                        self._save_sleeve(runner)
+                    stamp_real_lots(runner.broker, leg, lots)
                 except Exception as exc:
-                    logger.warning("[PORTFOLIO] stop reference failed %s: %s", leg.sleeve_id, exc)
-                continue
-            try:
-                ok = apply_price(runner.broker, leg, rec.seq, int(price), when)
-            except Exception as exc:
-                logger.warning("[PORTFOLIO] fill price failed %s: %s", leg.sleeve_id, exc)
-                continue
-            rec.priced = rec.priced or ok
-            self._emit(
-                "on_status",
-                f"[PORTFOLIO] real {leg.action} fill @{int(price)} seq={rec.seq} "
-                f"-> sleeve {leg.sleeve_id}" + ("" if ok else " not written"),
-            )
+                    logger.warning("[PORTFOLIO] real_lots stamp failed %s: %s",
+                                   leg.sleeve_id, exc)
+            if lots > 0 and px > 0:
+                try:
+                    ok = apply_price(runner.broker, leg, rec.seq, px, when)
+                except Exception as exc:
+                    logger.warning("[PORTFOLIO] fill price failed %s: %s",
+                                   leg.sleeve_id, exc)
+                    ok = False
+                rec.priced = rec.priced or ok
+                self._emit(
+                    "on_status",
+                    f"[PORTFOLIO] real {leg.action} fill @{px} seq={rec.seq} "
+                    f"-> sleeve {leg.sleeve_id} x{lots}"
+                    + ("" if ok else " not written"),
+                )
+            if leg.action == "entry" and px > 0:
+                try:
+                    if apply_stop_ref(runner.broker, leg, rec.seq, px):
+                        self._emit(
+                            "on_status",
+                            f"[PORTFOLIO] entry fill @{px} seq={rec.seq} "
+                            f"-> sleeve {leg.sleeve_id} stop reference")
+                except Exception as exc:
+                    logger.warning("[PORTFOLIO] stop reference failed %s: %s",
+                                   leg.sleeve_id, exc)
+            if rec.done and lots <= 0:
+                try:
+                    mark_unallocated_paper(runner.broker, leg, rec.seq)
+                except Exception as exc:
+                    logger.warning("[PORTFOLIO] paper mark failed %s: %s",
+                                   leg.sleeve_id, exc)
             self._save_sleeve(runner)
 
     def _unwind_order_legs(self, seq: str) -> None:
@@ -1948,6 +2008,8 @@ class PortfolioCoordinator:
         for sid, runner in self.sleeves.items():
             self._guarded(f"sleeve {sid} session-end report",
                           self._session_end_report, sid, runner, moment)
+        self._guarded("portfolio real P&L report",
+                      self._portfolio_real_pnl_report, moment)
 
     def _session_end_report(self, sid: str, runner, moment: datetime) -> None:
         if runner.state != LiveState.RUNNING:
@@ -1974,6 +2036,62 @@ class PortfolioCoordinator:
             return
         self._session_end_report_pending.discard(sid)
         runner._generate_daily_report(now=moment)
+
+    def _live_base_dir(self) -> str:
+        for runner in self.sleeves.values():
+            bot_dir = str(getattr(runner, "bot_dir", "") or "")
+            if bot_dir:
+                return os.path.dirname(bot_dir)
+        return ""
+
+    def _portfolio_real_pnl_report(self, moment: datetime) -> None:
+        """One portfolio-level real P&L line per session, from ``real_trips``."""
+        if self._sleeves_unrestored:
+            return
+        mins = session_end_flatten_due(moment, self.risk_cfg.symbol)
+        if mins is None:
+            return
+        if ((self._pending_order is not None or self.guard.fill_pending)
+                and mins > _SESSION_END_REPORT_MIN_MINUTES):
+            return
+        key = self._session_end_marker(moment).replace("|flatten", "|real_pnl")
+        if key == self._portfolio_real_pnl_report_key:
+            return
+        live = self._live_base_dir()
+        if not live:
+            return
+        try:
+            from scripts.dashboard import real_book
+            aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=_TZ_TPE)
+            book = real_book.real_book(aware, live)
+        except Exception:
+            logger.warning("[PORTFOLIO] real P&L report read failed", exc_info=True)
+            return
+        if not book.get("available"):
+            return
+        today = book.get("today") or {}
+        period = book.get("period") or {}
+        line = (
+            "[PORTFOLIO] 實單損益 Real P&L · "
+            f"今日 today gross {int(today.get('gross_pnl') or 0):+,} "
+            f"net {float(today.get('net_pnl') or 0):+,.0f} · "
+            f"累計 period gross {int(period.get('gross_pnl') or 0):+,} "
+            f"net {float(period.get('net_pnl') or 0):+,.0f}"
+        )
+        self._emit("on_status", line)
+        notify = self._discord_notify
+        if callable(notify):
+            try:
+                notify(line)
+            except TypeError:
+                try:
+                    notify(line)
+                except Exception:
+                    logger.warning("[PORTFOLIO] real P&L Discord failed", exc_info=True)
+            except Exception:
+                logger.warning("[PORTFOLIO] real P&L Discord failed", exc_info=True)
+        self._portfolio_real_pnl_report_key = key
+        self.persist_state(now=moment)
 
     def flatten_session_end_after_resume(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Session-end flatten right after resume. Halted books send nothing."""
@@ -2079,7 +2197,8 @@ class PortfolioCoordinator:
             price_source=source, fill_dt=fill_dt,
         )
         self._guarded("sleeve fill price", self._price_order_legs,
-                      seq, int(fill_price or 0), fill_dt, moment)
+                      seq, int(fill_price or 0), fill_dt, moment,
+                      filled + take, done)
         if not done:
             pending["filled"] = filled + take
             self._pending_order = pending
@@ -2172,12 +2291,17 @@ class PortfolioCoordinator:
         if pending is None or seq != pending["seq"]:
             return False
         self._pending_order = None
-        if int(pending.get("filled") or 0) <= 0:
+        filled_qty = int(pending.get("filled") or 0)
+        if filled_qty <= 0:
             self._guarded("sleeve seq unwind", self._unwind_order_legs, seq)
-        if int(pending.get("filled") or 0) > 0:
+        if filled_qty > 0:
             self._pending_target_net = None
             self._finish_fill_guard(pending["action"])
             self._note_late_fill_settled(seq)
+            self._guarded(
+                "sleeve fill price", self._price_order_legs, seq,
+                0, "", _now_tpe(now), filled_qty, True,
+            )
             self._emit(
                 "on_status",
                 f"[PORTFOLIO] seq={seq} partial fill {int(pending['filled'])}/"
@@ -2305,6 +2429,7 @@ class PortfolioCoordinator:
             if not self.oi_reply_confirms(reply_gen):
                 return None
             remainder = int(pending["target"]) - int(self.current_real_net_qty)
+            filled_qty = abs(int(pending["intent"].delta_qty))
             self._commit_book(
                 pending["intent"], pending["seq"], moment,
                 fill_price=int(pending["price"] or 0),
@@ -2312,6 +2437,11 @@ class PortfolioCoordinator:
                 price_source="estimate",
             )
             self._finish_fill_guard(pending["action"])
+            # Qty is known; the deal price may still arrive via note_late_deal.
+            self._guarded(
+                "sleeve fill price", self._price_order_legs, pending["seq"],
+                0, "", moment, filled_qty, True,
+            )
             if reply_gen is not None:
                 self.note_book_change(reply_gen)
             self._maybe_lift_timeout_halt(moment)
@@ -2594,6 +2724,8 @@ class PortfolioCoordinator:
         if self._pending_target_net is not None:
             payload["pending_target_net"] = int(self._pending_target_net)
         payload["avg_real_entry_price"] = float(self._avg_real_entry_price)
+        payload["portfolio_real_pnl_report_key"] = str(
+            self._portfolio_real_pnl_report_key or "")
         payload["app_version"] = str(getattr(self, "app_version", "") or "")
         payload["git_commit"] = str(getattr(self, "git_commit", "") or "")
         payload["started_at"] = str(getattr(self, "started_at", "") or "")

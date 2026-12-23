@@ -924,6 +924,25 @@ def portfolio_discord_alert(discord, msg: str, priority: bool = False) -> None:
     discord.notify(msg, priority=priority)
 
 
+def post_portfolio_real_pnl_report(coord, *, notifier, log, now=None) -> None:
+    """One portfolio-level real P&L line from ``real_trips``. Never raises.
+
+    Session-end posts this once (the coordinator latches the session key).
+    Sleeve daily reports stay per sleeve and do not repeat this line.
+    """
+    try:
+        moment = now
+        poster = getattr(coord, "_portfolio_real_pnl_report", None)
+        if callable(poster) and moment is not None:
+            poster(moment)
+            return
+        if callable(poster):
+            from src.portfolio.coordinator import _now_tpe
+            poster(_now_tpe(None))
+    except Exception as exc:
+        log(f"[PORTFOLIO] real P&L report failed: [{type(exc).__name__}] {exc}")
+
+
 def post_portfolio_daily_report(runner, report: dict, *, notifier, log) -> None:
     """A sleeve's daily report: the log line and Discord post of the per-bot
     ``_on_live_daily_report`` (not its evolution hook). Never raises.
@@ -1850,6 +1869,8 @@ def _run_live_single_skcom(
                 # As the per-bot status poll: session-end close, then its
                 # report. Runs after a raise too; never raises itself.
                 coord.maybe_session_end_reports()
+                post_portfolio_real_pnl_report(
+                    coord, notifier=rb._discord, log=rb._log)
             finally:
                 # Then the TAIFEX margin cache, as the per-bot poll does.
                 portfolio_margin_sync(app, rb._log)

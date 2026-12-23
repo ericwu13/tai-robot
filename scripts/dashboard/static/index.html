@@ -2932,6 +2932,15 @@ const App = {
         || a.id.localeCompare(b.id, "zh-Hant"));
   },
 
+  fleetRealPnl(bots) {
+    // Account-wide broker truth when the portfolio book is available;
+    // table filters must not change this tile. Single-bot installs fall
+    // back to the per-bot real totals.
+    if (this.book && this.book.available && this.book.period)
+      return this.book.period.gross_pnl || 0;
+    return bots.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0);
+  },
+
   renderFleet() {
     const bots = this.visibleBots();
     const live = bots.filter((b) => ["RUNNING", "LAGGING"].includes(b.state)).length;
@@ -2939,6 +2948,7 @@ const App = {
     const holding = bots.filter((b) => b.position).length;
     const sum = (k) => bots.reduce((a, b) => a + (b[k] || 0), 0);
     const unreal = bots.reduce((a, b) => a + ((b.position && b.position.unrealized) || 0), 0);
+    const bookReal = this.book && this.book.available && this.book.period;
     $("tiles").replaceChildren(
       tile(t("state.running"), `${live} / ${bots.length}`),
       tile(t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
@@ -2947,9 +2957,9 @@ const App = {
       tile(t("tile.unreal_pnl"), money(unreal)),
       tile(t("col.day"), money(sum("pnl_today"))),
       tile(t("tile.sim_pnl"), money(sum("pnl_total"))),
-      ...(bots.some((b) => b.real && b.real.trades)
+      ...((bookReal || bots.some((b) => b.real && b.real.trades))
         ? [tile(t("tile.real_pnl"), el("div", null,
-            money(bots.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0)),
+            money(this.fleetRealPnl(bots)),
             el("div", { class: "sub" }, t("real.fees"))))]
         : []),
     );
