@@ -5595,9 +5595,13 @@ class BacktestApp:
                     cert_ok = self._verify_order_cert("startup", user_id)
                     _broker.get_user_account()
                     cert_code = getattr(self, "_last_cert_code", None)
-                    if cert_ok:
+                    if cert_ok and not getattr(
+                            self, "_cert_sign_reread_pending", False):
                         _log("委託服務初始化 Order service initialized "
                              f"(cert verified, ReadCertByID={cert_code})")
+                    elif cert_ok:
+                        _log("委託服務初始化 Order service initialized "
+                             f"(ReadCertByID={cert_code}; waiting for Order.log sign result)")
                     else:
                         _log("委託服務初始化 Order service initialized "
                              f"(cert not verified, ReadCertByID={cert_code})")
@@ -12711,6 +12715,7 @@ class BacktestApp:
         self._cert_sign_gen = int(getattr(self, "_cert_sign_gen", 0) or 0) + 1
         gen = self._cert_sign_gen
         self._last_sign_result = "unknown"
+        self._cert_sign_reread_pending = False
         if not user_id:
             self._last_cert_code = None
             try:
@@ -12762,19 +12767,24 @@ class BacktestApp:
                     pass
                 self._activate_cert_sign_gate(source)
                 return False
-            if sign == "unknown" and self._can_reread_sign_log(log_dir):
+            if sign == "unknown" and self._can_reread_sign_log(log_dir, day):
+                self._cert_sign_reread_pending = True
                 self._schedule_sign_reread(
                     gen, source, log_dir, day, order_offset, 1)
             elif sign == "ok":
+                self._cert_sign_reread_pending = False
                 self._clear_cert_sign_gate_on_ok()
             else:
+                self._cert_sign_reread_pending = False
                 try:
                     _log("[CERT] sign result not in Order.log; "
                          "using ReadCertByID code")
                 except Exception:
                     pass
+        else:
+            self._cert_sign_reread_pending = False
         try:
-            if ok:
+            if ok and not getattr(self, "_cert_sign_reread_pending", False):
                 _log(f"[CERT] ReadCertByID {source} returned {text} — cert verified")
             else:
                 _log(f"[CERT] ReadCertByID {source} returned {text}")
@@ -12792,17 +12802,19 @@ class BacktestApp:
         except Exception:
             return "unknown"
 
-    def _can_reread_sign_log(self, log_dir: str) -> bool:
+    def _can_reread_sign_log(self, log_dir: str, day: str = "") -> bool:
         root = getattr(self, "root", None)
         after = getattr(root, "after", None)
         if not callable(after):
             return False
         try:
-            if log_dir and os.path.isdir(log_dir):
-                return True
+            if not log_dir or not day:
+                return False
+            # A missing file is master's unknown path. Re-read only when
+            # SKCOM has already created today's Order.log.
+            return os.path.isfile(_skcom_sign_log.order_log_path(log_dir, day))
         except Exception:
-            pass
-        return sys.platform == "win32"
+            return False
 
     def _schedule_sign_reread(self, gen: int, source: str, log_dir: str,
                               day: str, offset: int, attempt: int) -> None:
@@ -12831,6 +12843,7 @@ class BacktestApp:
                     gen, source, log_dir, day, offset, attempt + 1)
                 return
             self._last_sign_result = sign
+            self._cert_sign_reread_pending = False
             if sign == "failed":
                 try:
                     _log(f"[CERT] {source} signing failed (Order.log)")
@@ -12840,10 +12853,15 @@ class BacktestApp:
                 return
             if sign == "ok":
                 self._clear_cert_sign_gate_on_ok()
+                try:
+                    _log(f"[CERT] ReadCertByID {source} — cert verified")
+                except Exception:
+                    pass
                 return
             try:
                 _log("[CERT] sign result not in Order.log; "
                      "using ReadCertByID code")
+                _log(f"[CERT] ReadCertByID {source} — cert verified")
             except Exception:
                 pass
         except Exception:
@@ -12883,6 +12901,11 @@ class BacktestApp:
             return
         if getattr(self, "_cert_sign_failed_alerted", False):
             return
+        discord = _discord
+        if discord is None or not getattr(discord, "enabled", False):
+            return
+        # Position is read only when the alert is actually sent, after deploy
+        # has created the runner.
         msg = self._cert_sign_failed_alert_text()
         if not getattr(self, "_cert_sign_failed_logged", False):
             self._cert_sign_failed_logged = True
@@ -12890,12 +12913,6 @@ class BacktestApp:
                 _log(f"[CERT] {msg}")
             except Exception:
                 pass
-        discord = _discord
-        if discord is None:
-            return
-        if not getattr(discord, "enabled", False):
-            self._cert_sign_failed_alerted = True
-            return
         try:
             discord.notify(msg, priority=True)
         except Exception as exc:
@@ -13009,11 +13026,7 @@ class BacktestApp:
             except Exception:
                 pass
         discord = _discord
-        if discord is None:
-            return
-        if not getattr(discord, "enabled", False):
-            self._token_renewal_failed_alerted = True
-            self._token_renewal_failed_pending = False
+        if discord is None or not getattr(discord, "enabled", False):
             return
         try:
             discord.notify(msg, priority=True)

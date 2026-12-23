@@ -217,18 +217,32 @@ def test_startup_sign_fail_alert_waits_until_discord_exists(tmp_path, monkeypatc
     app, _calls, logged, _discord = _login_with_sign(
         monkeypatch, log_dir, SIGN_JSON_ERROR + "\n")
     monkeypatch.setattr(rb, "_discord", None)
+    app._live_runner = None
     app._do_login(LOGIN_ID, "pw")
     assert app._cert_sign_failed is True
     assert getattr(app, "_cert_sign_failed_alerted", False) is False
+    assert rb._discord is None
     assert "signing failed (Order.log)" in "\n".join(logged)
+    assert "open real position:" not in "\n".join(logged)
 
     discord = _Discord()
     monkeypatch.setattr(rb, "_discord", discord)
+    app._live_runner = SimpleNamespace(
+        broker=SimpleNamespace(position_size=1),
+    )
+    app._portfolio_coord = None
+    app._trading_guard = TradingGuard()
+    app._fill_poller = FillPoller(app._trading_guard, timeout=10.0)
+    assert holding_open_position(app) is True
+
     app._flush_cert_sign_failed_alert()
     notes = _priority_notes(discord)
     assert len(notes) == 1
     assert "signing failed" in notes[0]
+    assert "open real position: yes" in notes[0]
     assert app._cert_sign_failed_alerted is True
+
+    app._check_skcom_sign_health()
     app._flush_cert_sign_failed_alert()
     app._activate_cert_sign_gate("startup")
     assert len(_priority_notes(discord)) == 1
@@ -298,11 +312,14 @@ def test_pre_offset_failure_lines_are_ignored(tmp_path, monkeypatch):
 def test_late_flushed_sign_failure_picked_up_by_after(tmp_path, monkeypatch):
     log_dir = str(tmp_path / "CapitalLog_Backtest")
     os.makedirs(log_dir)
+    # File exists, but the sign line is flushed only after ReadCertByID.
+    open(_order_path(log_dir), "ab").close()
     root = _AfterRoot()
     app, _calls, logged, discord = _login_with_sign(
         monkeypatch, log_dir, None, root=root)
     app._do_login(LOGIN_ID, "pw")
     assert getattr(app, "_cert_sign_failed", False) is False
+    assert "cert verified" not in "\n".join(logged)
     _write_cp950(_order_path(log_dir), SIGN_JSON_ERROR + "\n")
     assert root.run_sign_rereads() >= 1
     assert app._cert_sign_failed is True
@@ -311,11 +328,13 @@ def test_late_flushed_sign_failure_picked_up_by_after(tmp_path, monkeypatch):
     assert len(notes) == 1
     text = "\n".join(logged)
     assert "signing failed (Order.log)" in text
+    assert "cert verified" not in text
 
 
 def test_stale_after_callback_does_not_clobber_newer_verify(tmp_path, monkeypatch):
     log_dir = str(tmp_path / "CapitalLog_Backtest")
     os.makedirs(log_dir)
+    open(_order_path(log_dir), "ab").close()
     root = _AfterRoot()
     _install_com(monkeypatch, cert=0)
     app = _ready_live_app()
