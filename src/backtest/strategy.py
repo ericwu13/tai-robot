@@ -49,11 +49,20 @@ class BacktestStrategy(ABC):
     # must be larger than and an exact multiple of the primary interval.
     htf_intervals: list[int] = []
 
-    # Runtime fields persisted across a restart. Empty means nothing is
-    # saved: constructor knobs (``slow``, ``atr_stop_mult``, ``sl_offset``,
-    # ``cooldown_bars``) stay out unless a subclass names them here, and
-    # even then ``restore_state`` refuses a constructor parameter.
+    # Runtime fields persisted across a restart. A subclass that sets
+    # STATE_FIELDS persists only those names. Empty STATE_FIELDS falls
+    # back to IMPLICIT_STATE_FIELDS so a class that latches ``stop_points``
+    # on entry keeps that distance across a mid-position restart.
+    # Constructor knobs (``slow``, ``atr_stop_mult``, ``sl_offset``,
+    # ``cooldown_bars``) stay out unless a subclass names them in
+    # STATE_FIELDS, and even then ``restore_state`` refuses a constructor
+    # parameter.
     STATE_FIELDS: tuple[str, ...] = ()
+    IMPLICIT_STATE_FIELDS: tuple[str, ...] = ("stop_points",)
+
+    def _effective_state_fields(self) -> tuple[str, ...]:
+        """Declared ``STATE_FIELDS``, or ``IMPLICIT_STATE_FIELDS`` when none."""
+        return self.STATE_FIELDS if self.STATE_FIELDS else self.IMPLICIT_STATE_FIELDS
 
     @abstractmethod
     def on_bar(self, bar: Bar, data_store: DataStore, broker: BrokerContext) -> None:
@@ -77,15 +86,15 @@ class BacktestStrategy(ABC):
         return self.__class__.__name__
 
     def get_state(self) -> dict:
-        """JSON-serializable runtime state for the names in ``STATE_FIELDS``.
+        """JSON-serializable runtime state for the effective field names.
 
         ``OrderSide`` values are encoded as ``{"__enum__": "OrderSide",
-        "value": ...}``. Constructor parameters are omitted. The base
-        class declares no fields and returns ``{}``.
+        "value": ...}``. Constructor parameters are omitted. With empty
+        ``STATE_FIELDS``, only ``IMPLICIT_STATE_FIELDS`` are considered.
         """
         blocked = _constructor_param_names(type(self))
         out: dict = {}
-        for name in self.STATE_FIELDS:
+        for name in self._effective_state_fields():
             if name in blocked or not hasattr(self, name):
                 continue
             value = getattr(self, name)
@@ -96,14 +105,14 @@ class BacktestStrategy(ABC):
         return out
 
     def restore_state(self, state: dict | None) -> None:
-        """Set ``STATE_FIELDS`` from ``get_state``.
+        """Set the effective state fields from ``get_state``.
 
         Every other key is ignored. A constructor parameter is never set,
         even when it is listed in ``STATE_FIELDS``.
         """
         if not isinstance(state, dict):
             return
-        allowed = set(self.STATE_FIELDS)
+        allowed = set(self._effective_state_fields())
         blocked = _constructor_param_names(type(self))
         for name, value in state.items():
             if name not in allowed or name in blocked:
