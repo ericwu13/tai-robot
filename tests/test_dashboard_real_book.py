@@ -112,11 +112,15 @@ def _book(tmp_path, *, orders=ORDERS_1209, state_extra=None, sessions=True):
 @pytest.fixture(autouse=True)
 def _fresh_caches():
     real_book._orders_cache.clear()
+    real_book._full_book_cache.clear()
     snapshot._stat_cache.clear()
     sleeve_book._STAT_CACHE.clear()
     real_trips._trading_date_memo.clear()
+    real_trips._pre_cutover_cache.clear()
     yield
     real_trips._trading_date_memo.clear()
+    real_trips._pre_cutover_cache.clear()
+    real_book._full_book_cache.clear()
 
 
 def _legs(row):
@@ -360,6 +364,7 @@ def book_server(tmp_path, monkeypatch):
     def start(base):
         monkeypatch.setattr(server.DashboardHandler, "base_dir", str(base))
         monkeypatch.setattr(server.DashboardHandler, "cache", server._Cache(0))
+        monkeypatch.setattr(server, "now_tpe", lambda: NOW)
         srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.DashboardHandler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         servers.append(srv)
@@ -410,12 +415,14 @@ def test_page_polls_the_book_with_the_fleet_and_links_sleeves():
                 encoding="utf-8").read()
     assert 'id="rb-box"' in html
     refresh = html[html.index("async refreshFleet()"):html.index("renderHeader() {")]
-    assert '"/api/portfolio"' in refresh
+    assert "this.refreshBook()" in refresh
+    book = html[html.index("portfolioUrl(offset)"):html.index("async refreshFleet()")]
+    assert "/api/portfolio?range=" in book
     render = html[html.index("renderBook() {"):html.index("newsQuery() {")]
     assert "this.open(" in render and "rb.hedge ?" in render
     assert "filter(Boolean)" in render
     assert "rb-trips" in html and "rb-orders-detail" in html
-    assert 'getJson("/api/portfolio").catch(' in refresh     # optional: no banner
+    assert "this.refreshBook().catch(" in refresh     # optional: no banner
 
 
 def _trips(got):

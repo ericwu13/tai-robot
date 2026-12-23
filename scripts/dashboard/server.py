@@ -6,9 +6,13 @@
 Serves one page plus two JSON endpoints built from ``snapshot``:
 
     GET /api/fleet               every bot under data/live
-    GET /api/portfolio           實單帳本: the coordinator's account net, guard
+    GET /api/portfolio[?range=today|7d|30d|all][&offset=N][&limit=N]
+                                 實單帳本: the coordinator's account net, guard
                                  and broker orders joined to sleeve legs
-                                 (available: false on a per-bot install)
+                                 (available: false on a per-bot install).
+                                 Default range is 7d; trips/days/orders are
+                                 cut to that TAIFEX window. period stays
+                                 all-time. range=all pages trips (limit 50).
     GET /api/account             futures equity and available balance from
                                  the last valid GetFutureRights snapshot
     GET /api/bot?id=<dir>        one bot: trades, decisions, log, regime
@@ -59,6 +63,7 @@ header names something else (DNS rebinding).
 from __future__ import annotations
 
 import argparse
+import gzip
 import ipaddress
 import json
 import os
@@ -213,12 +218,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status: int, body: bytes, ctype: str) -> None:
+        encoding = None
+        accept = ""
+        try:
+            accept = self.headers.get("Accept-Encoding") or ""
+        except Exception:  # noqa: BLE001 — a stub handler may lack headers
+            accept = ""
+        if (ctype.startswith("application/json") and "gzip" in accept
+                and len(body) >= 512):
+            body = gzip.compress(body, compresslevel=6)
+            encoding = "gzip"
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
         self.wfile.write(body)
 
@@ -323,8 +341,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     }}))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/portfolio":
-                body = self.cache.get("portfolio", lambda: _json(
-                    real_book.real_book(now_tpe(), self.base_dir)))
+                book_range, offset, limit = real_book.parse_portfolio_query(query)
+                limit_key = "" if limit is None else str(limit)
+                cache_key = f"portfolio:{book_range}:{offset}:{limit_key}"
+                body = self.cache.get(cache_key, lambda rng=book_range, off=offset, lim=limit: _json(
+                    real_book.real_book(
+                        now_tpe(), self.base_dir,
+                        book_range=rng, offset=off, limit=lim)))
                 self._send(200, body, "application/json; charset=utf-8")
             elif url.path == "/api/account":
                 body = self.cache.get("account", lambda: _json(

@@ -40,9 +40,10 @@ that flips the sign does both, so it is not flagged. Free text (``reason``,
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from scripts.dashboard import fileio, real_trips, snapshot
 from src.live.trading_guard import trading_day_key
@@ -51,9 +52,15 @@ from src.utils.sleeve_book import BookCache, _qty, _shown_avg
 STATE_NAME = "portfolio_state.json"      # coordinator.STATE_FILENAME
 ORDERS_NAME = "net_orders.jsonl"         # coordinator.NET_ORDERS_FILENAME
 _TEXT_CAP = 200
+BOOK_RANGES = ("today", "7d", "30d", "all")
+HTTP_DEFAULT_RANGE = "7d"
+ALL_PAGE_LIMIT = 50
 
 # path key -> (st_mtime_ns, st_size, parsed records, skipped lines)
 _orders_cache: dict[str, tuple[int, int, list[dict], int]] = {}
+# signature -> full unfiltered book (range slicing happens per request)
+_full_book_cache: dict[tuple, dict] = {}
+_FULL_BOOK_CACHE_CAP = 8
 
 
 def _state_candidates(base_dir: str) -> list[str]:
@@ -380,22 +387,204 @@ def _account(state: dict, now: datetime) -> dict:
     }
 
 
-def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) -> dict:
-    """The 實單帳本 payload. ``available`` is False on a per-bot install."""
+def _parse_int(raw, default: int) -> int:
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_portfolio_query(query: dict) -> tuple[str, int, int | None]:
+    """``(range, offset, limit)`` for ``GET /api/portfolio``.
+
+    Unknown ranges fall back to ``7d``. Negative or non-integer offset
+    becomes 0. ``range=all`` defaults to 50 rows; a non-positive limit
+    there also becomes 50. Other ranges leave ``limit`` unset unless the
+    caller asked for a positive page size.
+    """
+    raw_range = (query.get("range") or [HTTP_DEFAULT_RANGE])[0]
+    book_range = raw_range if raw_range in BOOK_RANGES else HTTP_DEFAULT_RANGE
+    offset = _parse_int((query.get("offset") or ["0"])[0], 0)
+    if offset < 0:
+        offset = 0
+    limit_vals = query.get("limit")
+    if book_range == "all":
+        if not limit_vals:
+            limit = ALL_PAGE_LIMIT
+        else:
+            limit = _parse_int(limit_vals[0], ALL_PAGE_LIMIT)
+            if limit <= 0:
+                limit = ALL_PAGE_LIMIT
+    elif not limit_vals:
+        limit = None
+    else:
+        limit = _parse_int(limit_vals[0], 0)
+        if limit <= 0:
+            limit = None
+    return book_range, offset, limit
+
+
+def shift_iso_day(iso: str, delta: int) -> str:
+    try:
+        day = datetime.strptime(iso, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return (day + timedelta(days=delta)).strftime("%Y-%m-%d")
+
+
+def book_range_bounds(current: str, book_range: str) -> tuple[str, str] | None:
+    """TAIFEX trading-day window matching the page's ``bookRangeBounds``."""
+    if book_range == "all" or not current:
+        return None
+    if book_range == "today":
+        return current, current
+    start = shift_iso_day(current, -29 if book_range == "30d" else -6)
+    return start, current
+
+
+def _day_in_bounds(day: str, bounds: tuple[str, str] | None) -> bool:
+    if bounds is None:
+        return True
+    start, end = bounds
+    return bool(day) and start <= day <= end
+
+
+def _order_trading_day(row: dict) -> str:
+    when = snapshot.parse_tpe(row.get("time"))
+    return real_trips.taifex_trading_date(when) if when is not None else ""
+
+
+def _file_stat(path: str) -> tuple[int, int]:
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return 0, 0
+
+
+def _book_revision(orders_path: str, state_path: str, sessions: tuple) -> tuple[str, int]:
+    orders_mtime, orders_size = _file_stat(orders_path)
+    state_mtime, state_size = _file_stat(state_path)
+    digest = hashlib.sha256()
+    digest.update(f"{orders_mtime}:{orders_size}:{state_mtime}:{state_size}".encode())
+    for path, mtime_ns, size in sessions:
+        digest.update(f"|{path}:{mtime_ns}:{size}".encode())
+    return digest.hexdigest()[:16], orders_mtime
+
+
+def _copy_book(payload: dict) -> dict:
+    out = dict(payload)
+    for key in ("orders", "trips", "days"):
+        rows = payload.get(key)
+        if isinstance(rows, list):
+            out[key] = [dict(row) if isinstance(row, dict) else row for row in rows]
+    for key in ("today", "period", "history", "guard", "open_episode"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            out[key] = dict(value)
+    return out
+
+
+def _page_trips(trips: list[dict], offset: int, limit: int | None) -> tuple[list[dict], bool]:
+    if offset < 0:
+        offset = 0
+    if limit is None:
+        return trips[offset:], False
+    page = trips[offset:offset + limit]
+    return page, offset + len(page) < len(trips)
+
+
+def apply_book_range(payload: dict, *, book_range: str, offset: int = 0,
+                     limit: int | None = None) -> dict:
+    """Filter trips/days/orders; keep all-time ``period`` and ``today``."""
+    out = _copy_book(payload)
+    current = str(out.get("current_trading_day") or out.get("trading_day_key") or "")
+    bounds = book_range_bounds(current, book_range)
+    trips = [row for row in (out.get("trips") or [])
+             if _day_in_bounds(str(row.get("trading_day") or ""), bounds)]
+    days = [row for row in (out.get("days") or [])
+            if _day_in_bounds(str(row.get("trading_day") or ""), bounds)]
+    orders = [row for row in (out.get("orders") or [])
+              if _day_in_bounds(_order_trading_day(row), bounds)]
+    trips_total = len(trips)
+    page, has_more = _page_trips(trips, offset, limit)
+    out["trips"] = page
+    out["days"] = days
+    out["orders"] = orders
+    out["range"] = book_range
+    out["offset"] = offset
+    out["limit"] = limit if limit is not None else trips_total
+    out["trips_total"] = trips_total
+    out["has_more"] = has_more
+    return out
+
+
+def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None,
+              book_range: str | None = None, offset: int = 0,
+              limit: int | None = None) -> dict:
+    """The 實單帳本 payload. ``available`` is False on a per-bot install.
+
+    ``book_range`` omitted keeps the full history (direct callers / tests).
+    The HTTP handler always passes a range; ``7d`` is the page default.
+    """
     status, path, state = find_state(base_dir, book)
     if state is None:
         return {"available": False, "status": status}
     orders_path = os.path.join(os.path.dirname(path), ORDERS_NAME)
+    sessions = real_trips.session_stat_signature(base_dir)
+    day_start = snapshot.trading_day_start(now)
+    cache_key = (
+        os.path.abspath(os.path.normpath(base_dir)),
+        trading_day_key(now),
+        real_trips.taifex_trading_date(now),
+        day_start.strftime("%Y-%m-%d %H:%M"),
+        path,
+        _file_stat(path),
+        orders_path,
+        _file_stat(orders_path),
+        sessions,
+    )
+    cached = _full_book_cache.get(cache_key)
+    if cached is None:
+        cached = _build_full_book(
+            now, base_dir, status, path, state, orders_path, day_start, sessions)
+        if len(_full_book_cache) >= _FULL_BOOK_CACHE_CAP:
+            _full_book_cache.clear()
+        _full_book_cache[cache_key] = cached
+    payload = _copy_book(cached)
+    if book_range is None:
+        return payload
+    effective = book_range if book_range in BOOK_RANGES else HTTP_DEFAULT_RANGE
+    try:
+        offset_n = int(offset or 0)
+    except (TypeError, ValueError):
+        offset_n = 0
+    if offset_n < 0:
+        offset_n = 0
+    if effective == "all" and limit is None:
+        limit = ALL_PAGE_LIMIT
+    elif limit is not None:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = ALL_PAGE_LIMIT if effective == "all" else None
+        if limit is not None and limit <= 0:
+            limit = ALL_PAGE_LIMIT if effective == "all" else None
+    return apply_book_range(
+        payload, book_range=effective, offset=offset_n, limit=limit)
+
+
+def _build_full_book(now, base_dir, status, path, state, orders_path, day_start,
+                     sessions) -> dict:
     has_log = os.path.isfile(orders_path)
     orders = group_orders(read_orders(orders_path)) if has_log else []
     skipped = skipped_order_lines(orders_path) if has_log else 0
     legs = leg_index(base_dir, state) if (orders or state.get("sleeves")) else {}
-    day_start = snapshot.trading_day_start(now)
     symbol = str(state.get("symbol") or "")
     sleeve_strategies = {}
-    for path, sid, strategy in _sleeve_dirs(base_dir, state):
+    for sleeve_path, sid, strategy in _sleeve_dirs(base_dir, state):
         if not strategy:
-            sess = snapshot.read_session(path)
+            sess = snapshot.read_session(sleeve_path)
             strategy = snapshot.redact_line(
                 snapshot._strategy_label(sess).strip())[:60]
         sleeve_strategies[sid] = strategy
@@ -423,6 +612,7 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) ->
         history["notes"] = list(history.get("notes") or []) + ["skipped_log_lines"]
     if not has_log:
         history["notes"] = list(history.get("notes") or []) + ["coordinator_log_missing"]
+    revision, mtime_ns = _book_revision(orders_path, path, sessions)
     return {"available": True, "status": status, **_account(state, now),
             "orders_file": has_log, "orders": rows,
             "orders_today": sum(1 for r in rows if r["today"]),
@@ -438,4 +628,6 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None) ->
             "period": built["period"],
             "trading_day_key": built["trading_day_key"],
             "current_trading_day": built["current_trading_day"],
-            "history": history}
+            "history": history,
+            "revision": revision,
+            "mtime_ns": mtime_ns}
