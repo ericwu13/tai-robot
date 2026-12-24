@@ -259,9 +259,9 @@ def test_today_real_column_is_wired_into_the_fleet_row():
     from tests.test_dashboard_i18n import i18n_tables
     zh, _en = i18n_tables(html)
     assert zh["col.day_real"] == "本交易日實單", "fleet header lost the column's zh label"
-    # A real bot's 本交易日 cell leads with its real fills; paper has only sim.
-    assert ('td(t("col.day_any"), real ? el("div", null, realDayCell(r), '
-            'b.pnl_today ? sim(b.pnl_today) : null) : money(b.pnl_today), "num")') in html
+    # Real money while the page shows real money, simulated on 模擬.
+    assert 'td(t("col.day_any"), real ? realDayCell(r) : money(b.pnl_today), "num")' in html
+    assert 'const real = maybeReal(b.trading_mode) && this.leadBook() === "real";' in html
     assert "pnl_today_real" in html and "trades_today_real" in html
 
 

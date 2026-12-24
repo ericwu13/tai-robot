@@ -750,8 +750,8 @@ def test_real_only_picker_filters_the_fleet_and_the_chart():
     both toggles are remembered, and only the newest chart fetch draws."""
     html = _index_html()
     assert '<input type="checkbox" id="real-only">' in html
-    assert '"fleet.real_only": "只看實單機器人"' in html
-    assert '"fleet.real_only": "Real-order bots only"' in html
+    assert '"fleet.real_only": "只看實單"' in html
+    assert '"fleet.real_only": "Real only"' in html
     assert '$("real-only-hidden").textContent' in html
     block = html[html.index("visibleBots()"):]
     block = block[:block.index("},")]
