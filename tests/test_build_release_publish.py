@@ -142,6 +142,42 @@ def test_already_exists_on_every_requested_repo_counts_as_done(monkeypatch):
     assert repos == [RELEASES_REPO, LEGACY_REPO]
 
 
+def test_retry_primary_exists_legacy_fails_returns_false(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        repo = cmd[cmd.index("--repo") + 1]
+        if repo == RELEASES_REPO:
+            return _already_exists(cmd)
+        assert repo == LEGACY_REPO
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="HTTP 502: Bad Gateway")
+
+    monkeypatch.setattr(build_release.subprocess, "run", fake_run)
+    ok = build_release.create_github_release(
+        "dist/app.zip", "dist/app.zip.sha256", "abc123def0", "notes.md",
+        also_publish_legacy=True)
+    assert ok is False
+    repos = [cmd[cmd.index("--repo") + 1] for cmd in calls]
+    assert repos == [RELEASES_REPO, LEGACY_REPO]
+
+
+def test_single_repo_already_exists_returns_true(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        return _already_exists(cmd)
+
+    monkeypatch.setattr(build_release.subprocess, "run", fake_run)
+    ok = build_release.create_github_release(
+        "dist/app.zip", "dist/app.zip.sha256", "abc123def0", "notes.md")
+    assert ok is True
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--repo") + 1] == RELEASES_REPO
+
+
 def test_load_release_notes_looks_up_releases_repo(monkeypatch):
     calls = []
 
