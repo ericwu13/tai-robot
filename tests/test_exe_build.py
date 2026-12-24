@@ -7,6 +7,7 @@ hook used to import ``comtypes.gen`` unconditionally; PyInstaller 6.22.3
 tests run on Linux — they do not launch a Windows EXE.
 """
 
+import ast
 import importlib
 import importlib.abc
 import os
@@ -112,6 +113,59 @@ def test_spec_uses_placeholder_and_hiddenimports_comtypes_gen():
     assert "('strategies', 'strategies')" not in spec
     assert '("strategies", "strategies")' not in spec
     assert "'comtypes.gen'" in spec
+
+
+def _spec_hiddenimport_strings(spec_path):
+    """String literals in Analysis(..., hiddenimports=[...]).
+
+    Starred entries such as ``*_holidays_submodules`` are skipped; this
+    only collects the quoted module names.
+    """
+    tree = ast.parse(spec_path.read_text(encoding="utf-8"), filename=str(spec_path))
+    names = []
+    found = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            call_name = func.id
+        elif isinstance(func, ast.Attribute):
+            call_name = func.attr
+        else:
+            continue
+        if call_name != "Analysis":
+            continue
+        for kw in node.keywords:
+            if kw.arg != "hiddenimports":
+                continue
+            found = True
+            if not isinstance(kw.value, ast.List):
+                raise AssertionError("hiddenimports is not a list literal")
+            for elt in kw.value.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    names.append(elt.value)
+    if not found:
+        raise AssertionError("Analysis(..., hiddenimports=[...]) not found")
+    return names
+
+
+def test_spec_hiddenimports_every_strategy_example():
+    """Frozen EXE catalog imports src.strategy.examples.<stem> by name."""
+    examples = REPO / "src" / "strategy" / "examples"
+    stems = sorted(
+        path.stem
+        for path in examples.glob("*.py")
+        if path.is_file() and not path.name.startswith("_")
+    )
+    assert stems, "src/strategy/examples has no public modules"
+    hidden = set(_spec_hiddenimport_strings(REPO / "tai_backtest.spec"))
+    missing = [
+        f"src.strategy.examples.{stem}"
+        for stem in stems
+        if f"src.strategy.examples.{stem}" not in hidden
+    ]
+    assert not missing, missing
 
 
 # ── pinned build requirements ───────────────────────────────────────
