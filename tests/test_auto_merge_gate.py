@@ -52,6 +52,7 @@ def make_pr(**kw):
         "base": {"ref": "master"},
         "labels": [],
         "auto_merge": None,
+        "mergeable": True,
     }
     for key, val in kw.items():
         if key in ("head", "base") and isinstance(val, dict):
@@ -97,8 +98,11 @@ class World:
     """Routes gh subprocess calls. Merge results are a script of (rc, out, err)."""
 
     def __init__(self, pr=None, files=None, reviews=None, threads=None, merges=None,
-                 open_prs=None, check_runs=None, review_obj=None):
+                 open_prs=None, check_runs=None, review_obj=None, reread_pr=None,
+                 api_errors=None):
         self.pr = make_pr() if pr is None else pr
+        self.reread_pr = reread_pr
+        self.pr_gets = 0
         self.file_pages = files if files and isinstance(files[0], list) else pages_of(files or [])
         self.review_pages = (reviews if reviews and isinstance(reviews[0], list)
                              else pages_of(reviews or []))
@@ -107,6 +111,7 @@ class World:
         self.open_pr_pages = pages_of(open_prs or [])
         self.check_pages = pages_of(check_runs or [])
         self.review_obj = review_obj
+        self.api_errors = api_errors or {}
         self.calls = []
         self.statuses = []
         self.resolves = []
@@ -133,7 +138,11 @@ class World:
             self.statuses.append(payload)
             return Proc(0, json.dumps({"state": payload["state"]}))
         if args[0] == "api" and len(args) == 2:
-            return Proc(0, json.dumps(self._get(args[1])))
+            path = args[1]
+            for key, err in self.api_errors.items():
+                if key in path:
+                    return Proc(1, "", err)
+            return Proc(0, json.dumps(self._get(path)))
         return Proc(1, "", f"unexpected gh: {args}")
 
     def _get(self, path):
@@ -155,6 +164,9 @@ class World:
         if base.endswith("/check-runs"):
             return {"check_runs": self._page(self.check_pages, page)}
         if "/pulls/" in base:
+            self.pr_gets += 1
+            if self.reread_pr is not None and self.pr_gets > 1:
+                return self.reread_pr
             return self.pr
         raise AssertionError(path)
 
@@ -209,9 +221,18 @@ def _env(monkeypatch, world, **extra):
         monkeypatch.delenv("SAGE_REVIEW_WEBHOOK_KEY", raising=False)
 
 
-def _gate(monkeypatch, pr=None, files=None, reviews=None, threads=None, merges=None, **env):
-    world = World(pr=pr, files=files, reviews=reviews, threads=threads, merges=merges)
+def _gate(monkeypatch, pr=None, files=None, reviews=None, threads=None, merges=None,
+          checks=None, reread_pr=None, api_errors=None, current_check_passed=None, **env):
+    world = World(
+        pr=pr, files=files, reviews=reviews, threads=threads, merges=merges,
+        check_runs=green_checks() if checks is None else checks,
+        reread_pr=reread_pr, api_errors=api_errors,
+    )
     _env(monkeypatch, world, **env)
+    if current_check_passed is None:
+        monkeypatch.delenv("CURRENT_CHECK_PASSED", raising=False)
+    else:
+        monkeypatch.setenv("CURRENT_CHECK_PASSED", current_check_passed)
     rc = mod.gate()
     return rc, world
 
@@ -226,10 +247,6 @@ def _assert_no_admin(world):
         flat = " ".join(args) + (blob or "")
         assert "--admin" not in flat
         assert "test-token-not-on-argv" not in flat
-
-
-def _auto(sha=SHA):
-    return ["pr", "merge", "7", "--repo", REPO, "--auto", "--squash", "--match-head-commit", sha]
 
 
 def _direct(sha=SHA):
@@ -338,7 +355,7 @@ def test_commented_then_approved_enables_auto_merge(monkeypatch):
     assert rc == 0
     st = _status(world)
     assert st["state"] == "success" and st["description"] == "Reed approved"
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
     _assert_no_admin(world)
 
 
@@ -362,7 +379,7 @@ def test_leading_bom_still_matches_automation(monkeypatch):
     )
     assert rc == 0
     assert _status(world)["state"] == "success"
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
 
 
 def test_later_sage_comment_does_not_supersede_reed(monkeypatch):
@@ -373,7 +390,7 @@ def test_later_sage_comment_does_not_supersede_reed(monkeypatch):
     rc, world = _gate(monkeypatch, files=[{"filename": "src/a.py"}], reviews=reviews)
     assert rc == 0
     assert _status(world)["description"] == "Reed approved"
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
 
 
 def test_empty_run_url_omits_target_url(monkeypatch):
@@ -439,7 +456,7 @@ def test_skill_both_approved_enables_auto_merge(monkeypatch):
     assert rc == 0
     st = _status(world)
     assert st["state"] == "success" and st["description"] == "Reed + Sage approved"
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
     _assert_no_admin(world)
 
 
@@ -459,7 +476,7 @@ def test_src_claude_md_is_not_a_skill_change(monkeypatch):
     )
     assert rc == 0
     assert _status(world)["description"] == "Reed approved"
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
 
 
 # ---- thread resolve --------------------------------------------------------
@@ -508,7 +525,7 @@ def test_both_approved_resolves_reed_and_sage_threads(monkeypatch):
         threads=_thread_pages(),
     )
     assert rc == 0
-    assert world.cursors == [None, "c0"]
+    assert world.cursors == [None, "c0", None]
     assert world.resolves == ["reed-open", "sage-open"]
     kinds = []
     for args, blob in world.calls:
@@ -518,8 +535,9 @@ def test_both_approved_resolves_reed_and_sage_threads(monkeypatch):
             kinds.append("status")
         elif args[:2] == ["pr", "merge"]:
             kinds.append("merge")
-    assert kinds.index("resolve") < kinds.index("status") < kinds.index("merge")
-    assert world.merge_calls() == [_auto()]
+    assert kinds.index("resolve") < kinds.index("status")
+    assert "merge" not in kinds
+    assert world.merge_calls() == []
 
 
 def test_unapproved_does_not_list_threads(monkeypatch):
@@ -716,30 +734,14 @@ def test_approval_on_second_review_page_counts(monkeypatch):
     rc, world = _gate(monkeypatch, files=[{"filename": "src/a.py"}], reviews=reviews)
     assert rc == 0
     assert _status(world)["state"] == "success"
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
     got = [args[1] for args, _ in world.calls if args[0] == "api" and "/reviews?" in args[1]]
     assert any("page=2" in p for p in got)
 
 
-# ---- merge fallback --------------------------------------------------------
+# ---- direct squash merge ---------------------------------------------------
 
-def test_clean_status_falls_back_to_direct_squash(monkeypatch):
-    merges = [
-        (1, "", "GraphQL: Pull request is in clean status\n"),
-        (0, "merged\n", ""),
-    ]
-    rc, world = _gate(
-        monkeypatch,
-        files=[{"filename": "src/a.py"}],
-        reviews=[review("APPROVED", REED)],
-        merges=merges,
-    )
-    assert rc == 0
-    assert world.merge_calls() == [_auto(), _direct()]
-    _assert_no_admin(world)
-
-
-def test_already_merged_on_auto_is_success(monkeypatch):
+def test_already_merged_on_direct_is_success(monkeypatch):
     rc, world = _gate(
         monkeypatch,
         files=[{"filename": "src/a.py"}],
@@ -747,25 +749,10 @@ def test_already_merged_on_auto_is_success(monkeypatch):
         merges=[(1, "Already Merged\n", "")],
     )
     assert rc == 0
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
 
 
-def test_already_merged_on_fallback_is_success(monkeypatch):
-    merges = [
-        (1, "", "Pull request is in clean status"),
-        (1, "", "Pull request already merged"),
-    ]
-    rc, world = _gate(
-        monkeypatch,
-        files=[{"filename": "src/a.py"}],
-        reviews=[review("APPROVED", REED)],
-        merges=merges,
-    )
-    assert rc == 0
-    assert world.merge_calls() == [_auto(), _direct()]
-
-
-def test_non_clean_error_does_not_merge_directly(monkeypatch, capsys):
+def test_direct_merge_error_does_not_retry(monkeypatch, capsys):
     rc, world = _gate(
         monkeypatch,
         files=[{"filename": "src/a.py"}],
@@ -773,25 +760,23 @@ def test_non_clean_error_does_not_merge_directly(monkeypatch, capsys):
         merges=[(1, "", "merge conflict on src/a.py")],
     )
     assert rc == 1
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
     err = capsys.readouterr().err
     assert "merge conflict" in err
     _assert_no_admin(world)
 
 
-def test_fallback_error_does_not_retry_again(monkeypatch):
-    merges = [
-        (1, "", "Pull request is in clean status"),
-        (2, "", "required status check missing"),
-    ]
+def test_direct_merge_never_uses_auto(monkeypatch):
     rc, world = _gate(
         monkeypatch,
         files=[{"filename": "src/a.py"}],
         reviews=[review("APPROVED", REED)],
-        merges=merges,
+        merges=[(0, "merged\n", "")],
     )
-    assert rc == 2
-    assert world.merge_calls() == [_auto(), _direct()]
+    assert rc == 0
+    assert world.merge_calls() == [_direct()]
+    assert all("--auto" not in args for args in world.merge_calls())
+    _assert_no_admin(world)
 
 
 # ---- trigger-sage ----------------------------------------------------------
@@ -1930,20 +1915,16 @@ def _assert_merge_token(world, merge_token):
     assert os.environ.get("GH_TOKEN") == ORIG_TOKEN
 
 
-def test_merge_token_overrides_auto_and_direct_only(monkeypatch, capsys):
+def test_merge_token_overrides_direct_only(monkeypatch, capsys):
     monkeypatch.setenv("MERGE_GH_TOKEN", MERGE_TOKEN)
-    merges = [
-        (1, "", "GraphQL: Pull request is in clean status\n"),
-        (0, "merged\n", ""),
-    ]
     rc, world = _gate(
         monkeypatch,
         files=[{"filename": "src/a.py"}],
         reviews=[review("APPROVED", REED)],
-        merges=merges,
+        merges=[(0, "merged\n", "")],
     )
     assert rc == 0
-    assert world.merge_calls() == [_auto(), _direct()]
+    assert world.merge_calls() == [_direct()]
     _assert_merge_token(world, MERGE_TOKEN)
     text = capsys.readouterr()
     flat = text.out + text.err
@@ -1979,7 +1960,7 @@ def test_unset_or_empty_merge_token_keeps_original(monkeypatch, value):
         reviews=[review("APPROVED", REED)],
     )
     assert rc == 0
-    assert world.merge_calls() == [_auto()]
+    assert world.merge_calls() == [_direct()]
     _assert_merge_token(world, ORIG_TOKEN)
 
 
@@ -1992,19 +1973,14 @@ def test_usage_includes_read_only_commands(capsys):
 
 # ---- workflow --------------------------------------------------------------
 
-_HEAD_SHA_FALLBACK = (
-    "${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}"
-)
-
-
-def _if_accepts_pull_request_review(job):
-    return "github.event_name == 'pull_request_review'" in (job.get("if") or "")
-
-
 def _workflow_on(doc):
     if "on" in doc:
         return doc["on"]
     return doc[True]
+
+
+def _step_named(job, name):
+    return next(s for s in job["steps"] if s.get("name") == name)
 
 
 def test_workflow_yaml_is_least_privilege():
@@ -2012,137 +1988,85 @@ def test_workflow_yaml_is_least_privilege():
     py = (ROOT / "scripts/ci/auto_merge_gate.py").read_text(encoding="utf-8")
     assert "--admin" not in text and "sage-approved" not in text
     assert "--admin" not in py and "sage-approved" not in py
-    assert "pull_request.head.sha" not in text.replace(_HEAD_SHA_FALLBACK, "")
     doc = yaml.safe_load(text)
     assert doc["name"] == "Auto-merge gate"
     jobs = doc["jobs"]
-    assert set(jobs) == {
-        "trigger-sage", "eval-approval-gate", "retrigger-reed", "notify-selina",
-    }
-    trig, gate = jobs["trigger-sage"], jobs["eval-approval-gate"]
-    reed, selina = jobs["retrigger-reed"], jobs["notify-selina"]
-    assert trig["permissions"] == {"contents": "read", "pull-requests": "read"}
-    assert gate["permissions"] == {
+    assert set(jobs) == {"auto-merge"}
+    job = jobs["auto-merge"]
+    assert job["runs-on"] == "ubuntu-slim"
+    assert job["timeout-minutes"] == 10
+    assert job["concurrency"]["cancel-in-progress"] is False
+    assert job["concurrency"]["group"].startswith("auto-merge-")
+    assert job["permissions"] == {
         "contents": "write",
         "pull-requests": "write",
         "statuses": "write",
+        "checks": "read",
     }
-    read_checks = {"contents": "read", "pull-requests": "read", "checks": "read"}
-    assert reed["permissions"] == read_checks
-    assert selina["permissions"] == read_checks
-    for job in (trig, reed, selina):
-        assert "write" not in job["permissions"].values()
-    for name, job in jobs.items():
-        assert job["runs-on"] == "ubuntu-latest"
-        assert job["timeout-minutes"] == 5
-        assert job["concurrency"]["cancel-in-progress"] is False
-        # eval-approval-gate mints the App token and proves it. Other jobs stay checkout + one run.
-        assert len(job["steps"]) == (4 if name == "eval-approval-gate" else 2)
-        checkout = next(
-            s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
-        )
-        assert checkout["uses"] == "actions/checkout@v4"
-        assert checkout["with"]["ref"] == "master"
-        assert checkout["with"]["sparse-checkout"] == "scripts/ci"
-        assert checkout["with"]["persist-credentials"] is False
-        runs = [s for s in job["steps"] if "run" in s]
-        assert len(runs) == (2 if name == "eval-approval-gate" else 1)
-        for step in runs:
+    cond = job["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
+    assert "github.event.pull_request.base.ref == 'master'" in cond
+    checkout = next(
+        s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout["uses"] == "actions/checkout@v4"
+    assert checkout["with"]["ref"] == "master"
+    assert checkout["with"]["sparse-checkout"] == "scripts/ci"
+    assert checkout["with"]["persist-credentials"] is False
+    for step in job["steps"]:
+        if "run" in step:
             assert "${{" not in (step.get("run") or "")
-        dumped = yaml.dump(job, width=4096).replace(_HEAD_SHA_FALLBACK, "")
-        assert "pull_request.head.sha" not in dumped
-    assert trig["concurrency"]["group"].startswith("trigger-sage-")
-    assert gate["concurrency"]["group"].startswith("auto-merge-")
-    assert reed["concurrency"]["group"] == (
-        "retrigger-reed-${{ github.event.workflow_run.head_sha || github.event.pull_request.number }}"
-    )
-    assert selina["concurrency"]["group"] == (
-        "notify-selina-${{ github.event_name }}-"
-        "${{ github.event.review.id || github.event.pull_request.number || github.event.workflow_run.head_sha }}"
-    )
-    for job in (trig, gate):
-        cond = job["if"]
-        assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
-        assert "github.event.pull_request.base.ref == 'master'" in cond
-        assert "github.event.pull_request.state == 'open'" in cond
+    trig = _step_named(job, "Trigger Sage")
+    gate = _step_named(job, "Run approval gate")
+    reed = _step_named(job, "Retrigger Reed")
+    selina = _step_named(job, "Notify Selina")
     assert "github.event_name == 'pull_request_target'" in trig["if"]
     assert "ready_for_review" in trig["if"]
     assert "!github.event.pull_request.draft" in trig["if"]
-    assert "closed" not in trig["if"]
+    assert "github.event.pull_request.base.ref == 'master'" in trig["if"]
     assert "needs-owner" in gate["if"]
     assert "cursor[bot]" in gate["if"]
     assert "github.event.pull_request.state == 'open'" in gate["if"]
-    reed_if = reed["if"]
-    assert "github.event_name == 'workflow_run'" in reed_if
-    assert "github.event.workflow_run.conclusion == 'success'" in reed_if
-    assert "github.event.workflow_run.event == 'pull_request'" in reed_if
-    assert "github.event.workflow_run.head_repository.full_name == github.repository" in reed_if
-    assert "github.event_name == 'pull_request_review'" in reed_if
-    assert "github.event.action == 'submitted'" in reed_if
-    assert "github.event.review.user.login == 'cursor[bot]'" in reed_if
-    assert "github.event.pull_request.state == 'open'" in reed_if
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in reed_if
+    assert "github.event.pull_request.base.ref == 'master'" in gate["if"]
+    assert "github.event_name == 'pull_request_review'" in reed["if"]
+    assert "github.event.action == 'submitted'" in reed["if"]
+    assert "github.event.review.user.login == 'cursor[bot]'" in reed["if"]
+    assert "github.event.pull_request.base.ref == 'master'" in reed["if"]
     sel_if = selina["if"]
     assert "github.event_name == 'pull_request_review'" in sel_if
     assert "github.event.action == 'submitted'" in sel_if
     assert "github.event.review.user.login == 'cursor[bot]'" in sel_if
     assert "github.event.pull_request.state == 'open'" in sel_if
     assert "github.event.pull_request.head.repo.full_name == github.repository" in sel_if
-    assert "github.event.workflow_run.event == 'pull_request'" in sel_if
-    assert "github.event.workflow_run.head_repository.full_name == github.repository" in sel_if
-    assert "github.event.workflow_run.conclusion == 'failure'" in sel_if
-    assert "github.event.workflow_run.conclusion == 'success'" in sel_if
-    assert "github.event.workflow_run.name == 'Claude Review'" in sel_if
     assert "github.event_name == 'pull_request_target'" in sel_if
     assert "github.event.action == 'closed'" in sel_if
     assert "github.event.pull_request.merged == true" in sel_if
-    assert "draft" not in sel_if
-    assert "base.ref" not in sel_if
-    trig_run = next(s for s in trig["steps"] if "run" in s)
-    gate_run = next(
-        s for s in gate["steps"] if "auto_merge_gate.py gate" in str(s.get("run") or "")
-    )
-    reed_run = next(s for s in reed["steps"] if "run" in s)
-    sel_run = next(s for s in selina["steps"] if "run" in s)
-    assert trig_run["run"].strip() == "python3 scripts/ci/auto_merge_gate.py trigger-sage"
-    assert gate_run["run"].strip().endswith("python3 scripts/ci/auto_merge_gate.py gate")
-    assert 'echo "merge token: $MERGE_TOKEN_KIND"' in gate_run["run"]
-    assert "${{" not in gate_run["run"]
-    assert reed_run["run"].strip() == "python3 scripts/ci/auto_merge_gate.py retrigger-reed"
-    assert sel_run["run"].strip() == "python3 scripts/ci/auto_merge_gate.py notify-selina"
-    assert set(reed_run["env"]) == {
+    assert trig["run"].strip() == "python3 scripts/ci/auto_merge_gate.py trigger-sage"
+    assert gate["run"].strip().endswith("python3 scripts/ci/auto_merge_gate.py gate")
+    assert 'echo "merge token: $MERGE_TOKEN_KIND"' in gate["run"]
+    assert reed["run"].strip() == "python3 scripts/ci/auto_merge_gate.py retrigger-reed"
+    assert selina["run"].strip() == "python3 scripts/ci/auto_merge_gate.py notify-selina"
+    assert set(reed["env"]) == {
         "GH_TOKEN", "GITHUB_REPOSITORY", "EVENT_NAME", "PR", "HEAD_SHA",
         "WORKFLOW_NAME", "REED_QA_WEBHOOK_URL", "REED_QA_WEBHOOK_KEY",
     }
-    assert set(sel_run["env"]) == {
+    assert set(selina["env"]) == {
         "GH_TOKEN", "GITHUB_REPOSITORY", "EVENT_NAME", "PR", "REVIEW_ID",
         "REVIEW_STATE", "HEAD_SHA", "WORKFLOW_NAME", "WORKFLOW_CONCLUSION",
         "MERGED_HEAD_REF", "SELINA_QA_WEBHOOK_URL", "SELINA_QA_WEBHOOK_KEY",
     }
-    assert reed_run["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert reed_run["env"]["GITHUB_REPOSITORY"] == "${{ github.repository }}"
-    assert reed_run["env"]["EVENT_NAME"] == "${{ github.event_name }}"
-    assert reed_run["env"]["PR"] == "${{ github.event.pull_request.number }}"
-    assert reed_run["env"]["HEAD_SHA"] == _HEAD_SHA_FALLBACK
-    assert reed_run["env"]["WORKFLOW_NAME"] == "${{ github.event.workflow_run.name }}"
-    assert sel_run["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert sel_run["env"]["GITHUB_REPOSITORY"] == "${{ github.repository }}"
-    assert sel_run["env"]["HEAD_SHA"] == _HEAD_SHA_FALLBACK
-    assert sel_run["env"]["EVENT_NAME"] == "${{ github.event_name }}"
-    assert sel_run["env"]["PR"] == "${{ github.event.pull_request.number }}"
-    assert sel_run["env"]["REVIEW_ID"] == "${{ github.event.review.id }}"
-    assert sel_run["env"]["REVIEW_STATE"] == "${{ github.event.review.state }}"
-    assert sel_run["env"]["WORKFLOW_NAME"] == "${{ github.event.workflow_run.name }}"
-    assert sel_run["env"]["WORKFLOW_CONCLUSION"] == "${{ github.event.workflow_run.conclusion }}"
-    assert sel_run["env"]["MERGED_HEAD_REF"] == "${{ github.event.pull_request.head.ref }}"
-    assert "secrets.SAGE_REVIEW_WEBHOOK_URL" in trig_run["env"]["SAGE_REVIEW_WEBHOOK_URL"]
-    assert "secrets.SAGE_REVIEW_WEBHOOK_KEY" in trig_run["env"]["SAGE_REVIEW_WEBHOOK_KEY"]
-    assert "secrets.REED_QA_WEBHOOK_URL" in reed_run["env"]["REED_QA_WEBHOOK_URL"]
-    assert "secrets.REED_QA_WEBHOOK_KEY" in reed_run["env"]["REED_QA_WEBHOOK_KEY"]
-    assert "secrets.SELINA_QA_WEBHOOK_URL" in sel_run["env"]["SELINA_QA_WEBHOOK_URL"]
-    assert "secrets.SELINA_QA_WEBHOOK_KEY" in sel_run["env"]["SELINA_QA_WEBHOOK_KEY"]
-    trig_dump, gate_dump = yaml.dump(trig), yaml.dump(gate)
-    reed_dump, sel_dump = yaml.dump(reed), yaml.dump(selina)
+    assert reed["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    assert selina["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    assert "secrets.SAGE_REVIEW_WEBHOOK_URL" in trig["env"]["SAGE_REVIEW_WEBHOOK_URL"]
+    assert "secrets.SAGE_REVIEW_WEBHOOK_KEY" in trig["env"]["SAGE_REVIEW_WEBHOOK_KEY"]
+    assert "secrets.REED_QA_WEBHOOK_URL" in reed["env"]["REED_QA_WEBHOOK_URL"]
+    assert "secrets.REED_QA_WEBHOOK_KEY" in reed["env"]["REED_QA_WEBHOOK_KEY"]
+    assert "secrets.SELINA_QA_WEBHOOK_URL" in selina["env"]["SELINA_QA_WEBHOOK_URL"]
+    assert "secrets.SELINA_QA_WEBHOOK_KEY" in selina["env"]["SELINA_QA_WEBHOOK_KEY"]
+    trig_dump = yaml.dump(trig)
+    gate_dump = yaml.dump(gate)
+    reed_dump = yaml.dump(reed)
+    sel_dump = yaml.dump(selina)
     assert "SAGE_REVIEW_WEBHOOK" in trig_dump
     assert "REED_QA" not in trig_dump and "SELINA_QA" not in trig_dump
     assert "REED_QA_WEBHOOK" in reed_dump
@@ -2156,11 +2080,10 @@ def test_workflow_yaml_is_least_privilege():
         "converted_to_draft", "labeled", "unlabeled", "closed",
     ]
     assert on["pull_request_review"]["types"] == ["submitted", "dismissed"]
-    assert on["workflow_run"]["workflows"] == ["Tests", "Claude Review"]
-    assert on["workflow_run"]["types"] == ["completed"]
+    assert "workflow_run" not in on
+    assert "workflow_run:" not in text
     assert "pull_request_target:" in text
     assert "pull_request_review:" in text
-    assert "workflow_run:" in text
     for token in ("opened", "synchronize", "reopened", "ready_for_review",
                   "converted_to_draft", "labeled", "unlabeled", "closed",
                   "submitted", "dismissed"):
@@ -2171,36 +2094,30 @@ def test_workflow_job_names_do_not_collide_with_status_context():
     """The Actions check name must not be the commit-status context."""
     text = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
-    assert set(doc["jobs"]) == {
-        "trigger-sage", "eval-approval-gate", "retrigger-reed", "notify-selina",
-    }
+    assert set(doc["jobs"]) == {"auto-merge"}
     for job_key, job_cfg in doc["jobs"].items():
         assert job_key != mod.STATUS_CONTEXT
         assert job_key != "approval-gate"
+        assert job_key != "test"
+        assert job_key != "review"
         assert (job_cfg or {}).get("name") != mod.STATUS_CONTEXT
         assert (job_cfg or {}).get("name") != "approval-gate"
-    assert "pull_request.head.sha" not in text.replace(_HEAD_SHA_FALLBACK, "")
 
 
-def test_review_event_jobs_fall_back_head_sha():
-    """A review run has no workflow_run.head_sha. Jobs that pass HEAD_SHA must
-    fall back to the PR head, or the master script's _require_sha() fails the job.
-    """
+def test_review_event_steps_pass_pr_head_sha():
+    """Review events have no workflow_run; HEAD_SHA is the live PR head."""
     text = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
+    job = doc["jobs"]["auto-merge"]
     matched = []
-    for name, job in doc["jobs"].items():
-        if not _if_accepts_pull_request_review(job):
+    for step in job.get("steps") or []:
+        env = step.get("env") or {}
+        if "HEAD_SHA" not in env:
             continue
-        for step in job.get("steps") or []:
-            env = step.get("env") or {}
-            if "HEAD_SHA" not in env:
-                continue
-            matched.append(name)
-            assert env["HEAD_SHA"] == _HEAD_SHA_FALLBACK
-            assert "${{" not in (step.get("run") or "")
-    assert set(matched) == {"retrigger-reed", "notify-selina"}
-    assert "pull_request.head.sha" not in text.replace(_HEAD_SHA_FALLBACK, "")
+        matched.append(step.get("name"))
+        assert env["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+        assert "${{" not in (step.get("run") or "")
+    assert set(matched) == {"Retrigger Reed", "Notify Selina"}
 
 
 def test_eval_approval_gate_mints_app_token_for_merge():
@@ -2208,8 +2125,8 @@ def test_eval_approval_gate_mints_app_token_for_merge():
     text = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
     jobs = doc["jobs"]
-    gate = jobs["eval-approval-gate"]
-    steps = gate["steps"]
+    job = jobs["auto-merge"]
+    steps = job["steps"]
     token_steps = [
         s for s in steps
         if "create-github-app-token@" in str(s.get("uses") or "")
@@ -2220,8 +2137,8 @@ def test_eval_approval_gate_mints_app_token_for_merge():
     assert "env.AUTOMERGE_APP_ID" in cond
     assert "secrets." not in cond
     env_maps = []
-    if isinstance(gate.get("env"), dict):
-        env_maps.append(gate["env"])
+    if isinstance(job.get("env"), dict):
+        env_maps.append(job["env"])
     if isinstance(token_step.get("env"), dict):
         env_maps.append(token_step["env"])
     assert any(
@@ -2274,3 +2191,311 @@ def test_eval_approval_gate_mints_app_token_for_merge():
     src = (ROOT / "scripts" / "ci" / "auto_merge_gate.py").read_text(encoding="utf-8")
     assert '".github/workflows/"' in src
     assert '"scripts/ci/"' in src
+    assert "--auto" not in src
+    assert "--squash" in src
+    assert "--match-head-commit" in src
+
+
+# ---- fail-closed direct merge (issue #504) --------------------------------
+
+def _approved_code_gate(monkeypatch, **kw):
+    kw.setdefault("files", [{"filename": "src/a.py"}])
+    kw.setdefault("reviews", [review("APPROVED", REED)])
+    return _gate(monkeypatch, **kw)
+
+
+def _in_progress(name, rid=20):
+    return check_run(
+        name, rid=rid, status="in_progress", conclusion=None,
+        completed=None, started="2026-11-19T02:00:00Z",
+    )
+
+
+@pytest.mark.parametrize("checks", [
+    [check_run("review", rid=12)],
+    [check_run("test", rid=11, status="queued", conclusion=None, completed=None),
+     check_run("review", rid=12)],
+    [check_run("test", rid=11, conclusion="failure"),
+     check_run("review", rid=12)],
+    [check_run("test", rid=11, status="in_progress", conclusion=None, completed=None),
+     check_run("review", rid=12)],
+], ids=["missing", "pending", "failed", "in-progress"])
+def test_direct_merge_blocks_unless_test_is_green(monkeypatch, checks):
+    rc, world = _approved_code_gate(monkeypatch, checks=checks)
+    assert rc == 0
+    assert world.merge_calls() == []
+    _assert_no_admin(world)
+
+
+@pytest.mark.parametrize("checks", [
+    [check_run("test", rid=11)],
+    [check_run("test", rid=11),
+     check_run("review", rid=12, status="queued", conclusion=None, completed=None)],
+    [check_run("test", rid=11),
+     check_run("review", rid=12, conclusion="failure")],
+    [check_run("test", rid=11),
+     check_run("review", rid=12, status="in_progress", conclusion=None, completed=None)],
+], ids=["missing", "pending", "failed", "in-progress"])
+def test_direct_merge_blocks_unless_review_is_green(monkeypatch, checks):
+    rc, world = _approved_code_gate(monkeypatch, checks=checks)
+    assert rc == 0
+    assert world.merge_calls() == []
+    _assert_no_admin(world)
+
+
+@pytest.mark.parametrize("login,body", [
+    ("eric", "please fix this\n"),
+    ("cursor", marker(REED)),
+    ("claude", "P2 finding\n"),
+    ("github-actions[bot]", "bot thread\n"),
+], ids=["human", "cursor-reed", "claude", "actions"])
+def test_direct_merge_blocks_on_any_unresolved_thread(monkeypatch, login, body):
+    rc, world = _approved_code_gate(
+        monkeypatch, threads=[[thread("open-1", login, body)]],
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+
+
+def test_direct_merge_allows_only_resolved_threads(monkeypatch):
+    rc, world = _approved_code_gate(
+        monkeypatch,
+        threads=[[thread("done-1", "eric", "ok\n", resolved=True)]],
+    )
+    assert rc == 0
+    assert world.merge_calls() == [_direct()]
+
+
+@pytest.mark.parametrize("mergeable", [
+    False, None, "CONFLICTING", "UNKNOWN", "dirty", "unknown", "",
+], ids=["false", "none", "conflicting", "unknown- gql", "dirty", "unknown", "empty"])
+def test_direct_merge_blocks_unless_explicitly_mergeable(monkeypatch, mergeable):
+    rc, world = _approved_code_gate(monkeypatch, pr=make_pr(mergeable=mergeable))
+    assert rc == 0
+    assert world.merge_calls() == []
+
+
+def test_direct_merge_accepts_graphql_mergeable_token(monkeypatch):
+    rc, world = _approved_code_gate(monkeypatch, pr=make_pr(mergeable="MERGEABLE"))
+    assert rc == 0
+    assert world.merge_calls() == [_direct()]
+
+
+def test_direct_merge_blocks_when_reread_head_sha_changed(monkeypatch):
+    rc, world = _approved_code_gate(
+        monkeypatch, reread_pr=make_pr(head={"sha": OTHER_SHA}),
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+    assert world.pr_gets >= 2
+
+
+def test_direct_merge_blocks_when_reread_is_no_longer_mergeable(monkeypatch):
+    rc, world = _approved_code_gate(
+        monkeypatch, reread_pr=make_pr(mergeable=None),
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+
+
+def test_direct_merge_blocks_on_check_api_error(monkeypatch):
+    rc, world = _approved_code_gate(
+        monkeypatch, api_errors={"check-runs": "checks api down"},
+    )
+    assert rc != 0
+    assert world.merge_calls() == []
+
+
+def test_direct_merge_blocks_on_thread_api_error(monkeypatch):
+    world = World(
+        files=[{"filename": "src/a.py"}],
+        reviews=[review("APPROVED", REED)],
+        check_runs=green_checks(),
+    )
+    _env(monkeypatch, world)
+    monkeypatch.delenv("CURRENT_CHECK_PASSED", raising=False)
+
+    orig = world.run
+
+    def boom(cmd, input=None, **kwargs):
+        args = cmd[1:]
+        if args[:4] == ["api", "--method", "POST", "graphql"]:
+            payload = json.loads(input)
+            if "reviewThreads" in payload.get("query", ""):
+                world.calls.append((args, input))
+                world.call_tokens.append(os.environ.get("GH_TOKEN"))
+                return Proc(1, "", "graphql threads failed")
+        return orig(cmd, input=input, **kwargs)
+
+    monkeypatch.setattr(mod.subprocess, "run", boom)
+    rc = mod.gate()
+    assert rc != 0
+    assert world.merge_calls() == []
+
+
+def test_direct_merge_when_all_guards_pass(monkeypatch):
+    rc, world = _approved_code_gate(monkeypatch)
+    assert rc == 0
+    st = _status(world)
+    assert st["state"] == "success" and st["description"] == "Reed approved"
+    assert world.merge_calls() == [_direct()]
+    assert "--auto" not in world.merge_calls()[0]
+    assert world.pr_gets >= 2
+    _assert_no_admin(world)
+
+
+def test_direct_merge_still_blocks_needs_owner_draft_release_workflow(monkeypatch):
+    cases = [
+        dict(pr=make_pr(labels=[{"name": "needs-owner"}])),
+        dict(pr=make_pr(draft=True)),
+        dict(files=[{"filename": "version.py"}]),
+        dict(files=[{"filename": ".github/workflows/test.yml"}]),
+        dict(files=[{"filename": "scripts/ci/auto_merge_gate.py"}]),
+    ]
+    for kw in cases:
+        rc, world = _approved_code_gate(monkeypatch, **kw)
+        assert rc == 0
+        assert world.merge_calls() == []
+
+
+def test_disable_auto_merge_unavailable_does_not_fail_gate(monkeypatch):
+    pr = make_pr(auto_merge={"enabled_by": {"login": "ericwu13"}})
+    rc, world = _gate(
+        monkeypatch,
+        pr=pr,
+        files=[{"filename": "version.py"}],
+        reviews=[review("APPROVED", REED)],
+        merges=[(1, "", "Auto-merge is not enabled for this repository")],
+    )
+    assert rc == 0
+    assert world.merge_calls() == [_disable()]
+
+
+@pytest.mark.parametrize("current,checks,should_merge", [
+    ("test", [_in_progress("test", 21), check_run("review", rid=12)], True),
+    ("review", [check_run("test", rid=11), _in_progress("review", 22)], True),
+    ("test", [_in_progress("test", 21)], False),
+    ("review", [_in_progress("review", 22)], False),
+    ("test", [_in_progress("test", 21),
+              check_run("review", rid=12, conclusion="failure")], False),
+    ("review", [check_run("test", rid=11, conclusion="failure"),
+                _in_progress("review", 22)], False),
+    ("test", [check_run("review", rid=12)], False),
+    ("review", [check_run("test", rid=11)], False),
+    ("test", [check_run("test", rid=21, conclusion="failure"),
+              check_run("review", rid=12)], False),
+    ("review", [check_run("test", rid=11),
+                check_run("review", rid=22, conclusion="failure")], False),
+    ("lint", green_checks(), False),
+    ("", green_checks(), True),
+], ids=[
+    "test-in-progress-review-green",
+    "review-in-progress-test-green",
+    "test-current-review-missing",
+    "review-current-test-missing",
+    "test-current-review-failed",
+    "review-current-test-failed",
+    "test-current-but-missing",
+    "review-current-but-missing",
+    "test-current-latest-failed",
+    "review-current-latest-failed",
+    "unknown-current-name",
+    "unset-both-green",
+])
+def test_current_check_passed_fail_closed(monkeypatch, current, checks, should_merge):
+    passed = None if current == "" else current
+    rc, world = _approved_code_gate(
+        monkeypatch, checks=checks, current_check_passed=passed,
+    )
+    assert rc == 0
+    if should_merge:
+        assert world.merge_calls() == [_direct()]
+    else:
+        assert world.merge_calls() == []
+
+
+def test_unset_current_check_requires_both_completed_success(monkeypatch):
+    rc, world = _approved_code_gate(
+        monkeypatch,
+        checks=[_in_progress("test", 21), check_run("review", rid=12)],
+        current_check_passed=None,
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+
+
+def test_checks_green_helper_current_check_rules():
+    both = green_checks()
+    assert mod._checks_green(both) is True
+    in_prog_test = [_in_progress("test", 21), check_run("review", rid=12)]
+    assert mod._checks_green(in_prog_test) is False
+    assert mod._checks_green(in_prog_test, current_check_passed="test") is True
+    assert mod._checks_green(in_prog_test, current_check_passed="review") is False
+    missing = [check_run("review", rid=12)]
+    assert mod._checks_green(missing, current_check_passed="test") is False
+    failed = [check_run("test", rid=21, conclusion="failure"), check_run("review", rid=12)]
+    assert mod._checks_green(failed, current_check_passed="test") is False
+    assert mod._checks_green(both, current_check_passed="lint") is False
+
+
+_POST_CHECK_GUARD = (
+    "github.event_name == 'pull_request' && "
+    "github.event.pull_request.head.repo.full_name == github.repository && "
+    "github.event.pull_request.base.ref == 'master'"
+)
+
+
+def test_test_yml_drops_master_push_and_keeps_ubuntu_latest():
+    text = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    on = _workflow_on(doc)
+    assert "pull_request" in on
+    assert "workflow_dispatch" in on
+    assert "push" not in on
+    assert "paths-ignore" not in text
+    job = doc["jobs"]["test"]
+    assert job["runs-on"] == "ubuntu-latest"
+    dumped = yaml.dump(job)
+    assert "scripts/ci/auto_merge_gate.py" in dumped or "auto_merge_gate.py" in dumped
+    assert "CURRENT_CHECK_PASSED" in dumped
+    assert "origin/master" in dumped or "ref=master" in dumped or "ref: master" in dumped
+    assert _POST_CHECK_GUARD.split(" && ")[0] in dumped
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in dumped
+    assert "github.event.pull_request.base.ref == 'master'" in dumped
+    perms = job["permissions"]
+    for key in ("checks", "pull-requests", "contents", "statuses"):
+        assert key in perms
+
+
+def test_short_jobs_run_on_ubuntu_slim():
+    mapping = {
+        "auto-merge.yml": None,
+        "claude-review.yml": ("review", "resolve-threads"),
+        "needs-owner-ping.yml": ("ping",),
+        "gemini-triage.yml": ("triage", "apply"),
+        "review-loop-report.yml": ("report",),
+    }
+    for name, jobs in mapping.items():
+        doc = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+        selected = doc["jobs"] if jobs is None else {j: doc["jobs"][j] for j in jobs}
+        for job_name, job in selected.items():
+            assert job["runs-on"] == "ubuntu-slim", f"{name}:{job_name}"
+    test_doc = yaml.safe_load((ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8"))
+    assert test_doc["jobs"]["test"]["runs-on"] == "ubuntu-latest"
+
+
+def test_claude_review_yml_invokes_master_gate_after_pass():
+    text = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    job = doc["jobs"]["review"]
+    dumped = yaml.dump(job)
+    assert "CURRENT_CHECK_PASSED" in dumped
+    assert "review" in dumped
+    assert "auto_merge_gate.py" in dumped
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in dumped
+    assert "github.event.pull_request.base.ref == 'master'" in dumped
+    perms = job["permissions"]
+    for key in ("checks", "pull-requests", "contents", "statuses"):
+        assert key in perms
+    assert job["runs-on"] == "ubuntu-slim"
+    assert doc["jobs"]["resolve-threads"]["runs-on"] == "ubuntu-slim"

@@ -1,22 +1,22 @@
 name: Auto-merge gate
 
-# Public-repo workflow. pull_request_target and workflow_run run this file
-# from master and can see secrets. pull_request_review runs the PR merge
-# ref, so every job:
+# Public-repo workflow. pull_request_target runs this file from master and
+# can see secrets. pull_request_review runs the PR merge ref, so the job:
 #   - checks out master only (sparse scripts/ci), never the PR head
 #   - passes inputs through env, never inside run:
 #   - re-reads the live pull request in scripts/ci/auto_merge_gate.py and
-#     ignores a fork. trigger-sage, retrigger-reed, and eval-approval-gate
-#     also require an open PR into master.
-# trigger-sage, retrigger-reed, and notify-selina are read-only and each
-# receives only its own webhook secrets. retrigger-reed posts once: the
-# later of Tests and Claude Review, or a cursor[bot] WAIT after CI is
-# green. eval-approval-gate can write the status, resolve a bot thread,
-# and enable auto-merge. Merges use a GitHub App token when
-# AUTOMERGE_APP_ID is set and the proof step succeeds, so they fire
-# workflows and delete the head branch. Otherwise the gate keeps using
-# github.token. The App token is MERGE_GH_TOKEN only; GH_TOKEN stays
-# github.token. The proof step never prints the token.
+#     ignores a fork. Sage, Reed retrigger, and the approval gate also
+#     require an open PR into master.
+# The four former jobs now share one ubuntu-slim runner. Each step still
+# receives only its own webhook secrets. retrigger-reed posts once: a
+# cursor[bot] WAIT after CI is green. The approval-gate step can write the
+# status, resolve a bot thread, and squash-merge when every fail-closed
+# guard holds. Merges use a GitHub App token when AUTOMERGE_APP_ID is set
+# and the proof step succeeds, so they fire workflows and delete the head
+# branch. Otherwise the gate keeps using github.token. The App token is
+# MERGE_GH_TOKEN only; GH_TOKEN stays github.token. The proof step never
+# prints the token. Post-check re-evaluation after Tests / Claude Review
+# lives in those workflows (base-branch script, never PR head).
 
 on:
   pull_request_target:
@@ -24,34 +24,44 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, closed]
   pull_request_review:
     types: [submitted, dismissed]
-  workflow_run:
-    workflows: ["Tests", "Claude Review"]
-    types: [completed]
 
 jobs:
-  trigger-sage:
+  auto-merge:
     if: >-
-      github.event_name == 'pull_request_target' &&
-      (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened' || github.event.action == 'ready_for_review') &&
-      !github.event.pull_request.draft &&
-      github.event.pull_request.state == 'open' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == 'master'
+      (
+        github.event.pull_request.base.ref == 'master' ||
+        (
+          github.event_name == 'pull_request_target' &&
+          github.event.action == 'closed' &&
+          github.event.pull_request.merged == true
+        )
+      )
     concurrency:
-      group: trigger-sage-${{ github.event.pull_request.number }}
+      group: auto-merge-${{ github.event.pull_request.number }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
     permissions:
-      contents: read
-      pull-requests: read
+      contents: write
+      pull-requests: write
+      statuses: write
+      checks: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: master
           sparse-checkout: scripts/ci
           persist-credentials: false
+
       - name: Trigger Sage
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened' || github.event.action == 'ready_for_review') &&
+          !github.event.pull_request.draft &&
+          github.event.pull_request.state == 'open' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -60,48 +70,32 @@ jobs:
           SAGE_REVIEW_WEBHOOK_KEY: ${{ secrets.SAGE_REVIEW_WEBHOOK_KEY }}
         run: python3 scripts/ci/auto_merge_gate.py trigger-sage
 
-  eval-approval-gate:
-    if: >-
-      github.event.pull_request.state == 'open' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == 'master' &&
-      (
-        (
-          github.event_name == 'pull_request_target' &&
-          (
-            (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
-            github.event.label.name == 'needs-owner'
-          )
-        ) ||
-        (
-          github.event_name == 'pull_request_review' &&
-          github.event.review.user.login == 'cursor[bot]'
-        )
-      )
-    concurrency:
-      group: auto-merge-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      pull-requests: write
-      statuses: write
-    env:
-      AUTOMERGE_APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: master
-          sparse-checkout: scripts/ci
-          persist-credentials: false
       # GITHUB_TOKEN merges do not start workflows. Mint a repo-scoped App
       # token only when the secret is set. A mint or proof failure falls
       # back to github.token instead of blocking the gate.
       - name: Create auto-merge token
         id: automerge-token
-        if: env.AUTOMERGE_APP_ID != ''
+        if: >-
+          env.AUTOMERGE_APP_ID != '' &&
+          github.event.pull_request.state == 'open' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master' &&
+          (
+            (
+              github.event_name == 'pull_request_target' &&
+              (
+                (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+                github.event.label.name == 'needs-owner'
+              )
+            ) ||
+            (
+              github.event_name == 'pull_request_review' &&
+              github.event.review.user.login == 'cursor[bot]'
+            )
+          )
         continue-on-error: true
+        env:
+          AUTOMERGE_APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
         uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.AUTOMERGE_APP_ID }}
@@ -111,6 +105,7 @@ jobs:
           permission-contents: write
           permission-metadata: read
           permission-pull-requests: write
+
       - name: Prove auto-merge token
         id: prove-automerge-token
         if: ${{ steps.automerge-token.outcome == 'success' && steps.automerge-token.outputs.token != '' }}
@@ -144,7 +139,25 @@ jobs:
             echo "token permissions: not returned"
           fi
           kind=app
+
       - name: Run approval gate
+        if: >-
+          github.event.pull_request.state == 'open' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master' &&
+          (
+            (
+              github.event_name == 'pull_request_target' &&
+              (
+                (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+                github.event.label.name == 'needs-owner'
+              )
+            ) ||
+            (
+              github.event_name == 'pull_request_review' &&
+              github.event.review.user.login == 'cursor[bot]'
+            )
+          )
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_GH_TOKEN: ${{ steps.prove-automerge-token.outcome == 'success' && steps.automerge-token.outputs.token || github.token }}
@@ -156,91 +169,40 @@ jobs:
           echo "merge token: $MERGE_TOKEN_KIND"
           python3 scripts/ci/auto_merge_gate.py gate
 
-  retrigger-reed:
-    if: >-
-      (
-        github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.head_repository.full_name == github.repository
-      ) ||
-      (
-        github.event_name == 'pull_request_review' &&
-        github.event.action == 'submitted' &&
-        github.event.review.user.login == 'cursor[bot]' &&
-        github.event.pull_request.state == 'open' &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      )
-    concurrency:
-      group: retrigger-reed-${{ github.event.workflow_run.head_sha || github.event.pull_request.number }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-      checks: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: master
-          sparse-checkout: scripts/ci
-          persist-credentials: false
       - name: Retrigger Reed
+        if: >-
+          github.event_name == 'pull_request_review' &&
+          github.event.action == 'submitted' &&
+          github.event.review.user.login == 'cursor[bot]' &&
+          github.event.pull_request.state == 'open' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_NAME: ""
           REED_QA_WEBHOOK_URL: ${{ secrets.REED_QA_WEBHOOK_URL }}
           REED_QA_WEBHOOK_KEY: ${{ secrets.REED_QA_WEBHOOK_KEY }}
         run: python3 scripts/ci/auto_merge_gate.py retrigger-reed
 
-  notify-selina:
-    if: >-
-      (
-        github.event_name == 'pull_request_review' &&
-        github.event.action == 'submitted' &&
-        github.event.review.user.login == 'cursor[bot]' &&
-        github.event.pull_request.state == 'open' &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      ) ||
-      (
-        github.event_name == 'workflow_run' &&
-        github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        (
-          github.event.workflow_run.conclusion == 'failure' ||
-          (
-            github.event.workflow_run.conclusion == 'success' &&
-            github.event.workflow_run.name == 'Claude Review'
-          )
-        )
-      ) ||
-      (
-        github.event_name == 'pull_request_target' &&
-        github.event.action == 'closed' &&
-        github.event.pull_request.merged == true &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      )
-    concurrency:
-      group: notify-selina-${{ github.event_name }}-${{ github.event.review.id || github.event.pull_request.number || github.event.workflow_run.head_sha }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-      checks: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: master
-          sparse-checkout: scripts/ci
-          persist-credentials: false
       - name: Notify Selina
+        if: >-
+          (
+            github.event_name == 'pull_request_review' &&
+            github.event.action == 'submitted' &&
+            github.event.review.user.login == 'cursor[bot]' &&
+            github.event.pull_request.state == 'open' &&
+            github.event.pull_request.head.repo.full_name == github.repository
+          ) ||
+          (
+            github.event_name == 'pull_request_target' &&
+            github.event.action == 'closed' &&
+            github.event.pull_request.merged == true &&
+            github.event.pull_request.head.repo.full_name == github.repository
+          )
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -248,9 +210,9 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REVIEW_ID: ${{ github.event.review.id }}
           REVIEW_STATE: ${{ github.event.review.state }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
-          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_NAME: ""
+          WORKFLOW_CONCLUSION: ""
           MERGED_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           SELINA_QA_WEBHOOK_URL: ${{ secrets.SELINA_QA_WEBHOOK_URL }}
           SELINA_QA_WEBHOOK_KEY: ${{ secrets.SELINA_QA_WEBHOOK_KEY }}

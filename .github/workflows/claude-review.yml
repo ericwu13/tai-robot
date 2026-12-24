@@ -38,13 +38,15 @@ jobs:
     # cannot overwrite the "review" result on the commit.
     name: ${{ (github.event.action != 'labeled' || github.event.label.name == 'claude-review') && 'review' || 'review-ignored-label' }}
     if: github.event.action != 'labeled' || github.event.label.name == 'claude-review'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
       issues: write
       id-token: write
+      checks: read
+      statuses: write
     outputs:
       resolve_ids: ${{ steps.post.outputs.resolve_ids }}
       app_slug: ${{ steps.app-token.outputs.app-slug }}
@@ -323,6 +325,176 @@ jobs:
             exit 1
           fi
 
+      # Post-PASS steps use the master copy of the gate, never the PR head.
+      # CURRENT_CHECK_PASSED=review: this job's own check is still in_progress.
+      - name: Fetch auto-merge gate from master
+        id: fetch-gate
+        if: >-
+          success() &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/scripts/ci/auto_merge_gate.py?ref=master" \
+            > "$RUNNER_TEMP/auto_merge_gate.py"
+
+      - name: Retrigger Reed
+        if: >-
+          success() &&
+          steps.fetch-gate.outcome == 'success' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_NAME: Claude Review
+          CURRENT_CHECK_PASSED: review
+          REED_QA_WEBHOOK_URL: ${{ secrets.REED_QA_WEBHOOK_URL }}
+          REED_QA_WEBHOOK_KEY: ${{ secrets.REED_QA_WEBHOOK_KEY }}
+        run: python3 "$RUNNER_TEMP/auto_merge_gate.py" retrigger-reed
+
+      - name: Notify Selina
+        if: >-
+          success() &&
+          steps.fetch-gate.outcome == 'success' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_NAME: Claude Review
+          WORKFLOW_CONCLUSION: success
+          SELINA_QA_WEBHOOK_URL: ${{ secrets.SELINA_QA_WEBHOOK_URL }}
+          SELINA_QA_WEBHOOK_KEY: ${{ secrets.SELINA_QA_WEBHOOK_KEY }}
+        run: python3 "$RUNNER_TEMP/auto_merge_gate.py" notify-selina
+
+      - name: Create auto-merge token
+        id: automerge-token
+        if: >-
+          success() &&
+          steps.fetch-gate.outcome == 'success' &&
+          env.AUTOMERGE_APP_ID != '' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        continue-on-error: true
+        env:
+          AUTOMERGE_APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.AUTOMERGE_APP_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-metadata: read
+          permission-pull-requests: write
+
+      - name: Prove auto-merge token
+        id: prove-automerge-token
+        if: ${{ success() && steps.automerge-token.outcome == 'success' && steps.automerge-token.outputs.token != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.automerge-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          kind=github.token
+          finish() {
+            if [ "$kind" = app ]; then
+              echo "merge token: app"
+            else
+              echo "merge token: github.token"
+            fi
+          }
+          trap finish EXIT
+          names="$(gh api --paginate /installation/repositories --jq '.repositories[].full_name')"
+          printf '%s\n' "$names"
+          if printf '%s\n' "$names" | grep -Fxq "$REPO"; then
+            echo "repo listed: yes"
+          else
+            echo "repo listed: no"
+            exit 1
+          fi
+          perms="$(gh api --paginate /installation/repositories --jq '.repositories[] | select(.full_name == env.REPO) | .permissions' || true)"
+          if [ -n "$perms" ] && [ "$perms" != "null" ]; then
+            echo "token permissions: $perms"
+          else
+            echo "token permissions: not returned"
+          fi
+          kind=app
+
+      - name: Run approval gate
+        if: >-
+          success() &&
+          steps.fetch-gate.outcome == 'success' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_GH_TOKEN: ${{ steps.prove-automerge-token.outcome == 'success' && steps.automerge-token.outputs.token || github.token }}
+          MERGE_TOKEN_KIND: ${{ steps.prove-automerge-token.outcome == 'success' && 'app' || 'github.token' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CURRENT_CHECK_PASSED: review
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          echo "merge token: $MERGE_TOKEN_KIND"
+          python3 "$RUNNER_TEMP/auto_merge_gate.py" gate
+
+      - name: Fetch auto-merge gate from master after failure
+        id: fetch-gate-fail
+        if: >-
+          failure() &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/${GITHUB_REPOSITORY}/contents/scripts/ci/auto_merge_gate.py?ref=master" \
+            > "$RUNNER_TEMP/auto_merge_gate.py"
+
+      - name: Notify Selina of review failure
+        if: >-
+          failure() &&
+          steps.fetch-gate-fail.outcome == 'success' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.base.ref == 'master'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_NAME: Claude Review
+          WORKFLOW_CONCLUSION: failure
+          SELINA_QA_WEBHOOK_URL: ${{ secrets.SELINA_QA_WEBHOOK_URL }}
+          SELINA_QA_WEBHOOK_KEY: ${{ secrets.SELINA_QA_WEBHOOK_KEY }}
+        run: python3 "$RUNNER_TEMP/auto_merge_gate.py" notify-selina
+
   # Resolving a review thread needs more than pull-requests: write (the
   # review job's token got "Resource not accessible by integration"). This
   # job uses github.token with contents: write, the same as master. The App
@@ -332,7 +504,7 @@ jobs:
   resolve-threads:
     needs: review
     if: ${{ always() && needs.review.outputs.resolve_ids != '' && needs.review.outputs.resolve_ids != '[]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: write
