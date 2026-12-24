@@ -1098,7 +1098,7 @@ def test_retrigger_reed_posts_once_for_single_wait(monkeypatch):
     _assert_no_admin(world)
     gets = _gets(world)
     assert f"repos/{REPO}/pulls?state=open&per_page=100&page=1" in gets
-    assert f"repos/{REPO}/commits/{SHA}/check-runs?per_page=100&page=1" in gets
+    assert f"repos/{REPO}/commits/{SHA}/check-runs?filter=all&per_page=100&page=1" in gets
     assert any("/pulls/7/reviews?per_page=100&page=1" in g for g in gets)
     assert not any("/pulls/8/reviews" in g or "/pulls/9/reviews" in g for g in gets)
 
@@ -1161,7 +1161,7 @@ def test_retrigger_reed_reads_check_runs_past_first_page(monkeypatch):
     )
     assert rc == 0
     assert _bodies(posts) == [{"pr": 7, "head_sha": SHA}]
-    assert f"repos/{REPO}/commits/{SHA}/check-runs?per_page=100&page=2" in _gets(world)
+    assert f"repos/{REPO}/commits/{SHA}/check-runs?filter=all&per_page=100&page=2" in _gets(world)
 
 
 def test_retrigger_reed_earlier_failed_review_then_success(monkeypatch):
@@ -1365,7 +1365,7 @@ def test_retrigger_reed_review_event_posts_once_when_green(monkeypatch):
     assert _bodies(posts) == [{"pr": 7, "head_sha": SHA}]
     gets = _gets(world)
     assert f"repos/{REPO}/pulls/7" in gets
-    assert f"repos/{REPO}/commits/{SHA}/check-runs?per_page=100&page=1" in gets
+    assert f"repos/{REPO}/commits/{SHA}/check-runs?filter=all&per_page=100&page=1" in gets
     assert not any("state=open" in g or f"commits/{OTHER_SHA}" in g for g in gets)
 
 
@@ -2473,6 +2473,94 @@ def test_retrigger_reed_current_check_skips_queued_rerun(monkeypatch):
     )
     assert rc == 0 and posts == []
     assert any("check-runs" in g for g in _gets(world))
+
+
+def test_current_check_passed_blocks_two_in_progress_runs(monkeypatch):
+    checks = [
+        _in_progress("test", 21),
+        _in_progress("test", 22),
+        check_run("review", rid=12),
+    ]
+    rc, world = _approved_code_gate(
+        monkeypatch, checks=checks, current_check_passed="test",
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+    assert mod._checks_green(checks, current_check_passed="test") is False
+
+
+def test_current_check_passed_blocks_latest_queued_without_in_progress(monkeypatch):
+    checks = [
+        check_run(
+            "test", rid=21, status="queued", conclusion=None,
+            completed=None, started=None,
+        ),
+        check_run("review", rid=12),
+    ]
+    rc, world = _approved_code_gate(
+        monkeypatch, checks=checks, current_check_passed="test",
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+    assert mod._checks_green(checks, current_check_passed="test") is False
+
+
+def test_fetch_check_runs_passes_filter_all(monkeypatch):
+    world = World(check_runs=green_checks())
+    monkeypatch.setattr(mod.subprocess, "run", world.run)
+    monkeypatch.setenv("GH_TOKEN", "test-token-not-on-argv")
+    runs = mod._fetch_check_runs(REPO, SHA)
+    assert runs
+    gets = _gets(world)
+    assert (
+        f"repos/{REPO}/commits/{SHA}/check-runs?filter=all&per_page=100&page=1"
+        in gets
+    )
+
+
+def test_retrigger_reed_pull_request_event_posts_when_current_check_live(monkeypatch):
+    checks = [_in_progress("test", 21), check_run("review", rid=12)]
+    monkeypatch.setenv("CURRENT_CHECK_PASSED", "test")
+    rc, world, posts = _run_reed(
+        monkeypatch, [],
+        pr=make_pr(number=7),
+        reviews=[review("COMMENTED", REED, body=wait_body())],
+        checks=checks,
+        event="pull_request",
+        workflow_name="Tests",
+        head_sha=SHA,
+    )
+    assert rc == 0
+    assert _bodies(posts) == [{"pr": 7, "head_sha": SHA}]
+    gets = _gets(world)
+    assert f"repos/{REPO}/pulls/7" in gets
+    assert any("filter=all" in g and "check-runs" in g for g in gets)
+
+
+def test_notify_selina_pull_request_tests_failure(monkeypatch):
+    rc, world, posts = _run_selina(
+        monkeypatch, "pull_request",
+        open_prs=[make_pr(number=7)],
+        head_sha=SHA, workflow_name="Tests", conclusion="failure",
+    )
+    assert rc == 0
+    assert _bodies(posts) == [{
+        "event": "ci_failed", "workflow": "Tests", "pr": 7, "head_sha": SHA,
+    }]
+    assert world.write_calls() == []
+
+
+def test_notify_selina_pull_request_claude_passed_draft(monkeypatch):
+    rc, world, posts = _run_selina(
+        monkeypatch, "pull_request",
+        open_prs=[make_pr(number=7, draft=True)],
+        head_sha=SHA, workflow_name="Claude Review", conclusion="success",
+    )
+    assert rc == 0
+    assert _bodies(posts) == [{
+        "event": "claude_passed_draft", "pr": 7, "head_sha": SHA,
+    }]
+    _assert_hook(posts, SELINA_KEY)
 
 
 def test_checks_green_helper_current_check_rules():

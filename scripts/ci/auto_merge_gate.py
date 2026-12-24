@@ -44,10 +44,12 @@ REED_QA_WEBHOOK_URL, REED_QA_WEBHOOK_KEY, CURRENT_CHECK_PASSED (optional).
 notify-selina also: EVENT_NAME, REVIEW_ID, HEAD_SHA, WORKFLOW_NAME,
 WORKFLOW_CONCLUSION, SELINA_QA_WEBHOOK_URL, SELINA_QA_WEBHOOK_KEY.
 gate also: CURRENT_CHECK_PASSED (optional). When set to ``test`` or
-``review``, that named check may still be in_progress on this SHA; a
-newer queued or pending rerun is not green. The other required check
-must still be completed and successful. Unset means both checks must be
-completed and successful. Any other value is not green.
+``review``, that named check is green only when its latest run is
+in_progress, exactly one run is in_progress, and no run is queued or
+pending. The other required check must be completed and successful with
+no queued, pending, or in_progress run. Unset means both checks must be
+completed and successful with no active rerun. Any other value is not
+green.
 The live pull request, review, and check runs are re-read here; a fork is
 ignored. trigger-sage, retrigger-reed, and gate also ignore a closed or
 non-master PR.
@@ -640,9 +642,10 @@ def _latest_check(runs, name):
     return matched[-1]
 
 
-# The post-check job's own run is still in_progress. A newer queued or
-# pending rerun is the latest run and is not green.
-_CURRENT_CHECK_LIVE_STATUSES = frozenset({"in_progress"})
+# Queued/pending reruns block merge and retrigger. The post-check job's
+# own run is the single allowed in_progress run for CURRENT_CHECK_PASSED.
+_QUEUED_CHECK_STATUSES = frozenset({"queued", "pending", "waiting", "requested"})
+_ACTIVE_CHECK_STATUSES = _QUEUED_CHECK_STATUSES | {"in_progress"}
 
 
 def current_check_passed_name(explicit=None):
@@ -666,14 +669,16 @@ def _check_completed_success(run):
     )
 
 
-def _check_non_failed(run):
-    """Current job may still be in_progress; a queued rerun is not green."""
-    if not isinstance(run, dict):
-        return False
-    status = run.get("status")
-    if status == "completed":
-        return run.get("conclusion") == "success"
-    return status in _CURRENT_CHECK_LIVE_STATUSES
+def _named_runs(runs, name):
+    return [r for r in runs if isinstance(r, dict) and r.get("name") == name]
+
+
+def _any_named_status(runs, name, statuses):
+    return any(r.get("status") in statuses for r in _named_runs(runs, name))
+
+
+def _count_named_status(runs, name, status):
+    return sum(1 for r in _named_runs(runs, name) if r.get("status") == status)
 
 
 def _checks_green(runs, current_check_passed=None):
@@ -683,20 +688,27 @@ def _checks_green(runs, current_check_passed=None):
     for name in ("test", "review"):
         latest = _latest_check(runs, name)
         if current == name:
-            if not _check_non_failed(latest):
+            if _any_named_status(runs, name, _QUEUED_CHECK_STATUSES):
                 return False
-        elif not _check_completed_success(latest):
-            return False
+            if _count_named_status(runs, name, "in_progress") != 1:
+                return False
+            if latest is None or latest.get("status") != "in_progress":
+                return False
+        else:
+            if not _check_completed_success(latest):
+                return False
+            if _any_named_status(runs, name, _ACTIVE_CHECK_STATUSES):
+                return False
     return True
 
 
 def _fetch_check_runs(repo, head_sha):
-    """GET check runs page by page. Keep going while a page is full (100)."""
+    """GET every check run page. ``filter=all`` keeps reruns visible."""
     page = 1
     found = []
     while True:
         batch = gh_get(
-            f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100&page={page}"
+            f"repos/{repo}/commits/{head_sha}/check-runs?filter=all&per_page=100&page={page}"
         )
         if not isinstance(batch, dict):
             raise RuntimeError("expected check-runs object")
