@@ -700,3 +700,27 @@ def test_strip_says_when_the_position_is_paper_or_old():
     got = _hero([_bot()], dict(_BOOK, guard={"paused": True, "fill_pending": True}, pending_target_net=-1))
     assert all(k in got["h-guard"] for k in ("rb.guard_paused", "rb.fill_pending", "rb.pending(-1)"))
     assert _hero([_bot()])["h-guard"] is None
+
+
+def test_quiet_day_under_the_overlay_does_not_repeat_the_account_pnl():
+    """With the TX overlay every market day gets a point. A day that closed no
+    trip carries the running total only, never the day before's own figures."""
+    acct = {"acct_gross": 1070, "acct_trips": 1, "acct_estimated": 1, "acct_missing": 1}
+    book = [{"session": "2026-12-07", "acct_pnl": 1000, "acct_cumulative": 1000, **acct},
+            {"session": "2026-12-09", "acct_pnl": 200, "acct_cumulative": 1200, **acct}]
+    own = [{"session": p["session"], "real_pnl": p["acct_pnl"], "real_cumulative": p["acct_cumulative"]}
+           for p in book]
+    days = [{"session": f"2026-12-0{d}"} for d in (7, 8, 9)]
+    prog = (
+        _fns("fillPnlDays", "fleetPnlKeys", "fleetPnlStats")
+        + "const [book, own, days] = JSON.parse(process.argv[process.argv.length - 1]);\n"
+        "const run = (pts) => { const f = fillPnlDays(pts, days), k = fleetPnlKeys('real', f);\n"
+        "  return { key: k.day, total: fleetPnlStats(f, k.day).total, quiet: f[1] }; };\n"
+        "console.log(JSON.stringify([run(book), run(own)]));\n")
+    got, per_bot = _node(prog, [book, own, days])
+    assert got["key"] == "acct_pnl" and got["total"] == 1200
+    assert got["quiet"]["acct_cumulative"] == 1000
+    assert all(got["quiet"][k] == 0 for k in ("acct_pnl", *acct))
+    # No account book: the filled day must not make the page think there is one.
+    assert per_bot["key"] == "real_pnl" and per_bot["total"] == 1200
+    assert "acct_pnl" not in per_bot["quiet"]
