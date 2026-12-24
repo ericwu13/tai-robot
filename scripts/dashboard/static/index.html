@@ -2684,6 +2684,10 @@ function fillPnlDays(points, days) {
   if (!points.length || !days.length) return points;
   const zero = { sim_pnl: 0, real_pnl: 0, real_est_pnl: 0, trades: 0,
     real: 0, estimated: 0, unreliable: 0, missing: 0 };
+  // Per-day account figures from pnl_history._overlay_portfolio_real.
+  // Cumulative acct_* stay on last. Zero only when last already has the
+  // key, so a per-bot install keeps acct_pnl undefined for fleetPnlKeys.
+  const acctDay = ["acct_pnl", "acct_gross", "acct_trips", "acct_estimated", "acct_missing"];
   const byKey = new Map(points.map((p) => [p.session, p]));
   const current = new Set(days.filter((d) => d.is_current).map((d) => d.session));
   const first = points[0].session;
@@ -2693,7 +2697,11 @@ function fillPnlDays(points, days) {
   return keys.map((k) => {
     const p = byKey.get(k);
     if (p) { last = p; return p; }
-    return { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
+    const filled = { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
+    for (const key of acctDay) {
+      if (key in last && last[key] !== undefined) filled[key] = 0;
+    }
+    return filled;
   });
 }
 // Fleet 損益走勢 range: calendar days back from the newest session, inclusive.

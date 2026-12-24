@@ -506,6 +506,87 @@ def test_fleet_chart_draws_one_book_so_sim_cannot_flatten_real():
                           "bars": [p["sim_pnl"] for p in pts], "today": 1}
 
 
+def _pnl_day(session: str, **over) -> dict:
+    point = {
+        "session": session, "sim_cumulative": 0, "real_cumulative": 0,
+        "real_est_cumulative": 0, "sim_pnl": 0, "real_pnl": 0, "real_est_pnl": 0,
+        "trades": 0, "real": 0, "estimated": 0, "unreliable": 0, "missing": 0,
+        "is_current": False,
+    }
+    point.update(over)
+    return point
+
+
+def test_fill_pnl_days_zeros_coordinator_acct_on_a_quiet_day():
+    """A filled quiet day must not inherit the prior day's per-day acct_*.
+
+    Overlaying 台指期 copies ``last`` onto a market day with no P&L point.
+    Cumulative account figures stay; that day's own acct_* go to 0 so bars,
+    hover, window totals and missing/estimated counts do not double-count.
+    """
+    pts = [
+        _pnl_day("2026-12-07", acct_pnl=1000, acct_gross=1100, acct_trips=2,
+                 acct_estimated=1, acct_missing=1, acct_cumulative=1000,
+                 acct_gross_cumulative=1100),
+        _pnl_day("2026-12-09", acct_pnl=200, acct_gross=250, acct_trips=1,
+                 acct_estimated=0, acct_missing=0, acct_cumulative=1200,
+                 acct_gross_cumulative=1350, is_current=True),
+    ]
+    days = [{"session": "2026-12-07"}, {"session": "2026-12-08"},
+            {"session": "2026-12-09", "is_current": True}]
+    prog = (
+        _fns("fillPnlDays", "fleetPnlKeys", "fleetPnlStats")
+        + "const [pts, days] = JSON.parse(process.argv[process.argv.length - 1]);\n"
+        "const filled = fillPnlDays(pts, days);\n"
+        "const quiet = filled.find((p) => p.session === '2026-12-08');\n"
+        "console.log(JSON.stringify({ quiet, total: fleetPnlStats(filled, 'acct_pnl').total,\n"
+        "  keys: fleetPnlKeys('real', filled), sessions: filled.map((p) => p.session) }));\n"
+    )
+    got = _node(prog, [pts, days])
+    quiet = got["quiet"]
+    assert got["sessions"] == ["2026-12-07", "2026-12-08", "2026-12-09"]
+    assert quiet["acct_pnl"] == 0
+    assert quiet["acct_gross"] == 0
+    assert quiet["acct_trips"] == 0
+    assert quiet["acct_estimated"] == 0
+    assert quiet["acct_missing"] == 0
+    assert quiet["acct_cumulative"] == 1000
+    assert quiet["acct_gross_cumulative"] == 1100
+    assert quiet["filled"] is True
+    assert got["total"] == 1200
+    assert got["keys"] == {"day": "acct_pnl", "cum": "acct_cumulative", "net": True}
+
+
+def test_fill_pnl_days_leaves_acct_undefined_on_a_per_bot_install():
+    """A per-bot series has no acct_*. Filling a quiet day must not invent
+    ``acct_pnl: 0``, or fleetPnlKeys would treat the install as a coordinator
+    and draw the real chart from the wrong fields."""
+    pts = [
+        _pnl_day("2026-12-07", real_pnl=400, real_cumulative=400, real=1, trades=1),
+        _pnl_day("2026-12-09", real_pnl=80, real_cumulative=480, real=1, trades=1,
+                 is_current=True),
+    ]
+    days = [{"session": "2026-12-07"}, {"session": "2026-12-08"},
+            {"session": "2026-12-09", "is_current": True}]
+    prog = (
+        _fns("fillPnlDays", "fleetPnlKeys", "fleetPnlStats")
+        + "const [pts, days] = JSON.parse(process.argv[process.argv.length - 1]);\n"
+        "const filled = fillPnlDays(pts, days);\n"
+        "const quiet = filled.find((p) => p.session === '2026-12-08');\n"
+        "console.log(JSON.stringify({ quiet, hasAcct: Object.prototype.hasOwnProperty.call(quiet, 'acct_pnl'),\n"
+        "  keys: fleetPnlKeys('real', filled), total: fleetPnlStats(filled, 'real_pnl').total }));\n"
+    )
+    got = _node(prog, [pts, days])
+    quiet = got["quiet"]
+    assert got["hasAcct"] is False
+    assert "acct_pnl" not in quiet
+    assert quiet["filled"] is True
+    assert quiet["real_pnl"] == 0
+    assert quiet["real_cumulative"] == 400
+    assert got["keys"] == {"day": "real_pnl", "cum": "real_cumulative", "net": False}
+    assert got["total"] == 480
+
+
 def test_window_summary_and_real_detection():
     pts = _sessions(6)
     for p, v in zip(pts, [500, -200, 0, 900, -700, 100]):
