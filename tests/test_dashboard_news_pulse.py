@@ -352,6 +352,7 @@ def test_page_alerts_only_on_trouble_and_never_misses_it():
         [{"votes": ok, "w2": {"stale": True, "age_s": 10800}}, None],
         [{"votes": votes("W4", fetch_failing=True, fetch_error_streak=3)}, None],
         [{"votes": votes("W4", stale=True, last_check="08-01")}, None],
+        [{"votes": votes("W3", fetch_failing=True, fetch_error_streak=6)}, None],
         [{"votes": votes("W3", stale=True, last_check="08-01")}, None],
         [{"votes": ok, "w3": {"failing": True, "error_streak": 2, "last_error": "404"}}, None],
         [{"votes": ok, "events": {"error": "missing"}}, None],
@@ -360,10 +361,11 @@ def test_page_alerts_only_on_trouble_and_never_misses_it():
     assert got[1] == ["nt.w2_quotes(10800s)"]
     assert got[2] == ["nt.fetch_fail(W4,3)"]
     assert got[3] == ["nt.stopped(W4,08-01)"]
-    assert got[4] == ["pulse.w3_stale(08-01)"]
-    assert got[5] == ["pulse.w3_fail_a(2,404)pulse.w3_fail_b(—)"]
-    assert got[6] == ["nt.calendar"]
-    assert got[7] == ["nt.held(A)"]
+    assert got[4] == ["nt.fetch_fail(W3,6)"]
+    assert got[5] == ["pulse.w3_stale(08-01)"]
+    assert got[6] == ["pulse.w3_fail_a(2,404)pulse.w3_fail_b(—)"]
+    assert got[7] == ["nt.calendar"]
+    assert got[8] == ["nt.held(A)"]
 
 
 def test_sentiment_pane_follows_the_candles_and_one_spike_cannot_flatten_it():
@@ -384,3 +386,23 @@ def test_sentiment_pane_follows_the_candles_and_one_spike_cannot_flatten_it():
     assert got["steps"][-1]["value"] == -1.58                    # the live net, not the last log line
     assert got["quiet"] == 3.0                                   # the vote band stays in view
     assert got["spike"] < 5
+
+
+def test_w2_doubtful_close_has_a_short_label_and_stays_in_view():
+    """Live 2026-12-24: the monitor's whole SUSPECT sentence became the row's
+    label and pushed the page 183 px wide on a narrow window."""
+    from scripts.dashboard import bridge_panels
+    from tests.test_dashboard_pnl_history import _method_body
+    reason = "SUSPECT prev close — last daily close is 2026-12-22 (1 trading day(s) missing before 2026-12-24)"
+    assert bridge_panels._stale_label(reason) == "前收盤價存疑"
+    assert bridge_panels._stale_label(reason, "en") == "Previous close in doubt"
+    fold = _method_body("renderStrip")
+    keep = fold[fold.index("const closed = all.filter("):fold.index("const open = ")]
+    prog = ("const all = JSON.parse(process.argv[process.argv.length - 1]);\n" + keep +
+            "\nconsole.log(JSON.stringify(closed.map((r) => r.id)));\n")
+    rows = [{"id": "live", "fresh": True, "stale_reason": ""},
+            {"id": "us_closed", "fresh": False, "stale_reason": "quote older than its allowance"},
+            {"id": "old_period", "fresh": False, "stale_reason": "last bar is not in the current period"},
+            {"id": "failed", "fresh": False, "stale_reason": "fetch_failed"},
+            {"id": "suspect", "fresh": False, "stale_reason": reason}]
+    assert _page_node(prog, rows) == ["us_closed", "old_period"]

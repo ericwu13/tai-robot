@@ -121,6 +121,8 @@ def _stale_label(reason: str, lang: str = "zh") -> str:
         return ""
     if reason == "fetch_failed":
         return T(lang, "w2.stale.fetch_failed")
+    if reason.upper().startswith("SUSPECT"):
+        return T(lang, "w2.stale.suspect")      # the full reason is in the row's title
     if "allowance" in reason:
         return T(lang, "w2.stale.allowance")
     if "period" in reason or "last bar" in reason:

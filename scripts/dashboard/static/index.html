@@ -262,6 +262,7 @@ pre.log .P3 { color: var(--muted); }
 .sheet .cm + .cm { border-top: 0; }
 #w2-body { display: grid; gap: 6px; }
 #w2-body .trow { grid-template-columns: minmax(118px, 1.1fr) 60px minmax(80px, 1.6fr) 142px; }
+#w2-body .trow .th { white-space: normal; overflow-wrap: anywhere; }
 .w2-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 4px 40px; }
 .trend-panel { margin-bottom: 16px; }
 .trend-sym { font-size: 12px; font-weight: 400; margin-left: 8px; }
@@ -1066,7 +1067,7 @@ const I18N = {
     "nt.degraded": "有 {p0} 個新聞來源抓不到",
     "nt.no_state": "找不到狀態檔，無法確認是否在跑",
     "nt.impact": "影響{p0}",
-    "nt.closed": "另外 {p0} 個市場休市",
+    "nt.closed": "另外 {p0} 檔目前沒有新報價",
     "nt.px": "{p0}，30 分 K",
     "nt.senti": "情緒",
     "nt.band": "灰帶（±{p0}）以內不投票",
@@ -1721,7 +1722,7 @@ const I18N = {
     "nt.degraded": "{p0} news feeds could not be fetched",
     "nt.no_state": "No state file, so it cannot be confirmed as running",
     "nt.impact": "{p0} impact",
-    "nt.closed": "{p0} more markets closed",
+    "nt.closed": "{p0} more without a new quote",
     "nt.px": "{p0}, 30-minute candles",
     "nt.senti": "Sentiment",
     "nt.band": "No vote inside the grey band (±{p0})",
@@ -3735,7 +3736,8 @@ const App = {
     return el("tr", null,
       el("td", { class: "src" }, mapLabel(W_LABEL, v.source) || v.source),
       el("td", { class: "basis" }, ...basis),
-      el("td", { class: "vote" }, dir ? el("span", { class: dir[0] }, t(dir[1]))
+      // A vote the classification will drop is not painted as a live one.
+      el("td", { class: "vote" }, dir ? el("span", { class: v.will_count === false ? "muted" : dir[0] }, t(dir[1]))
         : el("span", { class: "muted" }, v.vote_expired ? t("pulse.expired") : t("vote.none"))),
       el("td", { class: "versus" }, !dir || !c ? "" : c.agrees == null ? t("mb.no_side") : t(c.agrees ? "mb.agree" : "mb.disagree")),
       el("td", { class: "when" }, v.last_check ? el("span", { class: v.stale || v.failing ? "note" : "" }, v.last_check.slice(5)) : "—"));
@@ -3798,9 +3800,10 @@ const App = {
         r.pct === null ? "—" : (r.pct > 0 ? "+" : "") + r.pct.toFixed(2) + "%"),
       pctBar(r, css),
       el("span", { class: "th" }, r.fresh ? t("w2.th_fresh", {p0: Math.abs(r.up), p1: Math.abs(r.vote_up)}) : r.stale_label));
-    // A closed market says nothing tonight: folded. A failed fetch stays out.
+    // No new quote (a closed market) says nothing right now: folded. A failed
+    // fetch or a doubtful previous close is trouble and stays out.
     const all = (w.groups || []).flatMap((g) => g.rows);
-    const closed = all.filter((r) => !r.fresh && /period|last bar/.test(r.stale_reason || ""));
+    const closed = all.filter((r) => !r.fresh && /period|last bar|allowance/.test(r.stale_reason || "") && !/suspect/i.test(r.stale_reason));
     const open = all.filter((r) => !closed.includes(r));
     const keep = box.querySelector("details"), wasOpen = !!(keep && keep.open);
     const fold = closed.length ? el("details", null, el("summary", null, t("nt.closed", {p0: closed.length})),
