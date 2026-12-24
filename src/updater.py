@@ -16,9 +16,12 @@ Design notes
   or a checksum download error deletes the zip and raises
   ``ChecksumError`` so the GUI can retry in-app instead of exiting
   into a broken swap.
-- The GitHub owner/repo is derived from the ``origin`` remote when running
-  from a source checkout, and falls back to the hard-coded default otherwise
-  (the frozen exe has no .git).
+- The default update source is ``ericwu13/tai-robot-releases``. When
+  ``TAI_UPDATE_REPO`` is unset, ``releases/latest`` is queried there first
+  and, on 404, network/HTTP error, or a release with no zip asset, the
+  lookup falls back to ``ericwu13/tai-robot``. ``TAI_UPDATE_OWNER`` and
+  ``TAI_UPDATE_REPO`` override the owner and repo; an explicit
+  ``TAI_UPDATE_REPO`` is queried directly with no fallback.
 - The swap runs from a detached ``.bat`` because a running exe cannot
   overwrite itself on Windows — a separate process must wait for it to exit.
 
@@ -43,8 +46,12 @@ from collections import deque
 from typing import Callable, NamedTuple
 
 # GitHub repo this app updates from. Overridable via env for forks/testing.
-GITHUB_OWNER = os.environ.get("TAI_UPDATE_OWNER", "ericwu13")
-GITHUB_REPO = os.environ.get("TAI_UPDATE_REPO", "tai-robot")
+# Defaults query the public releases repo first, then the code repo.
+DEFAULT_UPDATE_OWNER = "ericwu13"
+PRIMARY_UPDATE_REPO = "tai-robot-releases"
+FALLBACK_UPDATE_REPO = "tai-robot"
+GITHUB_OWNER = os.environ.get("TAI_UPDATE_OWNER", DEFAULT_UPDATE_OWNER)
+GITHUB_REPO = os.environ.get("TAI_UPDATE_REPO", PRIMARY_UPDATE_REPO)
 
 # Top-level directory inside the release zip (matches build_release.py COLLECT
 # name). The swap copies from ``<extract_dir>/<PAYLOAD_SUBDIR>`` into app_dir.
@@ -109,16 +116,29 @@ def is_newer(latest_version: str, current_version: str) -> bool:
 
 # ── GitHub release lookup ───────────────────────────────────────────
 
-def get_latest_release(timeout: float = 10.0) -> ReleaseInfo | None:
-    """Fetch the latest GitHub release. Returns None on any network error.
+def _update_owner() -> str:
+    """Owner for GitHub release lookup, read at call time."""
+    return os.environ.get("TAI_UPDATE_OWNER", DEFAULT_UPDATE_OWNER)
 
-    Picks the first release asset whose name ends in ``.zip`` as the
-    downloadable payload, and the matching ``<zip>.sha256`` asset as
-    ``checksum_url`` (or ``<zip url>.sha256`` when the listing omits it).
+
+def _update_repos() -> tuple[str, ...]:
+    """Repos to query, in order.
+
+    An explicit ``TAI_UPDATE_REPO`` is honored directly. Otherwise the
+    public releases repo is tried first, then the code repo.
     """
+    if "TAI_UPDATE_REPO" in os.environ:
+        return (os.environ["TAI_UPDATE_REPO"],)
+    return (PRIMARY_UPDATE_REPO, FALLBACK_UPDATE_REPO)
+
+
+def _fetch_latest_release(
+    owner: str, repo: str, timeout: float,
+) -> ReleaseInfo | None:
+    """Fetch ``releases/latest`` for one repo. None on any lookup failure."""
     import httpx
 
-    url = _API_LATEST.format(owner=GITHUB_OWNER, repo=GITHUB_REPO)
+    url = _API_LATEST.format(owner=owner, repo=repo)
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -168,6 +188,26 @@ def get_latest_release(timeout: float = 10.0) -> ReleaseInfo | None:
         notes=notes,
         checksum_url=checksum_url,
     )
+
+
+def get_latest_release(timeout: float = 10.0) -> ReleaseInfo | None:
+    """Fetch the latest GitHub release. Returns None on any network error.
+
+    Picks the first release asset whose name ends in ``.zip`` as the
+    downloadable payload, and the matching ``<zip>.sha256`` asset as
+    ``checksum_url`` (or ``<zip url>.sha256`` when the listing omits it).
+
+    With default settings, ``ericwu13/tai-robot-releases`` is queried
+    first. A 404, network/HTTP error, or missing zip asset falls back to
+    ``ericwu13/tai-robot``. An explicit ``TAI_UPDATE_REPO`` skips that
+    fallback.
+    """
+    owner = _update_owner()
+    for repo in _update_repos():
+        info = _fetch_latest_release(owner, repo, timeout)
+        if info is not None:
+            return info
+    return None
 
 
 # ── download ────────────────────────────────────────────────────────
