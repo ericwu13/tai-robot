@@ -1,4 +1,4 @@
-"""Bug report builder — creates a debug zip and admin submission instructions.
+"""Bug report builder — creates debug zip and GitHub issue URL.
 
 Pure logic, no GUI dependencies. Returns results for the caller to display.
 """
@@ -6,8 +6,10 @@ Pure logic, no GUI dependencies. Returns results for the caller to display.
 from __future__ import annotations
 
 import os
+import platform
+import urllib.parse
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from src.utils.log_redact import redact_report_text
@@ -33,7 +35,6 @@ class BugReport:
     files_added: int
     issue_url: str
     title: str
-    submit_instructions: str = ""
 
 
 def build_bug_report(
@@ -48,13 +49,10 @@ def build_bug_report(
     repo: str = "ericwu13/tai-robot",
     now: datetime | None = None,
 ) -> BugReport | None:
-    """Create a debug zip and instructions to send it to the administrator.
+    """Create a debug zip and GitHub issue URL.
 
     Returns None if no files were collected (caller should show a message).
-    ``repo`` is accepted for call-site compatibility and is unused: bug
-    reports are not filed as public GitHub issues.
     """
-    del repo  # public GitHub Issues are not used for bug reports
     if now is None:
         from src.live.live_runner import _taipei_now
         now = _taipei_now()
@@ -111,19 +109,34 @@ def build_bug_report(
             pass
         return None
 
+    # Build issue body (compact — logs are in the zip)
+    body = f"""**Version**: v{app_version}
+**OS**: {platform.platform()}
+**Python**: {platform.python_version()}
+**Strategy**: {strategy}
+**Symbol**: {symbol}
+**Mode**: {mode}
+**Position**: {position:+d}
+
+## Description
+<!-- Describe what happened -->
+
+
+## Attachments
+Debug zip: `{os.path.basename(zip_path)}` ({files_added} files)
+Please drag-drop the zip file into this issue.
+"""
+
     title = f"[Bug] {strategy} on {symbol}"
-    zip_name = os.path.basename(zip_path)
-    submit_instructions = (
-        f"Send the generated zip `{zip_name}` ({files_added} files) to the "
-        f"administrator/maintainer. Include version v{app_version}, "
-        f"strategy {strategy}, symbol {symbol}, mode {mode}, "
-        f"position {position:+d}."
+    issue_url = (
+        f"https://github.com/{repo}/issues/new?"
+        f"title={urllib.parse.quote(title)}&"
+        f"body={urllib.parse.quote(body)}"
     )
 
     return BugReport(
         zip_path=zip_path,
         files_added=files_added,
-        issue_url="",
+        issue_url=issue_url,
         title=title,
-        submit_instructions=submit_instructions,
     )

@@ -214,10 +214,7 @@ class Bad:
         assert len(errors) == 1
         assert "Unsupported indicator" in errors[0]
         assert "'vwap'" in errors[0]
-        assert "github.com" not in errors[0]
-        assert "ericwu13/tai-robot/issues" not in errors[0]
-        lowered = errors[0].lower()
-        assert "administrator" in lowered or "maintainer" in lowered
+        assert "github.com" in errors[0]
 
     def test_unsupported_indicator_submodule(self):
         """Importing from a non-existent indicator submodule should also be caught."""
