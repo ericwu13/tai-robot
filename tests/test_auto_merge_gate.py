@@ -222,17 +222,13 @@ def _env(monkeypatch, world, **extra):
 
 
 def _gate(monkeypatch, pr=None, files=None, reviews=None, threads=None, merges=None,
-          checks=None, reread_pr=None, api_errors=None, current_check_passed=None, **env):
+          checks=None, reread_pr=None, api_errors=None, open_prs=None, **env):
     world = World(
         pr=pr, files=files, reviews=reviews, threads=threads, merges=merges,
         check_runs=green_checks() if checks is None else checks,
-        reread_pr=reread_pr, api_errors=api_errors,
+        reread_pr=reread_pr, api_errors=api_errors, open_prs=open_prs,
     )
     _env(monkeypatch, world, **env)
-    if current_check_passed is None:
-        monkeypatch.delenv("CURRENT_CHECK_PASSED", raising=False)
-    else:
-        monkeypatch.setenv("CURRENT_CHECK_PASSED", current_check_passed)
     rc = mod.gate()
     return rc, world
 
@@ -2028,16 +2024,27 @@ def test_workflow_yaml_is_least_privilege():
     assert "cursor[bot]" in gate["if"]
     assert "github.event.pull_request.state == 'open'" in gate["if"]
     assert "github.event.pull_request.base.ref == 'master'" in gate["if"]
+    assert "github.event_name == 'workflow_run'" in reed["if"]
+    assert "github.event.workflow_run.conclusion == 'success'" in reed["if"]
+    assert "github.event.workflow_run.event == 'pull_request'" in reed["if"]
+    assert "github.event.workflow_run.head_repository.full_name == github.repository" in reed["if"]
     assert "github.event_name == 'pull_request_review'" in reed["if"]
     assert "github.event.action == 'submitted'" in reed["if"]
     assert "github.event.review.user.login == 'cursor[bot]'" in reed["if"]
     assert "github.event.pull_request.base.ref == 'master'" in reed["if"]
+    assert "github.event_name == 'workflow_run'" in gate["if"]
+    assert "github.event.workflow_run.conclusion == 'success'" in gate["if"]
     sel_if = selina["if"]
     assert "github.event_name == 'pull_request_review'" in sel_if
     assert "github.event.action == 'submitted'" in sel_if
     assert "github.event.review.user.login == 'cursor[bot]'" in sel_if
     assert "github.event.pull_request.state == 'open'" in sel_if
     assert "github.event.pull_request.head.repo.full_name == github.repository" in sel_if
+    assert "github.event.workflow_run.event == 'pull_request'" in sel_if
+    assert "github.event.workflow_run.head_repository.full_name == github.repository" in sel_if
+    assert "github.event.workflow_run.conclusion == 'failure'" in sel_if
+    assert "github.event.workflow_run.conclusion == 'success'" in sel_if
+    assert "github.event.workflow_run.name == 'Claude Review'" in sel_if
     assert "github.event_name == 'pull_request_target'" in sel_if
     assert "github.event.action == 'closed'" in sel_if
     assert "github.event.pull_request.merged == true" in sel_if
@@ -2055,8 +2062,15 @@ def test_workflow_yaml_is_least_privilege():
         "REVIEW_STATE", "HEAD_SHA", "WORKFLOW_NAME", "WORKFLOW_CONCLUSION",
         "MERGED_HEAD_REF", "SELINA_QA_WEBHOOK_URL", "SELINA_QA_WEBHOOK_KEY",
     }
-    assert reed["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
-    assert selina["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    head_sha_fallback = (
+        "${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}"
+    )
+    assert reed["env"]["HEAD_SHA"] == head_sha_fallback
+    assert selina["env"]["HEAD_SHA"] == head_sha_fallback
+    assert reed["env"]["WORKFLOW_NAME"] == "${{ github.event.workflow_run.name }}"
+    assert selina["env"]["WORKFLOW_NAME"] == "${{ github.event.workflow_run.name }}"
+    assert selina["env"]["WORKFLOW_CONCLUSION"] == "${{ github.event.workflow_run.conclusion }}"
+    assert gate["env"]["HEAD_SHA"] == "${{ github.event.workflow_run.head_sha }}"
     assert "secrets.SAGE_REVIEW_WEBHOOK_URL" in trig["env"]["SAGE_REVIEW_WEBHOOK_URL"]
     assert "secrets.SAGE_REVIEW_WEBHOOK_KEY" in trig["env"]["SAGE_REVIEW_WEBHOOK_KEY"]
     assert "secrets.REED_QA_WEBHOOK_URL" in reed["env"]["REED_QA_WEBHOOK_URL"]
@@ -2080,8 +2094,9 @@ def test_workflow_yaml_is_least_privilege():
         "converted_to_draft", "labeled", "unlabeled", "closed",
     ]
     assert on["pull_request_review"]["types"] == ["submitted", "dismissed"]
-    assert "workflow_run" not in on
-    assert "workflow_run:" not in text
+    assert on["workflow_run"]["workflows"] == ["Tests", "Claude Review"]
+    assert on["workflow_run"]["types"] == ["completed"]
+    assert "workflow_run:" in text
     assert "pull_request_target:" in text
     assert "pull_request_review:" in text
     for token in ("opened", "synchronize", "reopened", "ready_for_review",
@@ -2104,20 +2119,24 @@ def test_workflow_job_names_do_not_collide_with_status_context():
         assert (job_cfg or {}).get("name") != "approval-gate"
 
 
-def test_review_event_steps_pass_pr_head_sha():
-    """Review events have no workflow_run; HEAD_SHA is the live PR head."""
+def test_review_event_steps_fall_back_head_sha():
+    """A review run has no workflow_run.head_sha. HEAD_SHA falls back to the PR head."""
     text = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
     job = doc["jobs"]["auto-merge"]
+    fallback = "${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}"
     matched = []
     for step in job.get("steps") or []:
         env = step.get("env") or {}
         if "HEAD_SHA" not in env:
             continue
         matched.append(step.get("name"))
-        assert env["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+        if step.get("name") == "Run approval gate":
+            assert env["HEAD_SHA"] == "${{ github.event.workflow_run.head_sha }}"
+        else:
+            assert env["HEAD_SHA"] == fallback
         assert "${{" not in (step.get("run") or "")
-    assert set(matched) == {"Retrigger Reed", "Notify Selina"}
+    assert set(matched) == {"Run approval gate", "Retrigger Reed", "Notify Selina"}
 
 
 def test_eval_approval_gate_mints_app_token_for_merge():
@@ -2371,92 +2390,37 @@ def test_disable_auto_merge_unavailable_does_not_fail_gate(monkeypatch):
     assert world.merge_calls() == [_disable()]
 
 
-@pytest.mark.parametrize("current,checks,should_merge", [
-    ("test", [_in_progress("test", 21), check_run("review", rid=12)], True),
-    ("review", [check_run("test", rid=11), _in_progress("review", 22)], True),
-    ("test", [_in_progress("test", 21)], False),
-    ("review", [_in_progress("review", 22)], False),
-    ("test", [_in_progress("test", 21),
-              check_run("review", rid=12, conclusion="failure")], False),
-    ("review", [check_run("test", rid=11, conclusion="failure"),
-                _in_progress("review", 22)], False),
-    ("test", [check_run("review", rid=12)], False),
-    ("review", [check_run("test", rid=11)], False),
-    ("test", [check_run("test", rid=21, conclusion="failure"),
-              check_run("review", rid=12)], False),
-    ("review", [check_run("test", rid=11),
-                check_run("review", rid=22, conclusion="failure")], False),
-    ("lint", green_checks(), False),
-    ("", green_checks(), True),
-], ids=[
-    "test-in-progress-review-green",
-    "review-in-progress-test-green",
-    "test-current-review-missing",
-    "review-current-test-missing",
-    "test-current-review-failed",
-    "review-current-test-failed",
-    "test-current-but-missing",
-    "review-current-but-missing",
-    "test-current-latest-failed",
-    "review-current-latest-failed",
-    "unknown-current-name",
-    "unset-both-green",
-])
-def test_current_check_passed_fail_closed(monkeypatch, current, checks, should_merge):
-    passed = None if current == "" else current
-    rc, world = _approved_code_gate(
-        monkeypatch, checks=checks, current_check_passed=passed,
-    )
-    assert rc == 0
-    if should_merge:
-        assert world.merge_calls() == [_direct()]
-    else:
-        assert world.merge_calls() == []
-
-
-def test_unset_current_check_requires_both_completed_success(monkeypatch):
-    rc, world = _approved_code_gate(
-        monkeypatch,
-        checks=[_in_progress("test", 21), check_run("review", rid=12)],
-        current_check_passed=None,
-    )
-    assert rc == 0
-    assert world.merge_calls() == []
-
-
-@pytest.mark.parametrize("status", ["queued", "pending", "waiting", "requested"])
-def test_current_check_passed_blocks_newer_queued_rerun(monkeypatch, status):
-    """A newer queued/pending rerun is the latest run and must not count as green."""
-    checks = [
+@pytest.mark.parametrize("checks", [
+    [_in_progress("test", 21), check_run("review", rid=12)],
+    [check_run("test", rid=11), _in_progress("review", 22)],
+    [check_run("review", rid=12)],
+    [check_run("test", rid=11)],
+    [check_run("test", rid=21, conclusion="failure"), check_run("review", rid=12)],
+    [check_run("test", rid=11), check_run("review", rid=22, conclusion="failure")],
+    [
         check_run("test", rid=11, conclusion="success"),
-        check_run(
-            "test", rid=21, status=status, conclusion=None,
-            completed=None, started=None,
-        ),
+        check_run("test", rid=21, status="queued", conclusion=None, completed=None),
         check_run("review", rid=12),
-    ]
-    rc, world = _approved_code_gate(
-        monkeypatch, checks=checks, current_check_passed="test",
-    )
-    assert rc == 0
-    assert world.merge_calls() == []
-    assert mod._checks_green(checks, current_check_passed="test") is False
-
-
-def test_current_check_passed_allows_in_progress_own_run(monkeypatch):
-    checks = [
+    ],
+    [
         check_run("test", rid=11, conclusion="success"),
         _in_progress("test", 21),
         check_run("review", rid=12),
-    ]
-    rc, world = _approved_code_gate(
-        monkeypatch, checks=checks, current_check_passed="test",
-    )
+    ],
+    [_in_progress("test", 21), _in_progress("test", 22), check_run("review", rid=12)],
+], ids=[
+    "test-in-progress", "review-in-progress", "missing-test", "missing-review",
+    "test-failed", "review-failed", "queued-rerun", "newer-in-progress",
+    "two-in-progress",
+])
+def test_direct_merge_requires_both_checks_completed_success(monkeypatch, checks):
+    rc, world = _approved_code_gate(monkeypatch, checks=checks)
     assert rc == 0
-    assert world.merge_calls() == [_direct()]
+    assert world.merge_calls() == []
+    assert mod._checks_green(checks) is False
 
 
-def test_retrigger_reed_current_check_skips_queued_rerun(monkeypatch):
+def test_retrigger_reed_skips_queued_rerun(monkeypatch):
     checks = [
         check_run("test", rid=11, conclusion="success"),
         check_run(
@@ -2465,44 +2429,13 @@ def test_retrigger_reed_current_check_skips_queued_rerun(monkeypatch):
         ),
         check_run("review", rid=12),
     ]
-    monkeypatch.setenv("CURRENT_CHECK_PASSED", "test")
     rc, world, posts = _run_reed(
         monkeypatch, [make_pr(number=7)],
         reviews=[review("COMMENTED", REED, body=wait_body())],
-        checks=checks, event="pull_request", workflow_name="Tests",
+        checks=checks, workflow_name="Tests",
     )
     assert rc == 0 and posts == []
     assert any("check-runs" in g for g in _gets(world))
-
-
-def test_current_check_passed_blocks_two_in_progress_runs(monkeypatch):
-    checks = [
-        _in_progress("test", 21),
-        _in_progress("test", 22),
-        check_run("review", rid=12),
-    ]
-    rc, world = _approved_code_gate(
-        monkeypatch, checks=checks, current_check_passed="test",
-    )
-    assert rc == 0
-    assert world.merge_calls() == []
-    assert mod._checks_green(checks, current_check_passed="test") is False
-
-
-def test_current_check_passed_blocks_latest_queued_without_in_progress(monkeypatch):
-    checks = [
-        check_run(
-            "test", rid=21, status="queued", conclusion=None,
-            completed=None, started=None,
-        ),
-        check_run("review", rid=12),
-    ]
-    rc, world = _approved_code_gate(
-        monkeypatch, checks=checks, current_check_passed="test",
-    )
-    assert rc == 0
-    assert world.merge_calls() == []
-    assert mod._checks_green(checks, current_check_passed="test") is False
 
 
 def test_fetch_check_runs_passes_filter_all(monkeypatch):
@@ -2518,70 +2451,30 @@ def test_fetch_check_runs_passes_filter_all(monkeypatch):
     )
 
 
-def test_retrigger_reed_pull_request_event_posts_when_current_check_live(monkeypatch):
-    checks = [_in_progress("test", 21), check_run("review", rid=12)]
-    monkeypatch.setenv("CURRENT_CHECK_PASSED", "test")
-    rc, world, posts = _run_reed(
-        monkeypatch, [],
-        pr=make_pr(number=7),
-        reviews=[review("COMMENTED", REED, body=wait_body())],
-        checks=checks,
-        event="pull_request",
-        workflow_name="Tests",
-        head_sha=SHA,
-    )
-    assert rc == 0
-    assert _bodies(posts) == [{"pr": 7, "head_sha": SHA}]
-    gets = _gets(world)
-    assert f"repos/{REPO}/pulls/7" in gets
-    assert any("filter=all" in g and "check-runs" in g for g in gets)
-
-
-def test_notify_selina_pull_request_tests_failure(monkeypatch):
-    rc, world, posts = _run_selina(
-        monkeypatch, "pull_request",
+def test_gate_resolves_pr_from_workflow_run_head_sha(monkeypatch):
+    world = World(
+        files=[{"filename": "src/a.py"}],
+        reviews=[review("APPROVED", REED)],
+        check_runs=green_checks(),
         open_prs=[make_pr(number=7)],
-        head_sha=SHA, workflow_name="Tests", conclusion="failure",
     )
+    _env(monkeypatch, world)
+    monkeypatch.delenv("PR", raising=False)
+    monkeypatch.setenv("HEAD_SHA", SHA)
+    rc = mod.gate()
     assert rc == 0
-    assert _bodies(posts) == [{
-        "event": "ci_failed", "workflow": "Tests", "pr": 7, "head_sha": SHA,
-    }]
-    assert world.write_calls() == []
+    assert world.merge_calls() == [_direct()]
 
 
-def test_notify_selina_pull_request_claude_passed_draft(monkeypatch):
-    rc, world, posts = _run_selina(
-        monkeypatch, "pull_request",
-        open_prs=[make_pr(number=7, draft=True)],
-        head_sha=SHA, workflow_name="Claude Review", conclusion="success",
-    )
-    assert rc == 0
-    assert _bodies(posts) == [{
-        "event": "claude_passed_draft", "pr": 7, "head_sha": SHA,
-    }]
-    _assert_hook(posts, SELINA_KEY)
-
-
-def test_checks_green_helper_current_check_rules():
+def test_checks_green_helper_requires_completed_success():
     both = green_checks()
     assert mod._checks_green(both) is True
     in_prog_test = [_in_progress("test", 21), check_run("review", rid=12)]
     assert mod._checks_green(in_prog_test) is False
-    assert mod._checks_green(in_prog_test, current_check_passed="test") is True
-    assert mod._checks_green(in_prog_test, current_check_passed="review") is False
     missing = [check_run("review", rid=12)]
-    assert mod._checks_green(missing, current_check_passed="test") is False
+    assert mod._checks_green(missing) is False
     failed = [check_run("test", rid=21, conclusion="failure"), check_run("review", rid=12)]
-    assert mod._checks_green(failed, current_check_passed="test") is False
-    assert mod._checks_green(both, current_check_passed="lint") is False
-
-
-_POST_CHECK_GUARD = (
-    "github.event_name == 'pull_request' && "
-    "github.event.pull_request.head.repo.full_name == github.repository && "
-    "github.event.pull_request.base.ref == 'master'"
-)
+    assert mod._checks_green(failed) is False
 
 
 def test_test_yml_drops_master_push_and_keeps_ubuntu_latest():
@@ -2594,16 +2487,11 @@ def test_test_yml_drops_master_push_and_keeps_ubuntu_latest():
     assert "paths-ignore" not in text
     job = doc["jobs"]["test"]
     assert job["runs-on"] == "ubuntu-latest"
+    assert job["permissions"] == {"contents": "read"}
     dumped = yaml.dump(job)
-    assert "scripts/ci/auto_merge_gate.py" in dumped or "auto_merge_gate.py" in dumped
-    assert "CURRENT_CHECK_PASSED" in dumped
-    assert "origin/master" in dumped or "ref=master" in dumped or "ref: master" in dumped
-    assert _POST_CHECK_GUARD.split(" && ")[0] in dumped
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in dumped
-    assert "github.event.pull_request.base.ref == 'master'" in dumped
-    perms = job["permissions"]
-    for key in ("checks", "pull-requests", "contents", "statuses"):
-        assert key in perms
+    assert "auto_merge_gate.py" not in dumped
+    assert "CURRENT_CHECK_PASSED" not in dumped
+    assert "contents: write" not in dumped
 
 
 def test_short_jobs_run_on_ubuntu_slim():
@@ -2623,18 +2511,18 @@ def test_short_jobs_run_on_ubuntu_slim():
     assert test_doc["jobs"]["test"]["runs-on"] == "ubuntu-latest"
 
 
-def test_claude_review_yml_invokes_master_gate_after_pass():
+def test_claude_review_yml_stays_read_only_on_ubuntu_slim():
     text = (ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8")
     doc = yaml.safe_load(text)
     job = doc["jobs"]["review"]
     dumped = yaml.dump(job)
-    assert "CURRENT_CHECK_PASSED" in dumped
-    assert "review" in dumped
-    assert "auto_merge_gate.py" in dumped
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in dumped
-    assert "github.event.pull_request.base.ref == 'master'" in dumped
-    perms = job["permissions"]
-    for key in ("checks", "pull-requests", "contents", "statuses"):
-        assert key in perms
+    assert "auto_merge_gate.py" not in dumped
+    assert "CURRENT_CHECK_PASSED" not in dumped
+    assert job["permissions"] == {
+        "contents": "read",
+        "pull-requests": "write",
+        "issues": "write",
+        "id-token": "write",
+    }
     assert job["runs-on"] == "ubuntu-slim"
     assert doc["jobs"]["resolve-threads"]["runs-on"] == "ubuntu-slim"

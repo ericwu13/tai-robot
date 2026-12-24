@@ -23,10 +23,10 @@
         non-draft, same-repo master PR whose only Reed review at that SHA
         is COMMENTED with verdict WAIT (``**WAIT**`` or ``Verdict: WAIT``;
         a later CHANGES NEEDED line does not count, and APPROVED does not).
-        ``workflow_run`` and ``pull_request`` post only for the check that
-        finished last (``completed_at``, then id). ``pull_request_review``
-        uses the live PR head and skips that ordering rule. Missing webhook
-        secrets skip with exit 0.
+        ``workflow_run`` posts only for the check that finished last
+        (``completed_at``, then id). ``pull_request_review`` uses the live
+        PR head and skips that ordering rule. Missing webhook secrets skip
+        with exit 0.
 
     python auto_merge_gate.py notify-selina
         POST a Selina webhook for a cursor[bot] Reed or Sage review, a CI
@@ -40,16 +40,12 @@ gate also: RUN_URL (optional link on the status). MERGE_GH_TOKEN is optional;
 when set and non-empty, only the ``gh pr merge`` subprocess uses it as
 GH_TOKEN. Status writes and reads keep GH_TOKEN.
 retrigger-reed also: HEAD_SHA, EVENT_NAME, PR, WORKFLOW_NAME,
-REED_QA_WEBHOOK_URL, REED_QA_WEBHOOK_KEY, CURRENT_CHECK_PASSED (optional).
+REED_QA_WEBHOOK_URL, REED_QA_WEBHOOK_KEY.
 notify-selina also: EVENT_NAME, REVIEW_ID, HEAD_SHA, WORKFLOW_NAME,
 WORKFLOW_CONCLUSION, SELINA_QA_WEBHOOK_URL, SELINA_QA_WEBHOOK_KEY.
-gate also: CURRENT_CHECK_PASSED (optional). When set to ``test`` or
-``review``, that named check is green only when its latest run is
-in_progress, exactly one run is in_progress, and no run is queued or
-pending. The other required check must be completed and successful with
-no queued, pending, or in_progress run. Unset means both checks must be
-completed and successful with no active rerun. Any other value is not
-green.
+gate also: HEAD_SHA when PR is unset (``workflow_run``). Both latest
+``test`` and latest ``review`` must be completed and successful, with no
+queued, pending, or in_progress rerun.
 The live pull request, review, and check runs are re-read here; a fork is
 ignored. trigger-sage, retrigger-reed, and gate also ignore a closed or
 non-master PR.
@@ -493,10 +489,34 @@ def gate():
         return 1
 
 
+def resolve_gate_pr_number(repo):
+    """PR number from env, or the unique open master PR for HEAD_SHA."""
+    raw = os.environ.get("PR", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return int(raw)
+    sha = os.environ.get("HEAD_SHA", "").strip()
+    if not _SHA.fullmatch(sha):
+        print("PR is not a positive integer", file=sys.stderr)
+        return None
+    found = []
+    for pr in paginate_list(f"repos/{repo}/pulls?state=open"):
+        if pr_is_guarded(pr, repo) and head_sha_of(pr) == sha:
+            found.append(int(pr["number"]))
+    if len(found) != 1:
+        print("approval-gate: skip (no unique matching PR)")
+        return 0
+    return found[0]
+
+
 def _gate():
-    repo, number = require_repo(), require_pr()
-    if repo is None or number is None:
+    repo = require_repo()
+    if repo is None:
         return 1
+    number = resolve_gate_pr_number(repo)
+    if number is None:
+        return 1
+    if number == 0:
+        return 0
     pr = fetch_guarded_pr(repo, number)
     if pr is None:
         print("approval-gate: skip")
@@ -642,23 +662,10 @@ def _latest_check(runs, name):
     return matched[-1]
 
 
-# Queued/pending reruns block merge and retrigger. The post-check job's
-# own run is the single allowed in_progress run for CURRENT_CHECK_PASSED.
-_QUEUED_CHECK_STATUSES = frozenset({"queued", "pending", "waiting", "requested"})
-_ACTIVE_CHECK_STATUSES = _QUEUED_CHECK_STATUSES | {"in_progress"}
-
-
-def current_check_passed_name(explicit=None):
-    """Return ``test``/``review``, ``None`` if unset, or ``""`` if invalid."""
-    if explicit is None:
-        raw = os.environ.get("CURRENT_CHECK_PASSED", "").strip()
-    else:
-        raw = str(explicit).strip()
-    if not raw:
-        return None
-    if raw in ("test", "review"):
-        return raw
-    return ""
+# Queued/pending/in_progress reruns block merge and retrigger.
+_ACTIVE_CHECK_STATUSES = frozenset({
+    "queued", "pending", "waiting", "requested", "in_progress",
+})
 
 
 def _check_completed_success(run):
@@ -677,28 +684,14 @@ def _any_named_status(runs, name, statuses):
     return any(r.get("status") in statuses for r in _named_runs(runs, name))
 
 
-def _count_named_status(runs, name, status):
-    return sum(1 for r in _named_runs(runs, name) if r.get("status") == status)
-
-
-def _checks_green(runs, current_check_passed=None):
-    current = current_check_passed_name(current_check_passed)
-    if current == "":
-        return False
+def _checks_green(runs):
+    """Both latest test and review are completed+success, with no active rerun."""
     for name in ("test", "review"):
         latest = _latest_check(runs, name)
-        if current == name:
-            if _any_named_status(runs, name, _QUEUED_CHECK_STATUSES):
-                return False
-            if _count_named_status(runs, name, "in_progress") != 1:
-                return False
-            if latest is None or latest.get("status") != "in_progress":
-                return False
-        else:
-            if not _check_completed_success(latest):
-                return False
-            if _any_named_status(runs, name, _ACTIVE_CHECK_STATUSES):
-                return False
+        if not _check_completed_success(latest):
+            return False
+        if _any_named_status(runs, name, _ACTIVE_CHECK_STATUSES):
+            return False
     return True
 
 
@@ -767,9 +760,6 @@ def _this_check_finished_last(runs, workflow_name):
     other = _latest_check(runs, other_name)
     if ours is None or other is None:
         return False
-    current = current_check_passed_name()
-    if current == ours_name and ours.get("status") != "completed":
-        return _check_completed_success(other)
 
     def _key(r):
         return (r.get("completed_at") or "", int(r.get("id") or 0))
@@ -795,7 +785,7 @@ def _retrigger_reed():
         print("retrigger-reed: skip (webhook not configured)")
         return 0
     event = os.environ.get("EVENT_NAME", "").strip()
-    if event in ("pull_request_review", "pull_request"):
+    if event == "pull_request_review":
         number = require_pr()
         if number is None:
             return 1
@@ -805,7 +795,7 @@ def _retrigger_reed():
             return 0
         head_sha = head_sha_of(pr)
         matched = [pr]
-        enforce_order = event == "pull_request"
+        enforce_order = False
     else:
         head_sha = _require_sha()
         if head_sha is None:
@@ -878,7 +868,7 @@ def _notify_selina():
     event = os.environ.get("EVENT_NAME", "").strip()
     if event == "pull_request_review":
         return _notify_selina_review(repo, url, key)
-    if event in ("workflow_run", "pull_request"):
+    if event == "workflow_run":
         return _notify_selina_workflow(repo, url, key)
     if event == "pull_request_target":
         return _notify_selina_merged(repo, url, key)
