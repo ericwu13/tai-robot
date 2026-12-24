@@ -634,7 +634,7 @@ def _hero(bots, book=None, **app) -> dict:
     methods = "".join(f"  {n}({_method_sig(n)}) {{{_method_body(n)}}},\n"
                       for n in ("leadBook", "fleetIssues", "renderHero"))
     prog = (
-        _fns("isRealMode", "guardChips", "fleetPnlHasReal") + states +
+        _fns("isRealMode", "guardChips", "fleetPnlHasReal", "drops") + states +
         "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
         "function el(tag, props, ...kids) { return { text: kids.map(text).join(''), props }; }\n"
         "function t(k, p) { return k + (p ? '(' + Object.values(p).join(',') + ')' : ''); }\n"
@@ -643,6 +643,7 @@ def _hero(bots, book=None, **app) -> dict:
         "function fmtInt(v) { return String(v); } function signedLots(v) { return String(v); }\n"
         "function staleText() { return ''; }\n"
         "const nodes = {}; function $(id) { return nodes[id] || (nodes[id] = { hidden: false,\n"
+        "  parentNode: { classList: { toggle() {} } },\n"
         "  replaceChildren(...k) { this.text = k.map(text).join('|'); } }); }\n"
         "const [bots, book, app] = JSON.parse(process.argv[process.argv.length - 1]);\n"
         "const App = { fleet: { bots }, book, fleetPnl: null, fleetPnlBook: '', bookFailed: false, ...app,\n"
@@ -724,3 +725,21 @@ def test_quiet_day_under_the_overlay_does_not_repeat_the_account_pnl():
     # No account book: the filled day must not make the page think there is one.
     assert per_bot["key"] == "real_pnl" and per_bot["total"] == 1200
     assert "acct_pnl" not in per_bot["quiet"]
+
+
+def test_water_level_is_a_real_ratio_and_moves_only_when_the_figure_does():
+    prog = (
+        "let reads = 0; const cls = new Set();\n"
+        "const w = { dataset: {}, props: {}, className: '', get offsetWidth() { reads++; return 1; },\n"
+        "  classList: { add(c) { w.className += ' ' + c; } }, style: { setProperty(k, v) { w.props[k] = v; } } };\n"
+        "function $(id) { return id === 'w' ? w : null; }\n"
+        + _fns("setWater") +
+        "const out = [], step = (...a) => { setWater('w', ...a); out.push([w.className, w.props['--level'], reads]); };\n"
+        "step(0.8, ''); step(0.8, ''); step(1.7, 'up'); step(null, ''); setWater('gone', 1, '');\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    full, same, over, unknown = _node(prog)
+    assert full == ["water moving", "0.8", 1]
+    assert same == full                       # an unchanged refresh starts no animation
+    assert over[0] == "water up moving" and over[1] == "1"
+    assert "dry" in unknown[0] and "moving" not in unknown[0]   # unknown is not zero

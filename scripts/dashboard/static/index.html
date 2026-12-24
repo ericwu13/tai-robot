@@ -6,37 +6,52 @@
 <title data-i18n="app.title"></title>
 <style>
 :root {
-  --bg: #f5f6f8; --panel: #ffffff; --line: #e3e6eb; --text: #1c2330; --muted: #6b7484;
-  --up: #cf3636; --down: #157a40;              /* 紅漲綠跌 */
-  --ok: #2b6fd6; --ok-bg: #e7effc;
-  --warn: #955800; --warn-bg: #fff3dc;
-  --bad: #c2410c; --bad-bg: #ffe8dc;
-  --off: #667085; --off-bg: #eef0f3;
-  --row-hover: #f0f4fb;
+  --bg: #dde9ee; --bg-2: #e9f1f4; --panel: #f1f8fa; --solid: #f6fafb; --line: rgba(18,66,84,.10); --on-fill: #fff; --text: #0c2832; --muted: #36545f;
+  /* The glass. Surfaces part by tone; no line is drawn around them. */
+  --g-top: rgba(255,255,255,.74); --g-bot: rgba(255,255,255,.40); --g-lip: rgba(255,255,255,.95); --g-in: rgba(255,255,255,.42); --well: rgba(30,96,120,.075); --thumb: rgba(255,255,255,.92);
+  --lift: 0 1px 2px rgba(24,84,108,.05), 0 14px 34px -10px rgba(24,84,108,.13);
+  --bloom-a: #c2e2ec; --bloom-b: #dcdff2;
+  --pool: #1a86a8; --pool-rgb: 26,134,168; --up-rgb: 208,52,52; --down-rgb: 24,134,72; --bad-rgb: 214,96,34; --wash: .16; --alarm: .30;
+  --up: #bf2727; --down: #0f6b36;              /* 紅漲綠跌 */
+  --ok: #1f5fc4; --ok-bg: rgba(31,95,196,.13);
+  --warn: #834c00; --warn-bg: rgba(255,196,84,.34);
+  --bad: #ab3408; --bad-bg: #ffe0d1;
+  --off: #4a6270; --off-bg: rgba(18,66,84,.09);
+  --row-hover: rgba(255,255,255,.6);
   /* Figures: the DIN cut Windows and Apple ship, so nothing is downloaded. */
   --num: Bahnschrift, "DIN Alternate", Barlow, "Microsoft JhengHei", system-ui, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f1319; --panel: #171c24; --line: #262d38; --text: #e3e7ee; --muted: #8d97a8;
-    --up: #f06464; --down: #3fbf74;
-    --ok: #6ea2ff; --ok-bg: #1a2a45;
-    --warn: #f0b04a; --warn-bg: #3a2c12;
-    --bad: #ff8a5b; --bad-bg: #42221a;
-    --off: #7c8596; --off-bg: #222833;
-    --row-hover: #1d2430;
+    --bg: #0b1920; --bg-2: #0e1f27; --panel: #10262f; --solid: #10262f; --line: rgba(170,222,236,.09); --on-fill: #071820; --text: #f0f9fb; --muted: #b6ced7;
+    --g-top: rgba(178,224,238,.105); --g-bot: rgba(150,206,224,.055); --g-lip: rgba(214,242,250,.13); --g-in: rgba(178,224,238,.05); --well: rgba(170,222,236,.075); --thumb: rgba(190,230,242,.19);
+    --lift: 0 1px 2px rgba(0,0,0,.14), 0 18px 40px -14px rgba(0,0,0,.38);
+    --bloom-a: #14333e; --bloom-b: #1d2430;
+    --pool: #69cbe2; --pool-rgb: 72,182,210; --up-rgb: 240,84,84; --down-rgb: 56,190,112; --bad-rgb: 240,130,70; --wash: .20; --alarm: .13;
+    --up: #ff8080; --down: #55d88d;
+    --ok: #8ab8ff; --ok-bg: rgba(110,162,255,.18);
+    --warn: #f6bf63; --warn-bg: rgba(240,176,74,.18);
+    --bad: #ffa27c; --bad-bg: #43241a;
+    --off: #a3b6be; --off-bg: rgba(170,222,236,.10);
+    --row-hover: rgba(170,222,236,.10);
     color-scheme: dark;
   }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text);
+body { margin: 0; background: radial-gradient(60vw 520px at 12% 0, var(--bloom-a), transparent) no-repeat, radial-gradient(52vw 620px at 96% 120px, var(--bloom-b), transparent) no-repeat, linear-gradient(var(--bg-2), var(--bg) 900px) no-repeat, var(--bg); color: var(--text); min-height: 100vh;
   font: 14px/1.5 "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
-  padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
-  position: sticky; top: 0; z-index: 5; }
+  padding: 8px 18px; max-width: 1368px; gap: 6px 14px; margin: 12px auto 0; border-radius: 30px;
+  /* The one pane content really passes under, so the one with a backdrop blur. */
+  background: linear-gradient(var(--g-top), var(--g-bot)); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  box-shadow: inset 0 1px 1px var(--g-lip), var(--lift);
+  position: sticky; top: 10px; z-index: 5; }
+@media (max-width: 1400px) { header { margin: 12px 16px 0; } }
+@media (max-width: 760px) { header { position: static; margin: 10px 12px 0; border-radius: 28px; } }
+@media (prefers-reduced-transparency: reduce) { header { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 h1 { font-size: 18px; margin: 0; font-weight: 700; }
-.host { color: var(--muted); }
+.host { color: var(--muted); font-size: 13px; }
 .runtime { color: var(--muted); font-size: 12px; line-height: 1.35; }
 .runtime.drift { color: var(--warn); font-weight: 700; }
 .spacer { flex: 1; }
@@ -47,7 +62,7 @@ h1 { font-size: 18px; margin: 0; font-weight: 700; }
 .s-warn { color: var(--warn); background: var(--warn-bg); }
 .s-bad { color: var(--bad); background: var(--bad-bg); font-weight: 700; }
 .s-off { color: var(--off); background: var(--off-bg); }
-.updated { color: var(--muted); font-size: 13px; }
+.updated { color: var(--muted); font-size: 12px; }
 .updated.stale { color: var(--bad); font-weight: 700; }
 main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
@@ -56,18 +71,55 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 /* Main page: one ruled statement, no cards. Normal is quiet; only trouble
    gets a filled chip or the alert rows on top. */
-.sheet { background: var(--panel); border: 1px solid var(--line); padding: 20px 24px 8px; }
-.sheet .seg { border: 0; border-radius: 0; gap: 14px; overflow: visible; }
-.sheet .seg button { border: 0; border-radius: 0; background: none; padding: 5px 0; font-size: 13px; color: var(--muted);
-  border-bottom: 2px solid transparent; }
-.sheet .seg button.on { background: none; color: var(--text); border-bottom-color: var(--text); }
+.sheet { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+/* A sheet of glass: one light from above, a soft lip where it catches, a faint
+   glow inside. Translucent colour only: a backdrop blur per block is what makes
+   glass pages slow, and nothing scrolls under these. */
+.sheet > .lead > .lead-plot, .sheet > .sec, .sheet > details.pnl.panel, .vessel, #detail-view .panel, #detail-view .tiles > .tile, #wf-view > .panel, .sheet .strip.events > div, .sheet > .pane, .alerts {
+  position: relative; border: 0; border-radius: 26px; corner-shape: superellipse(1.4);
+  background: linear-gradient(170deg, var(--g-top), var(--g-bot) 70%);
+  box-shadow: inset 0 1px 1px var(--g-lip), var(--lift); }
+.sheet > .pane { padding: 12px 14px 8px; }
+.sheet > .sec, .sheet > .lead > .lead-plot { padding: 18px 24px 16px; }
+#detail-view .tiles > .tile { border-radius: 22px; }
+/* A vessel is a slab with water in it. The level is always a real ratio. */
+.vessel { overflow: hidden; padding: 14px 22px 16px; }
+.vessel > :not(.water) { position: relative; }
+.water { position: absolute; inset: 0; --c: var(--pool-rgb); --level: 0; pointer-events: none; color: rgb(var(--c));
+  transform: translateY(calc((1 - var(--level)) * 100%)); transition: transform .9s cubic-bezier(.16,1,.3,1); }
+/* Two sheets of water, each its own layer with a fixed mask, so moving them is
+   compositor work and costs the page nothing. */
+.water::before, .water::after { content: ""; position: absolute; inset: -10px -180px 0 0; --w: 180px;
+  background: linear-gradient(rgba(var(--c), calc(var(--wash) * .55)), rgba(var(--c), var(--wash)));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22180%22%20height%3D%2212%22%20viewBox%3D%220%200%20180%2012%22%3E%3Cpath%20d%3D%22M0%206C15%201%2030%201%2045%206S75%209%2090%206S120%203%20135%206S165%2011%20180%206V12H0z%22/%3E%3C/svg%3E") repeat-x 0 0 / var(--w) 12px, linear-gradient(#000 0 0) no-repeat 0 11.4px / 100% 100%;
+  mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22180%22%20height%3D%2212%22%20viewBox%3D%220%200%20180%2012%22%3E%3Cpath%20d%3D%22M0%206C15%201%2030%201%2045%206S75%209%2090%206S120%203%20135%206S165%2011%20180%206V12H0z%22/%3E%3C/svg%3E") repeat-x 0 0 / var(--w) 12px, linear-gradient(#000 0 0) no-repeat 0 11.4px / 100% 100%; }
+.water::after { top: -5px; opacity: .55; transform: translateX(-70px); inset-inline-end: -320px; }
+.water.moving::before { animation: drift 4s cubic-bezier(.16,1,.3,1); }
+.water.moving::after { animation: drift-back 5s cubic-bezier(.16,1,.3,1); }
+.water.up { --c: var(--up-rgb); } .water.down { --c: var(--down-rgb); }
+#w-lead { --wash: .085; }
+.water.dry { visibility: hidden; }
+@keyframes drift { from { transform: translateX(-180px); } }
+@keyframes drift-back { from { transform: translateX(-250px); } }
+@media (prefers-reduced-motion: reduce) { .water { transition: none; } .water::before, .water::after { animation: none !important; } }
+.vessel.alarm { background: linear-gradient(170deg, var(--g-top), var(--g-bot)), rgba(var(--bad-rgb),var(--alarm)); }
+/* Drops: one per lot, one per bot. */
+.drops { display: inline-flex; flex-wrap: wrap; gap: 5px; align-self: center; }
+.drop { width: 10px; height: 10px; border-radius: 50%; --c: var(--pool-rgb);
+  background: radial-gradient(circle at 36% 30%, rgba(255,255,255,.55), transparent 55%), rgba(var(--c),.72); }
+.drop.up { --c: var(--up-rgb); } .drop.down { --c: var(--down-rgb); } .drop.bad { --c: var(--bad-rgb); }
+.drop.empty { background: var(--well); }
+/* A tube of liquid: win rate, the news gauge, the W2 moves. */
+.tube { display: block; width: 74px; height: 5px; margin: 5px 0 4px auto; border-radius: 99px; overflow: hidden; background: var(--well); }
+.tube i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, rgba(var(--pool-rgb),.35), rgba(var(--pool-rgb),.75)); }
+.sheet .seg button { padding: 3px 13px; font-size: 13px; }
 .sheet .seg button:disabled { opacity: .5; cursor: not-allowed; }
 .sheet :is(button, a, input, summary):focus-visible { outline: 2px solid var(--ok); outline-offset: 2px; }
-.alerts { list-style: none; margin: 0 0 18px; padding: 10px 14px; background: var(--bad-bg); color: var(--bad); display: grid; gap: 4px; }
+.alerts { list-style: none; margin: 0; padding: 14px 24px; background: linear-gradient(170deg, var(--g-top), var(--g-bot)), rgba(var(--bad-rgb),var(--alarm)); color: var(--bad); display: grid; gap: 4px; }
 .alerts b { font-weight: 700; } .alerts a { color: inherit; font-weight: 700; }
 .alerts .why { color: var(--text); }
-.lead { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 8px 32px; }
-.lead-fig { display: flex; flex-direction: column; align-items: flex-start; }
+.lead { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 16px; }
+.lead-fig > .in { display: flex; flex-direction: column; align-items: flex-start; height: 100%; }
 .lead-fig .k { margin-top: 14px; font-size: 14px; font-weight: 600; }
 .lead-fig .v { font: 600 52px/1.05 var(--num); letter-spacing: -.01em; margin: 2px 0 6px; }
 .lead-fig .s { font-size: 13px; color: var(--muted); display: grid; gap: 1px; }
@@ -78,19 +130,33 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 #f-pnl-reset { font-size: 12px; padding: 3px 10px; }
 .pnl-opt { margin-left: auto; }
 .fp-h { font-size: 12px; color: var(--muted); margin-top: 8px; }
+/* The running total stands in a tank. */
+#f-pnl { border-radius: 0 0 16px 16px; }
 #f-pnl-day { height: 138px; }
-#f-pnl { height: 104px; }
-.strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 16px 0 0; border-top: 1px solid var(--text); border-bottom: 1px solid var(--line); }
-.strip > div { padding: 10px 16px 12px; border-left: 1px solid var(--line); }
-.strip > div:first-child { padding-left: 0; border-left: 0; }
+#f-pnl { height: 116px; }
+.strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 0; }
+@media (max-width: 1000px) { .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.strip.events { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.strip.events > div { padding: 12px 20px 14px; }
+.vessel:has(> [hidden]) { display: none; }
 .strip dt { font-size: 13px; color: var(--muted); }
 .strip dd { margin: 0; }
 .strip .v { font: 600 22px/1.35 var(--num); }
 .strip .s { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0 12px; }
-.sheet .toolbar { margin: 20px 0 4px; justify-content: flex-end; }
+.sheet .toolbar { margin: 4px 22px 0; justify-content: flex-end; }
 .sheet .toolbar .legend { margin-right: auto; }
 .sheet .scroll-x { margin: 0 -10px; }
-@media (min-width: 761px) { .sheet #fleet td { padding-top: 7px; padding-bottom: 7px; } }
+.pane > .scroll-x { margin: 0; padding: 0 1px 14px; }
+@media (min-width: 761px) {
+  .sheet #fleet { border-collapse: separate; border-spacing: 0 4px; }
+  .sheet #fleet th { border: 0; padding: 4px 22px 0; }
+  .sheet #fleet td { padding: 8px 22px; border: 0; }
+  .sheet #fleet tr:not(.sect) td { background: var(--g-in); transition: background-color .15s cubic-bezier(.2,0,0,1); }
+  .sheet #fleet tr:not(.sect) td:first-child { border-radius: 18px 0 0 18px; } .sheet #fleet tr:not(.sect) td:last-child { border-radius: 0 18px 18px 0; }
+  .sheet #fleet tbody tr:not(.sect):hover { background: none; }
+  .sheet #fleet tbody tr:not(.sect):hover td { background: var(--thumb); }
+  .sheet #fleet tr.sect td { padding: 12px 22px 0; }
+}
 .sheet #fleet td.num, .sheet #rb-trips td.num, .sheet #rb-days td.num { font-family: var(--num); font-size: 15px; }
 #fleet td .sub { font-family: inherit; }
 #fleet .held { display: none; }
@@ -98,14 +164,14 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 #fleet tr:hover a.name { text-decoration: underline; }
 #fleet tr.sect { cursor: default; }
 #fleet tr.sect:hover { background: none; }
-#fleet tr.sect td { padding-top: 16px; border-bottom-color: var(--text); font-weight: 700; }
+#fleet tr.sect td { font-weight: 700; }
 #fleet tr.sect td.num { font-size: 14px; }
 #fleet tr.sect .sub { font-weight: 400; margin-left: 8px; }
 /* The section title already says real or paper; only another mode is news. */
 #fleet .mode { display: none; }
 #fleet .mode.semi { display: inline-block; margin-left: 6px; }
 .dot-ok { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 8px; vertical-align: 1px; }
-.sheet details.pnl.panel { border: 0; border-top: 1px solid var(--text); border-radius: 0; margin-top: 28px; }
+.sheet details.pnl.panel { padding: 4px 24px; overflow: visible; }
 .sheet details.pnl > .section-title { padding: 12px 0; border: 0; }
 .sheet details.pnl .rb-range, .sheet details.pnl .rb-sum, .sheet details.pnl .rb-foot, .sheet details.pnl .rb-note { padding-left: 0; padding-right: 0; }
 .sheet details.pnl .scroll-x { margin: 0; }
@@ -114,7 +180,7 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .toolbar label { color: var(--muted); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th { color: var(--muted); font-weight: 600; font-size: 13px; background: var(--panel); }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tbody tr:last-child td { border-bottom: 0; }
 #fleet tbody tr { cursor: pointer; }
@@ -133,12 +199,12 @@ tr.grp td { background: var(--off-bg); color: var(--muted); font-weight: 700;
   background: var(--bad-bg); color: var(--bad); font-weight: 700; }
 .banner.show { display: block; }
 .controls { display: inline-flex; gap: 8px; margin-left: auto; }
-button.danger { color: #fff; background: var(--bad); border-color: var(--bad); font-weight: 700; }
+button.danger { color: var(--on-fill); background: var(--bad); border-color: var(--bad); font-weight: 700; }
 button.danger:disabled, button.primary:disabled { opacity: .45; cursor: not-allowed; }
-button.primary { color: #fff; background: var(--ok); border-color: var(--ok); font-weight: 700; }
+button.primary { color: var(--on-fill); background: var(--ok); border-color: var(--ok); font-weight: 700; }
 .pend { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 6px; font-size: 12px;
   color: var(--warn); background: var(--warn-bg); font-weight: 700; white-space: nowrap; }
-dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text);
+dialog { border: 0; border-radius: 26px; background: var(--solid); color: var(--text);
   padding: 0; width: min(440px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgba(0,0,0,.45); }
 .dlg { padding: 18px 20px; display: grid; gap: 12px; }
@@ -152,13 +218,20 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   padding: 10px 16px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
   box-shadow: 0 6px 24px rgba(0,0,0,.25); max-width: calc(100vw - 32px); }
 .toast.bad { color: var(--bad); font-weight: 700; }
-button, select { font: inherit; color: var(--text); background: var(--panel);
-  border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
-button:hover, select:hover { border-color: var(--muted); }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.seg button { border: 0; border-radius: 0; border-right: 1px solid var(--line); }
-.seg button:last-child { border-right: 0; }
-.seg button.on { background: var(--ok-bg); color: var(--ok); font-weight: 700; }
+button, select { font: inherit; color: var(--text); background: var(--g-top);
+  border: 1px solid transparent; border-radius: 999px; padding: 5px 14px; cursor: pointer;
+  box-shadow: inset 0 1px 1px var(--g-lip), var(--lift); transition: background-color .15s cubic-bezier(.2,0,0,1); }
+select option { background: var(--solid); color: var(--text); }
+input[type="checkbox"] { accent-color: var(--pool); }
+button:hover, select:hover { background-color: var(--thumb); }
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--well); }
+.seg button { position: relative; border: 0; background: none; box-shadow: none; color: var(--muted); transition: color .2s; }
+.seg button:hover { background: none; color: var(--text); }
+/* The selected pill is one drop that slides to the choice (slideSeg). */
+.seg button.on { color: var(--text); font-weight: 700; isolation: isolate; }
+.seg button.on::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 999px; background: var(--thumb);
+  box-shadow: inset 0 1px 1px var(--g-lip), 0 1px 2px rgba(10,50,66,.08), 0 4px 12px -3px rgba(10,50,66,.18); }
+.seg button:active::before { transform: scale(.96); }
 .detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 12px; }
 .detail-head h2 { margin: 0; font-size: 20px; }
 .chart { height: 380px; }
@@ -177,8 +250,8 @@ pre.log .P2 { color: var(--warn); }
 pre.log .P3 { color: var(--muted); }
 .legend { color: var(--muted); font-size: 12px; font-weight: 400; }
 .rg { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 13px; font-weight: 700; white-space: nowrap; }
-.rg.up { color: #fff; background: var(--up); }
-.rg.down { color: #fff; background: var(--down); }
+.rg.up { color: var(--on-fill); background: var(--up); }
+.rg.down { color: var(--on-fill); background: var(--down); }
 .rg.range { color: var(--ok); background: var(--ok-bg); }
 .rg.trans { color: var(--warn); background: var(--warn-bg); }
 .rg.none { color: var(--off); background: var(--off-bg); }
@@ -191,7 +264,7 @@ pre.log .P3 { color: var(--muted); }
 .flags { display: grid; gap: 6px; }
 .flag { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
 .sev { font-size: 12px; font-weight: 700; padding: 0 6px; border-radius: 5px; }
-.sev.P1 { color: #fff; background: var(--bad); }
+.sev.P1 { color: var(--on-fill); background: var(--bad); }
 .sev.P2 { color: var(--warn); background: var(--warn-bg); }
 .sev.P3 { color: var(--off); background: var(--off-bg); }
 .scroll.short { max-height: 280px; }
@@ -204,7 +277,7 @@ pre.log .P3 { color: var(--muted); }
 .breaker { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 13px; }
 @media (max-width: 760px) { .vote-row { grid-template-columns: 1fr 1fr; } }
 .mode { font-size: 13px; color: var(--muted); }
-.mode.real { color: #fff; background: var(--bad); padding: 1px 8px; border-radius: 6px; font-weight: 700; }
+.mode.real { color: var(--on-fill); background: var(--bad); padding: 1px 8px; border-radius: 6px; font-weight: 700; }
 /* Loss-limit pause. Purple so it is not read as P&L (red/green) or health (blue/orange). */
 .loss-paused { color: #fff; background: #6d28d9; font-weight: 700; margin-left: 6px; }
 .loss-paused::before { background: #fff; }
@@ -212,7 +285,6 @@ pre.log .P3 { color: var(--muted); }
 .held { background: var(--off-bg); color: var(--text); border: 1px solid var(--line);
   padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 700; margin-right: 6px; }
 /* 新聞訊號 view. Score colours follow 紅漲綠跌: bullish red, bearish green. */
-.nav button.on { background: var(--ok-bg); color: var(--ok); font-weight: 700; }
 #n-table td.news { white-space: normal; min-width: 280px; max-width: 640px; }
 #n-table td.news a { color: var(--text); font-weight: 600; text-decoration: none; }
 #n-table td.news a:hover { text-decoration: underline; color: var(--ok); }
@@ -220,15 +292,15 @@ pre.log .P3 { color: var(--muted); }
 .sc { display: inline-block; min-width: 76px; text-align: center; padding: 1px 8px; border-radius: 6px;
   font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sc.bull { color: var(--up); background: var(--bad-bg); }
-.sc.bull.strong { color: #fff; background: var(--up); }
+.sc.bull.strong { color: var(--on-fill); background: var(--up); }
 .sc.bear { color: var(--down); background: var(--off-bg); }
-.sc.bear.strong { color: #fff; background: var(--down); }
+.sc.bear.strong { color: var(--on-fill); background: var(--down); }
 .sc.flat { color: var(--off); background: var(--off-bg); font-weight: 400; }
 /* 市場脈動 header of the 新聞訊號 view. */
 .n-alert { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; background: var(--bad-bg);
   color: var(--bad); font-weight: 700; }
-.gbar { position: relative; height: 10px; border-radius: 5px; background: var(--off-bg); overflow: hidden; }
-.gbar .fill { position: absolute; top: 0; bottom: 0; }
+.gbar { position: relative; height: 8px; border-radius: 99px; background: var(--well); overflow: hidden; }
+.gbar .fill, .pbar .fill { position: absolute; top: 0; bottom: 0; border-radius: 99px; opacity: .7; }
 .gbar .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: .55; }
 .gbar .zero { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--muted); }
 /* 新聞訊號 view: the same ruled sheet as the main page. */
@@ -240,16 +312,14 @@ pre.log .P3 { color: var(--muted); }
 .vt-h { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; font-size: 14px; font-weight: 600; margin-top: 4px; }
 .vt-h .sub { font-weight: 400; }
 #n-votes { margin-top: 6px; }
-#n-votes th { border-bottom-color: var(--text); padding: 6px 12px 6px 0; }
+#n-votes th { padding: 6px 12px 6px 0; }
 #n-votes td { padding: 12px 12px 12px 0; vertical-align: top; white-space: normal; }
 #n-votes td.src { font-weight: 700; white-space: nowrap; }
 #n-votes td.vote { font-weight: 700; font-size: 16px; white-space: nowrap; }
 #n-votes td.when { white-space: nowrap; }
 #n-votes .gbar { width: min(260px, 100%); margin: 5px 0 3px; }
 #n-votes .note, #n-votes .sub { display: block; }
-.strip.events { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .strip.events dd { font-weight: 600; }
-.sec { border-top: 1px solid var(--text); margin-top: 28px; padding-top: 12px; }
 .sec-h { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .sec-h h3 { margin: 0; font-size: 16px; }
 .sec-h .right { margin-left: auto; font-size: 13px; color: var(--muted); }
@@ -273,7 +343,7 @@ pre.log .P3 { color: var(--muted); }
 .cv b { font-weight: 700; }
 .cv .arrow { color: var(--muted); }
 .tag { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 13px; font-weight: 700; white-space: nowrap; }
-.tag.up { color: #fff; background: var(--up); } .tag.down { color: #fff; background: var(--down); }
+.tag.up { color: var(--on-fill); background: var(--up); } .tag.down { color: var(--on-fill); background: var(--down); }
 .tag.warn { color: var(--warn); background: var(--warn-bg); } .tag.none { color: var(--off); background: var(--off-bg); }
 .cm { padding: 10px 14px 0; }
 .cm + .cm { border-top: 1px solid var(--line); margin-top: 6px; }
@@ -308,7 +378,7 @@ pre.log .P3 { color: var(--muted); }
 .wbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--muted); }
 .reason { display: block; color: var(--text); opacity: .8; font-size: 12px; white-space: normal; }
 .new-badge { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px;
-  font-weight: 700; color: #fff; background: var(--ok); vertical-align: 1px; }
+  font-weight: 700; color: var(--on-fill); background: var(--ok); vertical-align: 1px; }
 #n-table tr.faded td { opacity: .55; }
 @media (max-width: 760px) {
   .cm-chart { height: 180px; } .cm-chart.short { height: 120px; } .cm-chart.axis { height: 150px; }
@@ -337,9 +407,8 @@ pre.log .P3 { color: var(--muted); }
 .trow.stale { opacity: .45; }
 .trow.stale .pct { font-weight: 400; }
 .brk { font-size: 11px; font-weight: 700; padding: 0 5px; border-radius: 4px; margin-left: 4px; }
-.brk.up { color: #fff; background: var(--up); } .brk.down { color: #fff; background: var(--down); }
-.pbar { position: relative; height: 10px; border-radius: 5px; background: var(--off-bg); overflow: hidden; }
-.pbar .fill { position: absolute; top: 0; bottom: 0; }
+.brk.up { color: var(--on-fill); background: var(--up); } .brk.down { color: var(--on-fill); background: var(--down); }
+.pbar { position: relative; height: 8px; border-radius: 99px; background: var(--well); overflow: hidden; }
 .pbar .zero { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--muted); left: 50%; }
 .pbar .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: .55; }
 .pbar .tick.vote { width: 0; border-left: 2px dotted var(--text); background: none; opacity: .4; }
@@ -413,25 +482,27 @@ details.pnl[open] > summary::before { content: "▾"; }
 /* Phone: the fleet table becomes one card per bot, no sideways scroll. */
 @media (max-width: 760px) {
   main { padding: 12px 16px; }
-  .sheet { padding: 14px 16px 4px; margin: -12px -16px 0; border-width: 0 0 1px; }
-  .lead { grid-template-columns: minmax(0, 1fr); }
+  main { padding: 12px; }
+  .sheet { gap: 12px; }
+  .sheet > .sec, .sheet > .lead > .lead-plot { padding: 14px 16px 12px; }
+  .vessel { padding: 12px 16px 14px; }
+  .lead { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .lead-fig .v { font-size: 44px; }
   .fp-sum { min-height: 0; margin-top: 0; padding-top: 10px; }
-  .strip { grid-template-columns: 1fr 1fr; }
-  .strip > div { padding: 8px 12px 10px; }
-  .strip > div:nth-child(odd) { padding-left: 0; border-left: 0; }
-  .strip > div:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .strip { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .sheet .toolbar { margin: 4px 8px 8px; }
   header .host, header .runtime:not(.drift) { display: none; }
   #fleet thead { display: none; }
   #fleet, #fleet tbody { display: block; }
-  #fleet tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; padding: 10px; border-bottom: 1px solid var(--line); }
+  #fleet tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; padding: 12px 16px; margin-bottom: 8px; border-radius: 20px; border: 0; background: var(--g-in); }
+  .tube { margin-left: 0; }
   #fleet td { display: block; border: 0; padding: 0; text-align: left !important; white-space: normal; }
   #fleet td::before { content: attr(data-label); display: block; color: var(--muted); font: 12px/1.4 "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif; }
   #fleet td.first { grid-column: 1 / -1; }
   #fleet td.first::before { content: none; }
   #fleet td.pos { grid-column: span 2; }
   #fleet tr.flat td.pos, #fleet tr.flat td.unreal { display: none; }
-  #fleet tr.sect { display: flex; flex-wrap: wrap; gap: 2px 16px; padding-top: 18px; border-bottom-color: var(--text); }
+  #fleet tr.sect { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 14px 8px 0; background: none; border: 0; box-shadow: none; }
   #fleet tr.sect td.first { flex: 1 0 100%; padding: 0; }
   #fleet tr.sect td:empty, #fleet tr.sect td.none { display: none; }
   #rb-orders thead, #rb-trips thead, #rb-days thead { display: none; }
@@ -476,14 +547,14 @@ details.pnl[open] > summary::before { content: "▾"; }
   <section id="fleet-view" class="sheet">
     <ul class="alerts" id="alerts" hidden></ul>
     <div class="lead" id="f-pnl-box">
-      <div class="lead-fig">
+      <div class="lead-fig vessel" data-i18n-title="water.lead"><div class="water dry" id="w-lead"></div><div class="in">
         <span class="seg" id="f-pnl-book">
           <button type="button" data-book="real" data-i18n="src.real"></button>
           <button type="button" data-book="sim" data-i18n="mode.paper"></button>
         </span>
         <div id="h-today"></div>
         <div class="fp-sum" id="f-pnl-legend"></div>
-      </div>
+      </div></div>
       <div class="lead-plot">
         <div class="pnl-opts">
           <span class="seg" id="f-pnl-range">
@@ -505,11 +576,12 @@ details.pnl[open] > summary::before { content: "▾"; }
       </div>
     </div>
     <dl class="strip">
-      <div id="acct-box"><dt data-i18n="acct.title"></dt><dd id="acct-head"></dd></div>
-      <div id="h-net"></div>
-      <div id="h-guard"></div>
-      <div id="h-bots"></div>
+      <div class="vessel" data-i18n-title="water.acct"><div class="water dry" id="w-acct"></div><div id="acct-box"><dt data-i18n="acct.title"></dt><dd id="acct-head"></dd></div></div>
+      <div class="vessel"><div id="h-net"></div></div>
+      <div class="vessel"><div id="h-guard"></div></div>
+      <div class="vessel"><div id="h-bots"></div></div>
     </dl>
+    <div class="pane">
     <div class="toolbar">
       <span class="legend" data-i18n="fleet.hint"></span>
       <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span>
@@ -525,6 +597,7 @@ details.pnl[open] > summary::before { content: "▾"; }
         </tr></thead>
         <tbody></tbody>
       </table>
+    </div>
     </div>
     <details class="panel pnl" id="rb-box" hidden>
       <summary class="section-title"><span data-i18n="rb.title"></span>
@@ -584,7 +657,7 @@ details.pnl[open] > summary::before { content: "▾"; }
   <section id="news-view" class="sheet" hidden>
     <ul class="alerts" id="n-alert" hidden></ul>
     <div class="lead">
-      <div class="lead-fig" id="n-bias"></div>
+      <div class="lead-fig vessel"><div class="in" id="n-bias"></div></div>
       <div class="lead-plot" id="n-pulse">
         <div class="vt-h"><span id="n-votes-h"></span><span class="sub" data-i18n="nt.used_by"></span></div>
         <table id="n-votes">
@@ -1371,6 +1444,8 @@ const I18N = {
     "hero.stopped": "{p0} 個已停止",
     "hero.need_look": "{p0} 個要處理",
     "hero.all_ok": "全部正常",
+    "water.lead": "水位是這個交易日的損益，和近期最大的一天相比",
+    "water.acct": "水位是可用餘額佔帳戶權益的比例",
     "issue.book_old": "帳本讀取失敗，部位和損益停在 {p0}",
     "rb.all_time": "全期累計",
     "rb.record": "{p0} 筆，{p1} 勝 {p2} 負",
@@ -2026,6 +2101,8 @@ const I18N = {
     "hero.stopped": "{p0} stopped",
     "hero.need_look": "{p0} to check",
     "hero.all_ok": "All healthy",
+    "water.lead": "Water level: this trading day's P&L against the biggest recent day",
+    "water.acct": "Water level: available margin as a share of equity",
     "issue.book_old": "Account book could not be read; position and P&L are from {p0}",
     "rb.all_time": "All-time",
     "rb.record": "{p0} trades, {p1} won, {p2} lost",
@@ -2747,19 +2824,23 @@ class PnlBars {
     const d = this.data;
     if (!d || !d.visibleRange) return;
     target.useBitmapCoordinateSpace(({ context: c, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
-      const w = Math.max(1, Math.min(24, d.barSpacing - 2)), zero = toY(0);
+      const w = Math.max(1, Math.min(24, d.barSpacing - 3)), zero = toY(0);
       if (zero === null) return;
       for (let i = d.visibleRange.from; i < d.visibleRange.to; i++) {
         const bar = d.bars[i], row = bar && bar.originalData;
         if (!row || !row.value) continue;
         const y = toY(row.value);
         if (y === null) continue;
-        const h = Math.max(1, Math.abs(y - zero)), r = Math.min(3, w / 2, h) * hr, up = y < zero;
-        c.globalAlpha = row.current ? 1 : 0.6;
-        c.fillStyle = bar.barColor;
-        c.beginPath();
-        c.roundRect((bar.x - w / 2) * hr, (up ? zero - h : zero) * vr, w * hr, h * vr, up ? [r, r, 0, 0] : [0, 0, r, r]);
-        c.fill();
+        const h = Math.max(1, Math.abs(y - zero)), r = Math.min(w / 2, 8, h) * hr, up = y < zero;
+        const x = (bar.x - w / 2) * hr, top = (up ? zero - h : zero) * vr;
+        const tube = () => { c.beginPath(); c.roundRect(x, top, w * hr, h * vr, up ? [r, r, 0, 0] : [0, 0, r, r]); c.fill(); };
+        // A column of water: full colour at the tip, clearer toward the zero line.
+        const ink = bar.barColor, foot = /^#[0-9a-f]{6}$/i.test(ink) ? ink + "66" : ink;
+        const water = c.createLinearGradient(0, up ? top : top + h * vr, 0, zero * vr);
+        water.addColorStop(0, ink); water.addColorStop(1, foot);
+        c.globalAlpha = row.current ? 1 : 0.55;
+        c.fillStyle = water;
+        tube();
       }
       c.globalAlpha = 1;
     });
@@ -2778,6 +2859,37 @@ function fleetPnlStats(points, key) {
     wins: rows.filter((p) => p[key] > 0).length,
     losses: rows.filter((p) => p[key] < 0).length,
   };
+}
+// Water in a vessel: ``level`` 0..1 of a real ratio, or null when it is unknown.
+function setWater(id, level, tone) {
+  const w = $(id), was = w && w.dataset.state, state = `${level} ${tone}`;
+  if (!w || was === state) return;   // unchanged figures leave the water still
+  w.dataset.state = state;
+  const ok = typeof level === "number" && Number.isFinite(level);
+  w.className = "water" + (ok ? "" : " dry") + (tone ? " " + tone : "");
+  if (ok) w.style.setProperty("--level", String(Math.max(0, Math.min(1, level))));
+  void w.offsetWidth;                // restart the waves, which then settle
+  if (ok) w.classList.add("moving");
+}
+// The selected pill slides from the old choice to the new one: one transform,
+// once per click, nothing running in between.
+function slideSeg(seg, from) {
+  const on = seg.querySelector("button.on");
+  if (!on || !from || !on.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const to = on.getBoundingClientRect();
+  if (!to.width || (Math.abs(to.left - from.left) < 1 && Math.abs(to.top - from.top) < 1)) return;
+  on.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scaleX(${from.width / to.width})`, transformOrigin: "0 50%" },
+    { transform: "none", transformOrigin: "0 50%" }], { duration: 380, easing: "cubic-bezier(.16,1,.3,1)", pseudoElement: "::before" });
+}
+document.addEventListener("click", (e) => {
+  const seg = e.target.closest && e.target.closest(".seg"), on = seg && seg.querySelector("button.on");
+  if (!on) return;
+  const from = on.getBoundingClientRect();
+  requestAnimationFrame(() => slideSeg(seg, from));
+}, true);
+function drops(n, cls, titles) {
+  return el("span", { class: "drops", "aria-hidden": "true" }, ...Array.from({ length: n }, (_, i) =>
+    el("span", { class: "drop " + (typeof cls === "function" ? cls(i) : cls), title: titles ? titles[i] : "" })));
 }
 // How far the latest running total sits below its highest point (0 = at it).
 function fleetPnlFromPeak(points, key) {
@@ -3246,7 +3358,10 @@ const App = {
       const net = book.net_qty;
       cell("h-net", t("rb.net_now"), el("span", { class: net > 0 ? "up" : net < 0 ? "down" : "" }, signedLots(net)),
         isRealMode(book.execution_mode) ? null : el("span", { class: "note" }, t("hero.paper_book")),
-        net && book.avg_entry ? line(t("rb.avg") + " " + fmtInt(book.avg_entry)) : null, unreal);
+        net && book.avg_entry ? line(t("rb.avg") + " " + fmtInt(book.avg_entry)) : null, unreal,
+        net ? drops(Math.min(12, Math.abs(net)), () => net > 0 ? "up" : "down") : null);
+      const g = book.guard || {};
+      $("h-guard").parentNode.classList.toggle("alarm", !!(g.halted || g.paused));
       const [guard, ...waiting] = guardChips(book);
       cell("h-guard", t("hero.orders"), guard, ...waiting,
         line(t("acct.updated", {p0: (book.updated_at || "—").slice(5, 16)}), this.bookFailed ? "note" : ""));
@@ -3260,7 +3375,9 @@ const App = {
     cell("h-bots", t("hero.bots"), `${live} / ${bots.length}`,
       stopped ? line(t("hero.stopped", {p0: stopped})) : null,
       bad ? line(t("hero.need_look", {p0: bad}), "note")
-        : !stopped && bots.length && live === bots.length ? line(t("hero.all_ok")) : null);
+        : !stopped && bots.length && live === bots.length ? line(t("hero.all_ok")) : null,
+      bots.length <= 24 ? drops(bots.length, (i) => bots[i].state === "STOPPED" ? "empty"
+        : ["RUNNING", "LAGGING"].includes(bots[i].state) ? "" : "bad", bots.map((b) => b.bot_name)) : null);
     const box = $("alerts");
     box.hidden = !issues.length;
     box.replaceChildren(...issues.map((i) => el("li", null,
@@ -3322,6 +3439,7 @@ const App = {
       td(t("col.day_any"), real ? el("div", null, realDayCell(r), b.pnl_today ? sim(b.pnl_today) : null) : money(b.pnl_today), "num"),
       td(t("fp.cum"), real ? el("div", null, realCell(r), sim(b.pnl_total)) : money(b.pnl_total), "num"),
       td(t("col.win"), el("div", null, b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%",
+        b.win_rate === null ? null : el("span", { class: "tube", "aria-hidden": "true" }, el("i", { style: `width:${Math.round(b.win_rate * 100)}%` })),
         el("div", { class: "sub" }, t("fleet.n_trades", {p0: fmtInt(b.trades)}))), "num"),
     );
   },
@@ -3335,9 +3453,12 @@ const App = {
     if (!box) return;
     const view = accountBalanceState(this.balance, Date.now());
     if (view.status === "unavailable") {
+      setWater("w-acct", null);
       box.replaceChildren(el("span", { class: "muted" }, t("acct.unavailable")));
       return;
     }
+    // The account is a tank: how full it is = margin still free over equity.
+    setWater("w-acct", view.equity > 0 ? view.available / view.equity : null, view.status === "stale" ? "still" : "");
     const when = view.updated_at.replace("T", " ").slice(0, 19);
     const kids = [
       el("div", { class: "v" }, fmtInt(view.equity)),
@@ -3609,6 +3730,7 @@ const App = {
   // trend backdrop sits under it, and the votes are the table beside them.
   renderBias(b) {
     const box = $("n-bias");
+    box.parentNode.classList.toggle("alarm", !!(b && b.available && (b.risk || {}).level === "high"));
     if (!b || !b.available) {
       return box.replaceChildren(el("div", { class: "s" },
         b && b.error ? t("mb.error", {p0: b.error}) : t("mb.no_data")));
@@ -4061,7 +4183,7 @@ const App = {
   chipsMakeChart(id, axis) {
     const muted = this.css("--muted"), line = this.css("--line");
     return LightweightCharts.createChart($(id), {
-      layout: { background: { color: this.css("--panel") }, textColor: muted, fontSize: 11,
+      layout: { background: { color: "transparent" }, textColor: muted, fontSize: 11,
         fontFamily: getComputedStyle(document.body).fontFamily },
       grid: { vertLines: { visible: false }, horzLines: { color: line } },
       rightPriceScale: { borderVisible: false, minimumWidth: 72, scaleMargins: { top: 0.12, bottom: 0.08 } },
@@ -4489,12 +4611,12 @@ const App = {
     // keeps the wheel for page scroll and click-to-filter a trading day.
     const zoom = !!(opts && opts.zoom);
     const chart = LightweightCharts.createChart(container, {
-      layout: { background: { color: this.css("--panel") }, textColor: this.css("--muted"),
+      layout: { background: { color: "transparent" }, textColor: this.css("--muted"),
         fontFamily: getComputedStyle(document.body).fontFamily },
       grid: { vertLines: { visible: false }, horzLines: { color: this.css("--line") } },
       // autoScale fits the visible X window. 4.1.3 turns it on with
       // applyOptions({ autoScale: true }). No series pins min/max.
-      rightPriceScale: { borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 }, autoScale: true },
+      rightPriceScale: { borderColor: this.css("--line"), entireTextOnly: true, scaleMargins: { top: 0.12, bottom: 0.12 }, autoScale: true },
       leftPriceScale: { visible: false, borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 }, autoScale: true },
       // minBarSpacing lets fitContent show every session on a phone; drag
       // pans. The bot chart leaves the wheel for page scroll.
@@ -4532,8 +4654,13 @@ const App = {
     const box = { chart, sim, real, mkt, points: [], market: null, showMkt: true, keepView: zoom };
     if (opts && opts.day) {
       // Shown alone here, so the sim line needs no muted dashes.
-      sim.applyOptions({ lineWidth: 2, lineStyle: 0, topLineColor: up, bottomLineColor: down });
-      real.applyOptions({ lastValueVisible: false });   // the total is in the heading
+      // The running total is a water line: its sign is in the heading and against
+      // the zero gridline, so it needs no red or green of its own.
+      const pool = this.css("--pool"), water = { lineWidth: 2, lineStyle: 0, lineType: 2, topLineColor: pool, bottomLineColor: pool,
+        topFillColor1: this.rgba(pool, 0.34), topFillColor2: this.rgba(pool, 0.02),
+        bottomFillColor1: this.rgba(pool, 0.02), bottomFillColor2: this.rgba(pool, 0.34) };
+      sim.applyOptions(water);
+      real.applyOptions({ ...water, lastValueVisible: false });   // the total is in the heading
       box.day = this.makePnlDayChart(opts.day, box);
     }
     // The container's final width arrives after first paint (a just-opened
@@ -4558,7 +4685,7 @@ const App = {
   makePnlDayChart(container, box) {
     const line = this.css("--line"), W = 64;
     const chart = LightweightCharts.createChart(container, {
-      layout: { background: { color: this.css("--panel") }, textColor: this.css("--muted"),
+      layout: { background: { color: "transparent" }, textColor: this.css("--muted"),
         fontFamily: this.css("--num") },
       grid: { vertLines: { visible: false }, horzLines: { color: line } },
       rightPriceScale: { borderVisible: false, minimumWidth: W, scaleMargins: { top: 0.08, bottom: 0.08 }, autoScale: true },
@@ -4714,6 +4841,10 @@ const App = {
         keys.net ? t("rb.estimated_n", {p0: est}) : t("hero.est_out", {p0: est})));
     }
     $("f-pnl-legend").replaceChildren(...kids);
+    // The lead tank: the newest day against the biggest day on the chart.
+    const last = pts[pts.length - 1], most = Math.max(...pts.map((x) => Math.abs(x[keys.day] || 0)));
+    const now = last.is_current ? last[keys.day] || 0 : 0;
+    setWater("w-lead", now && most ? 0.86 * Math.abs(now) / most : null, now > 0 ? "up" : "down");
     $("f-pnl-cum-h").replaceChildren(t("fp.cum") + " ", money(pts[pts.length - 1][keys.cum] || 0));
     $("f-pnl-day-h").textContent = !real ? t("fp.day_sim") : keys.net
       ? t("fp.day_net", {p0: (book && book.cost_per_rt_twd) || "—"}) : t("fp.day_gross");
@@ -4900,7 +5031,7 @@ const App = {
   ensureCharts() {
     if (this.chart || !window.LightweightCharts) return !!this.chart;
     const base = () => ({
-      layout: { background: { color: this.css("--panel") }, textColor: this.css("--muted"),
+      layout: { background: { color: "transparent" }, textColor: this.css("--muted"),
         fontFamily: getComputedStyle(document.body).fontFamily },
       grid: { vertLines: { color: this.css("--line") }, horzLines: { color: this.css("--line") } },
       rightPriceScale: { borderColor: this.css("--line") },
