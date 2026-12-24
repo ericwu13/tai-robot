@@ -84,6 +84,64 @@ def test_also_publish_legacy_publishes_identical_assets_to_both_repos(
     assert calls[1][calls[1].index("--target") + 1] == "abc123def0"
 
 
+def _already_exists(cmd):
+    return subprocess.CompletedProcess(
+        cmd, 1, stdout="",
+        stderr="HTTP 422: Validation Failed (already exists)",
+    )
+
+
+def test_also_publish_legacy_retry_finishes_legacy_after_primary_exists(
+        monkeypatch):
+    """A retry must still publish the legacy repo if the first repo is done."""
+    calls = []
+    attempt = {"n": 0}
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        repo = cmd[cmd.index("--repo") + 1]
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            assert repo == RELEASES_REPO
+            return _ok(cmd)
+        if attempt["n"] == 2:
+            assert repo == LEGACY_REPO
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="HTTP 502: Bad Gateway")
+        if repo == RELEASES_REPO:
+            return _already_exists(cmd)
+        assert repo == LEGACY_REPO
+        return _ok(cmd)
+
+    monkeypatch.setattr(build_release.subprocess, "run", fake_run)
+    first = build_release.create_github_release(
+        "dist/app.zip", "dist/app.zip.sha256", "abc123def0", "notes.md",
+        also_publish_legacy=True)
+    assert first is False
+    retry = build_release.create_github_release(
+        "dist/app.zip", "dist/app.zip.sha256", "abc123def0", "notes.md",
+        also_publish_legacy=True)
+    assert retry is True
+    retry_repos = [cmd[cmd.index("--repo") + 1] for cmd in calls[2:]]
+    assert retry_repos == [RELEASES_REPO, LEGACY_REPO]
+
+
+def test_already_exists_on_every_requested_repo_counts_as_done(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        return _already_exists(cmd)
+
+    monkeypatch.setattr(build_release.subprocess, "run", fake_run)
+    ok = build_release.create_github_release(
+        "dist/app.zip", "dist/app.zip.sha256", "abc123def0", "notes.md",
+        also_publish_legacy=True)
+    assert ok is True
+    repos = [cmd[cmd.index("--repo") + 1] for cmd in calls]
+    assert repos == [RELEASES_REPO, LEGACY_REPO]
+
+
 def test_load_release_notes_looks_up_releases_repo(monkeypatch):
     calls = []
 

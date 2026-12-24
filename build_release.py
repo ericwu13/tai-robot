@@ -1014,9 +1014,9 @@ def _create_github_release_on(zip_path: str, sha_path: str, sha: str,
     if result.returncode != 0:
         stderr = result.stderr.strip()
         if "already exists" in stderr.lower():
-            print(f"  Release {tag} already exists on {repo} — skipping creation")
+            print(f"  Release {tag} already exists on {repo} — treating as done")
             print(f"  (delete it first with: gh release delete {tag} --repo {repo} --yes)")
-            return False
+            return True
         print(f"  ERROR: gh release create failed on {repo} "
               f"(exit {result.returncode})")
         if stderr:
@@ -1038,18 +1038,26 @@ def create_github_release(zip_path: str, sha_path: str, sha: str,
     ``also_publish_legacy=True`` to upload the identical zip + ``.sha256``
     (and tag/notes) to ``ericwu13/tai-robot`` as well.
 
+    For each requested repo, create the release if it is missing and treat
+    already-exists as done for that repo. Succeed only when every requested
+    repo has the release. Discord's notify marker remains the double-send
+    guard.
+
     Returns True on success, False on failure.
     """
     print(f"\n=== Creating GitHub release v{VERSION} ===")
     target_repo = repo or RELEASES_REPO
-    if not _create_github_release_on(
-            zip_path, sha_path, sha, notes_file, target_repo):
-        return False
+    repos = [target_repo]
     if also_publish_legacy and target_repo != LEGACY_RELEASE_REPO:
-        print(f"  Dual-publishing identical assets to {LEGACY_RELEASE_REPO}")
-        return _create_github_release_on(
-            zip_path, sha_path, sha, notes_file, LEGACY_RELEASE_REPO)
-    return True
+        repos.append(LEGACY_RELEASE_REPO)
+    ok = True
+    for publish_repo in repos:
+        if publish_repo != target_repo:
+            print(f"  Dual-publishing identical assets to {publish_repo}")
+        if not _create_github_release_on(
+                zip_path, sha_path, sha, notes_file, publish_repo):
+            ok = False
+    return ok
 
 
 def verify_github_release_exists() -> bool:
