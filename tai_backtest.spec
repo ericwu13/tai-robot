@@ -120,6 +120,9 @@ a = Analysis(
         'src.strategy.examples.ma_crossover',
         'src.strategy.examples.rsi_reversal',
         'src.strategy.examples.bollinger_breakout',
+        'src.strategy.examples.news_signal',
+        'src.strategy.examples.mtf_macd_bb',
+        'src.strategy.examples.range_mean_reversion',
         # Market data
         'src.market_data.data_store', 'src.market_data.bar_builder',
         'src.market_data.models',
