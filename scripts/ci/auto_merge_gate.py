@@ -10,20 +10,23 @@
         Require a cursor[bot] APPROVED review at the exact head from Reed,
         and from Sage when the diff touches skills or CLAUDE.md. Resolve
         unresolved threads opened by an automation that is approved at that
-        head, post the ``approval-gate`` commit status, and enable squash
-        auto-merge when the PR is eligible. A release (``version.py``), a
+        head, post the ``approval-gate`` commit status, and squash-merge
+        with ``--match-head-commit`` only when every fail-closed guard
+        holds: eligible PR, latest ``test`` and ``review`` green on that
+        SHA, zero unresolved review threads, ``mergeable`` explicitly true,
+        and the re-read head SHA unchanged. A release (``version.py``), a
         workflow or CI script edit, a draft, or the ``needs-owner`` label is not eligible.
 
     python auto_merge_gate.py retrigger-reed
         When the latest ``test`` and ``review`` checks (highest run id) are
-        both completed and successful, POST ``{"pr", "head_sha"}`` once for
-        each open, non-draft, same-repo master PR whose only Reed review at
-        that SHA is COMMENTED with verdict WAIT (``**WAIT**`` or
-        ``Verdict: WAIT``; a later CHANGES NEEDED line does not count, and
-        APPROVED does not). ``workflow_run`` posts only for the check that
-        finished last (``completed_at``, then id). ``pull_request_review``
-        uses the live PR head and skips that ordering rule. Missing webhook
-        secrets skip with exit 0.
+        both green, POST ``{"pr", "head_sha"}`` once for each open,
+        non-draft, same-repo master PR whose only Reed review at that SHA
+        is COMMENTED with verdict WAIT (``**WAIT**`` or ``Verdict: WAIT``;
+        a later CHANGES NEEDED line does not count, and APPROVED does not).
+        ``workflow_run`` posts only for the check that finished last
+        (``completed_at``, then id). ``pull_request_review`` uses the live
+        PR head and skips that ordering rule. Missing webhook secrets skip
+        with exit 0.
 
     python auto_merge_gate.py notify-selina
         POST a Selina webhook for a cursor[bot] Reed or Sage review, a CI
@@ -40,6 +43,9 @@ retrigger-reed also: HEAD_SHA, EVENT_NAME, PR, WORKFLOW_NAME,
 REED_QA_WEBHOOK_URL, REED_QA_WEBHOOK_KEY.
 notify-selina also: EVENT_NAME, REVIEW_ID, HEAD_SHA, WORKFLOW_NAME,
 WORKFLOW_CONCLUSION, SELINA_QA_WEBHOOK_URL, SELINA_QA_WEBHOOK_KEY.
+gate also: HEAD_SHA when PR is unset (``workflow_run``). Both latest
+``test`` and latest ``review`` must be completed and successful, with no
+queued, pending, or in_progress rerun.
 The live pull request, review, and check runs are re-read here; a fork is
 ignored. trigger-sage, retrigger-reed, and gate also ignore a closed or
 non-master PR.
@@ -390,30 +396,82 @@ def _pr_merge(repo, number, *flags):
     return run(["pr", "merge", str(number), "--repo", repo, *flags], env=env)
 
 
-def enable_auto_merge(repo, number, head_sha):
-    """Squash auto-merge pinned to ``head_sha``. One clean-status retry, no admin."""
-    proc = _pr_merge(repo, number, "--auto", "--squash", "--match-head-commit", head_sha)
+def is_explicitly_mergeable(pr):
+    """True only for REST ``true`` or GraphQL ``MERGEABLE``. Anything else is not."""
+    if not isinstance(pr, dict):
+        return False
+    value = pr.get("mergeable")
+    return value is True or value == "MERGEABLE"
+
+
+def has_unresolved_threads(repo, number):
+    for thread in iter_threads(repo, number):
+        if not thread.get("isResolved"):
+            return True
+    return False
+
+
+def direct_squash_merge(repo, number, head_sha):
+    """Squash-merge pinned to ``head_sha``. Never uses the auto or admin flags."""
+    proc = _pr_merge(repo, number, "--squash", "--match-head-commit", head_sha)
     text = _merge_text(proc)
     if proc.returncode == 0 or "already merged" in text.lower():
-        print(f"auto-merge enabled for {repo}#{number} at {head_sha}")
+        print(f"merged {repo}#{number} at {head_sha}")
         return 0
-    if "clean status" in text.lower():
-        proc = _pr_merge(repo, number, "--squash", "--match-head-commit", head_sha)
-        text = _merge_text(proc)
-        if proc.returncode == 0 or "already merged" in text.lower():
-            print(f"merged {repo}#{number} at {head_sha}")
-            return 0
     _log_proc(proc)
     return proc.returncode or 1
 
 
 def disable_auto_merge(repo, number):
     proc = _pr_merge(repo, number, "--disable-auto")
-    if proc.returncode != 0:
-        _log_proc(proc)
-        return proc.returncode or 1
-    print(f"auto-merge disabled for {repo}#{number}")
-    return 0
+    if proc.returncode == 0:
+        print(f"auto-merge disabled for {repo}#{number}")
+        return 0
+    text = _merge_text(proc).lower()
+    unavailable = (
+        "auto-merge is not enabled",
+        "auto merge is not enabled",
+        "not enabled for this repository",
+        "not available",
+        "upgrade to github",
+    )
+    if any(token in text for token in unavailable):
+        print(f"auto-merge disable skipped for {repo}#{number} (unavailable)")
+        return 0
+    try:
+        live = gh_get(f"repos/{repo}/pulls/{number}")
+    except RuntimeError:
+        live = None
+    if isinstance(live, dict) and not live.get("auto_merge"):
+        print(f"auto-merge already off for {repo}#{number}")
+        return 0
+    _log_proc(proc)
+    return proc.returncode or 1
+
+
+def try_direct_merge(repo, number, expected_sha):
+    """Merge only when checks, threads, mergeable, and re-read SHA all pass."""
+    runs = _fetch_check_runs(repo, expected_sha)
+    if not _checks_green(runs):
+        print("approval-gate: skip merge (checks not green)")
+        return 0
+    if has_unresolved_threads(repo, number):
+        print("approval-gate: skip merge (unresolved threads)")
+        return 0
+    live = fetch_guarded_pr(repo, number)
+    if live is None:
+        print("approval-gate: skip merge (pr no longer guarded)")
+        return 0
+    if head_sha_of(live) != expected_sha:
+        print("approval-gate: skip merge (head changed)")
+        return 0
+    if live.get("draft") or "needs-owner" in label_names(live):
+        print("approval-gate: skip merge (draft or needs-owner)")
+        return 0
+    if not is_explicitly_mergeable(live):
+        print("approval-gate: skip merge (not mergeable)")
+        return 0
+    return direct_squash_merge(repo, number, expected_sha)
 
 
 def _load_diff(repo, number):
@@ -431,10 +489,34 @@ def gate():
         return 1
 
 
+def resolve_gate_pr_number(repo):
+    """PR number from env, or the unique open master PR for HEAD_SHA."""
+    raw = os.environ.get("PR", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return int(raw)
+    sha = os.environ.get("HEAD_SHA", "").strip()
+    if not _SHA.fullmatch(sha):
+        print("PR is not a positive integer", file=sys.stderr)
+        return None
+    found = []
+    for pr in paginate_list(f"repos/{repo}/pulls?state=open"):
+        if pr_is_guarded(pr, repo) and head_sha_of(pr) == sha:
+            found.append(int(pr["number"]))
+    if len(found) != 1:
+        print("approval-gate: skip (no unique matching PR)")
+        return 0
+    return found[0]
+
+
 def _gate():
-    repo, number = require_repo(), require_pr()
-    if repo is None or number is None:
+    repo = require_repo()
+    if repo is None:
         return 1
+    number = resolve_gate_pr_number(repo)
+    if number is None:
+        return 1
+    if number == 0:
+        return 0
     pr = fetch_guarded_pr(repo, number)
     if pr is None:
         print("approval-gate: skip")
@@ -461,7 +543,7 @@ def _gate():
         disarm_rc = disable_auto_merge(repo, number)
     post_status(repo, head_sha, state, description, os.environ.get("RUN_URL", "").strip())
     if all_approved and eligible:
-        return enable_auto_merge(repo, number, head_sha)
+        return try_direct_merge(repo, number, head_sha)
     if disarm_rc is not None:
         return disarm_rc
     return 0
@@ -580,23 +662,46 @@ def _latest_check(runs, name):
     return matched[-1]
 
 
+# Queued/pending/in_progress reruns block merge and retrigger.
+_ACTIVE_CHECK_STATUSES = frozenset({
+    "queued", "pending", "waiting", "requested", "in_progress",
+})
+
+
+def _check_completed_success(run):
+    return (
+        isinstance(run, dict)
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+    )
+
+
+def _named_runs(runs, name):
+    return [r for r in runs if isinstance(r, dict) and r.get("name") == name]
+
+
+def _any_named_status(runs, name, statuses):
+    return any(r.get("status") in statuses for r in _named_runs(runs, name))
+
+
 def _checks_green(runs):
+    """Both latest test and review are completed+success, with no active rerun."""
     for name in ("test", "review"):
         latest = _latest_check(runs, name)
-        if latest is None:
+        if not _check_completed_success(latest):
             return False
-        if latest.get("status") != "completed" or latest.get("conclusion") != "success":
+        if _any_named_status(runs, name, _ACTIVE_CHECK_STATUSES):
             return False
     return True
 
 
 def _fetch_check_runs(repo, head_sha):
-    """GET check runs page by page. Keep going while a page is full (100)."""
+    """GET every check run page. ``filter=all`` keeps reruns visible."""
     page = 1
     found = []
     while True:
         batch = gh_get(
-            f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100&page={page}"
+            f"repos/{repo}/commits/{head_sha}/check-runs?filter=all&per_page=100&page={page}"
         )
         if not isinstance(batch, dict):
             raise RuntimeError("expected check-runs object")
