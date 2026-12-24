@@ -2632,6 +2632,11 @@ function fillPnlDays(points, days) {
   if (!points.length || !days.length) return points;
   const zero = { sim_pnl: 0, real_pnl: 0, real_est_pnl: 0, trades: 0,
     real: 0, estimated: 0, unreliable: 0, missing: 0 };
+  // The account's own day figures, only where the server sent them: their
+  // presence is how fleetPnlKeys tells a coordinator book from none.
+  for (const k of ["acct_pnl", "acct_gross", "acct_trips", "acct_estimated", "acct_missing"]) {
+    if (points[0][k] !== undefined) zero[k] = 0;
+  }
   const byKey = new Map(points.map((p) => [p.session, p]));
   const current = new Set(days.filter((d) => d.is_current).map((d) => d.session));
   const first = points[0].session;
