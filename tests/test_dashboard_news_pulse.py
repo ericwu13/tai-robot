@@ -271,3 +271,138 @@ def test_pulse_flags_all_expired_events(tmp_path):
     out = news_pulse.pulse(NOW, None, _paths(bridge, ""), _reader)
     assert out["events"]["items"] == []
     assert "皆已過期" in out["events"]["error"]
+
+
+# ── the news page: a running bridge that gets nothing is trouble ───────
+
+def _status(source, **over):
+    from src.news.vote_status import SourceStatus
+    return SourceStatus(source=source, last_check="2026-08-04T20:58:00+08:00", **over)
+
+
+def _pulse_votes(monkeypatch, statuses, raw=None, limits=None, lang="zh"):
+    from src.news import vote_status
+    report = vote_status.VoteStatusReport(tonight_key=SESSION, sources=statuses)
+    monkeypatch.setattr(vote_status, "collect_vote_status", lambda *a, **k: report)
+    monkeypatch.setattr(vote_status, "read_pending_votes", lambda *a, **k: raw or {})
+    _, votes = news_pulse._votes(NOW, {"regime_vote_path": "x.json",
+                                       "vote_age_limits_h": limits or {}}, _reader, lang)
+    return {v["source"]: v for v in votes}
+
+
+def test_votes_say_when_a_live_bridge_cannot_fetch(monkeypatch):
+    got = _pulse_votes(monkeypatch, [
+        _status("W3", fetch_failing=True, fetch_error_streak=6, error="DNS failure"),
+        _status("W4", degraded=True, feeds_failed=2)])
+    assert got["W3"]["stale"] is False and got["W3"]["failing"] is False
+    assert got["W3"]["fetch_failing"] is True and got["W3"]["fetch_error_streak"] == 6
+    assert got["W4"]["degraded"] is True and got["W4"]["feeds_failed"] == 2
+
+
+@pytest.mark.parametrize("fired, admitted, counts", [
+    ("2026-08-04T22:00:00+08:00", None, False),    # 6.97 h old at the 04:58 classify
+    ("2026-08-05T02:00:00+08:00", None, True),
+    ("2026-08-04T22:00:00+08:00", "2026-08-04T22:01:00+08:00", True),
+])
+def test_votes_say_when_the_classification_will_drop_one(monkeypatch, fired, admitted, counts):
+    raw = {"W2": {"source": "W2", "direction": "trending-down", "fired_at": fired,
+                  **({"admitted_at": admitted} if admitted else {})}}
+    got = _pulse_votes(monkeypatch, [_status("W2", vote="trending-down")], raw, {"W2": 4.0}, "en")["W2"]
+    assert got["will_count"] is counts and bool(got["why_not"]) is not counts
+    assert counts or got["why_not"].startswith("Older than 4 h")
+
+
+def _page_node(prog: str, arg):
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    fd, name = tempfile.mkstemp(suffix=".js")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(prog)
+        run = subprocess.run([node, name, json.dumps(arg)], capture_output=True, text=True,
+                             encoding="utf-8", timeout=30)
+    finally:
+        os.remove(name)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_page_alerts_only_on_trouble_and_never_misses_it():
+    from tests.test_dashboard_pnl_history import _method_body
+    prog = (
+        "function t(k, p) { return k + (p ? '(' + Object.values(p).join(',') + ')' : ''); }\n"
+        "const W_LABEL = {}; function mapLabel(tab, k) { return k; }\n"
+        "function ago(s) { return s + 's'; } function tpeShort(x) { return x; }\n"
+        f"const App = {{ newsIssues(p) {{{_method_body('newsIssues')}}} }};\n"
+        "const cases = JSON.parse(process.argv[process.argv.length - 1]);\n"
+        "console.log(JSON.stringify(cases.map(([p, fleet]) => {\n"
+        "  App.fleet = fleet; return App.newsIssues(p).map((i) => i.what); })));\n")
+    ok = [{"source": s, "known": True, "stale": False} for s in ("W2", "W3", "W4")]
+
+    def votes(source, **over):
+        return [dict(v, **(over if v["source"] == source else {})) for v in ok]
+    held = {"bots": [{"active": True, "bot_name": "A", "regime": {"news_suppressed": True}}]}
+    got = _page_node(prog, [
+        [{"votes": ok}, None],
+        [{"votes": ok, "w2": {"stale": True, "age_s": 10800}}, None],
+        [{"votes": votes("W4", fetch_failing=True, fetch_error_streak=3)}, None],
+        [{"votes": votes("W4", stale=True, last_check="08-01")}, None],
+        [{"votes": votes("W3", fetch_failing=True, fetch_error_streak=6)}, None],
+        [{"votes": votes("W3", stale=True, last_check="08-01")}, None],
+        [{"votes": ok, "w3": {"failing": True, "error_streak": 2, "last_error": "404"}}, None],
+        [{"votes": ok, "events": {"error": "missing"}}, None],
+        [{"votes": ok}, held]])
+    assert got[0] == []
+    assert got[1] == ["nt.w2_quotes(10800s)"]
+    assert got[2] == ["nt.fetch_fail(W4,3)"]
+    assert got[3] == ["nt.stopped(W4,08-01)"]
+    assert got[4] == ["nt.fetch_fail(W3,6)"]
+    assert got[5] == ["pulse.w3_stale(08-01)"]
+    assert got[6] == ["pulse.w3_fail_a(2,404)pulse.w3_fail_b(—)"]
+    assert got[7] == ["nt.calendar"]
+    assert got[8] == ["nt.held(A)"]
+
+
+def test_sentiment_pane_follows_the_candles_and_one_spike_cannot_flatten_it():
+    from tests.test_dashboard_pnl_history import _function_src
+    prog = (
+        _function_src("sentimentSteps") + "\n" + _function_src("sentimentCap") + "\n"
+        "const [bars, runs] = JSON.parse(process.argv[process.argv.length - 1]);\n"
+        "console.log(JSON.stringify({\n"
+        "  steps: sentimentSteps(bars, runs, 'session_net', -1.58),\n"
+        "  logged: sentimentSteps(bars, runs, 'session_net', null).map((x) => x.value ?? null),\n"
+        "  quiet: sentimentCap([0.1, -0.2], 1.5),\n"
+        "  spike: sentimentCap([...Array(99).fill(4), 400], 1.5) }));\n")
+    bars = [{"time": 1800 * i} for i in (10, 11, 20)]           # a closed gap between 11 and 20
+    runs = [{"t": 1800 * 10 + 1900, "session_net": 1.0}, {"t": 1800 * 15, "session_net": -2.23}]
+    got = _page_node(prog, [bars, runs])
+    assert [s["time"] for s in got["steps"]] == [b["time"] for b in bars]   # no slots of its own
+    assert got["logged"] == [None, 1.0, -2.23]
+    assert got["steps"][-1]["value"] == -1.58                    # the live net, not the last log line
+    assert got["quiet"] == 3.0                                   # the vote band stays in view
+    assert got["spike"] < 5
+
+
+def test_w2_doubtful_close_has_a_short_label_and_stays_in_view():
+    """Live 2026-12-24: the monitor's whole SUSPECT sentence became the row's
+    label and pushed the page 183 px wide on a narrow window."""
+    from scripts.dashboard import bridge_panels
+    from tests.test_dashboard_pnl_history import _method_body
+    reason = "SUSPECT prev close — last daily close is 2026-12-22 (1 trading day(s) missing before 2026-12-24)"
+    assert bridge_panels._stale_label(reason) == "前收盤價存疑"
+    assert bridge_panels._stale_label(reason, "en") == "Previous close in doubt"
+    fold = _method_body("renderStrip")
+    keep = fold[fold.index("const closed = all.filter("):fold.index("const open = ")]
+    prog = ("const all = JSON.parse(process.argv[process.argv.length - 1]);\n" + keep +
+            "\nconsole.log(JSON.stringify(closed.map((r) => r.id)));\n")
+    rows = [{"id": "live", "fresh": True, "stale_reason": ""},
+            {"id": "us_closed", "fresh": False, "stale_reason": "quote older than its allowance"},
+            {"id": "old_period", "fresh": False, "stale_reason": "last bar is not in the current period"},
+            {"id": "failed", "fresh": False, "stale_reason": "fetch_failed"},
+            {"id": "suspect", "fresh": False, "stale_reason": reason}]
+    assert _page_node(prog, rows) == ["us_closed", "old_period"]

@@ -170,10 +170,13 @@ def w3_state(state: dict | None, now: datetime, tonight_session: str,
 
 # ── votes + events ───────────────────────────────────────────────────────
 
-def _votes(now: datetime, paths: dict, read_json) -> tuple[str, list[dict]]:
+def _votes(now: datetime, paths: dict, read_json, lang: str = "zh") -> tuple[str, list[dict]]:
+    """Tonight's votes with everything that makes one unreliable: a source
+    that runs but cannot fetch, and a vote the classification will drop."""
     try:
-        from scripts.dashboard.snapshot import redact_line
-        from src.news.vote_status import collect_vote_status, vote_chip
+        from scripts.dashboard.snapshot import _vote_will_count, redact_line
+        from src.news.vote_status import (
+            collect_vote_status, read_pending_votes, vote_chip)
         from src.regime.switch_logic import upcoming_night_session
     except Exception:  # noqa: BLE001
         return "", []
@@ -183,13 +186,33 @@ def _votes(now: datetime, paths: dict, read_json) -> tuple[str, list[dict]]:
                                  paths.get("signal_path", ""),
                                  paths.get("rss_state_file", ""),
                                  tonight, now, read_json=read_json)
-    return tonight, [{
+    raw = read_pending_votes(paths.get("regime_vote_path", ""), tonight, read_json) or {}
+    classify_at = (upcoming.close_dt - timedelta(minutes=2)) if upcoming else now
+
+    def counts(st) -> tuple[bool, str]:
+        if not st.vote:
+            return True, ""
+        return _vote_will_count(raw.get(st.source) or {},
+                                paths.get("vote_age_limits_h") or {}, classify_at, lang)
+
+    out = []
+    for st in report.sources:
+        will, why = counts(st)
+        out.append({**_vote_row(st, vote_chip(st), redact_line),
+                    "will_count": will, "why_not": why})
+    return tonight, out
+
+
+def _vote_row(st, chip: str, redact_line) -> dict:
+    return {
         "source": st.source, "vote": st.vote, "vote_expired": st.vote_expired,
-        "chip": vote_chip(st), "known": st.known, "stale": st.stale,
+        "chip": chip, "known": st.known, "stale": st.stale,
         "failing": st.failing, "error": redact_line(st.error),
         "last_check": st.last_check[:16].replace("T", " "),
         "context": redact_line(st.context),
-    } for st in report.sources]
+        "fetch_failing": st.fetch_failing, "fetch_error_streak": st.fetch_error_streak,
+        "degraded": st.degraded, "feeds_failed": st.feeds_failed,
+    }
 
 
 def _events(now: datetime, path: str, read_json, lang: str = "zh") -> dict:
@@ -235,7 +258,7 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
     session, hold = scorer.w3_session_target(now) if scorer else ("", "")
     items = news_feed.read_items(news_log_path) if news_log_path else []
     state = read_json(paths["rss_state_file"]) if paths.get("rss_state_file") else None
-    tonight, votes = _votes(now, paths, read_json) if paths else ("", [])
+    tonight, votes = _votes(now, paths, read_json, lang) if paths else ("", [])
     w3 = w3_state(state, now, session, threshold, erosion)
     v2_live = isinstance(state, dict) and state.get("pipeline_v2_mode") == "live"
     if v2_live:
