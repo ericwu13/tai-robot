@@ -609,3 +609,25 @@ def test_pnl_lines_keep_their_own_range_despite_the_marker():
         assert capped == {"priceRange": {"minValue": -350, "maxValue": 6690},
                           "margins": {"above": 8, "below": 8}}
         assert empty is None
+
+
+def test_fleet_points_carry_the_account_books_own_net_and_dates(tmp_path):
+    """The chart's account figures are 實單帳本's: same days, same net."""
+    from scripts.dashboard import real_book
+    from tests.test_dashboard_real_book import NOW as BOOK_NOW, _book, _order
+    orders = [
+        _order("A1", 0, 1, 39000, "2026-12-04 20:00:00"),      # Fri night = Mon 12-07
+        _order("A2", 1, 0, 39100, "2026-12-04 21:00:00"),
+        _order("B1", 0, -1, 38531, "2026-12-09 09:46:05"),
+        _order("B2", -1, 0, 38630, "2026-12-09 13:43:01", source="estimate"),
+    ]
+    live, _ = _book(tmp_path, orders=orders, sessions=False)
+    book = real_book.real_book(BOOK_NOW, str(live))
+    pts = pnl_history.fleet_history(BOOK_NOW, str(live))
+    assert {p["trading_day"]: p["acct_pnl"] for p in pts} == \
+        {d["trading_day"]: d["net_pnl"] for d in book["days"]}
+    assert [p["session"] for p in pts] == ["2026-12-04", "2026-12-08"]
+    assert [p["trading_day"] for p in pts] == ["2026-12-07", "2026-12-09"]
+    assert pts[-1]["acct_cumulative"] == book["period"]["net_pnl"]
+    assert pts[-1]["acct_pnl"] == book["today"]["net_pnl"] and pts[-1]["is_current"]
+    assert pts[-1]["acct_estimated"] == 1 and pts[-1]["real_pnl"] == 0

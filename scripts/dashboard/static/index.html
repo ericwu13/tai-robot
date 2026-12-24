@@ -7,12 +7,14 @@
 <style>
 :root {
   --bg: #f5f6f8; --panel: #ffffff; --line: #e3e6eb; --text: #1c2330; --muted: #6b7484;
-  --up: #d23c3c; --down: #1f9d55;              /* 紅漲綠跌 */
+  --up: #cf3636; --down: #157a40;              /* 紅漲綠跌 */
   --ok: #2b6fd6; --ok-bg: #e7effc;
-  --warn: #b86e00; --warn-bg: #fff3dc;
+  --warn: #955800; --warn-bg: #fff3dc;
   --bad: #c2410c; --bad-bg: #ffe8dc;
-  --off: #8a93a3; --off-bg: #eef0f3;
+  --off: #667085; --off-bg: #eef0f3;
   --row-hover: #f0f4fb;
+  /* Figures: the DIN cut Windows and Apple ship, so nothing is downloaded. */
+  --num: Bahnschrift, "DIN Alternate", Barlow, "Microsoft JhengHei", system-ui, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -52,6 +54,61 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .tile .k { color: var(--muted); font-size: 13px; }
 .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* Main page: one ruled statement, no cards. Normal is quiet; only trouble
+   gets a filled chip or the alert rows on top. */
+.sheet { background: var(--panel); border: 1px solid var(--line); padding: 20px 24px 8px; }
+.sheet .seg { border: 0; border-radius: 0; gap: 14px; overflow: visible; }
+.sheet .seg button { border: 0; border-radius: 0; background: none; padding: 5px 0; font-size: 13px; color: var(--muted);
+  border-bottom: 2px solid transparent; }
+.sheet .seg button.on { background: none; color: var(--text); border-bottom-color: var(--text); }
+.sheet .seg button:disabled { opacity: .5; cursor: not-allowed; }
+.sheet :is(button, a, input, summary):focus-visible { outline: 2px solid var(--ok); outline-offset: 2px; }
+.alerts { list-style: none; margin: 0 0 18px; padding: 10px 14px; background: var(--bad-bg); color: var(--bad); display: grid; gap: 4px; }
+.alerts b { font-weight: 700; } .alerts a { color: inherit; font-weight: 700; }
+.alerts .why { color: var(--text); }
+.lead { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 8px 32px; }
+.lead-fig { display: flex; flex-direction: column; align-items: flex-start; }
+.lead-fig .k { margin-top: 14px; font-size: 14px; font-weight: 600; }
+.lead-fig .v { font: 600 52px/1.05 var(--num); letter-spacing: -.01em; margin: 2px 0 6px; }
+.lead-fig .s { font-size: 13px; color: var(--muted); display: grid; gap: 1px; }
+.fp-sum { margin-top: auto; padding-top: 14px; font-size: 13px; color: var(--muted); display: grid; gap: 1px; min-height: 104px; align-content: end; }
+.fp-sum .big { font: 600 24px/1.2 var(--num); }
+.note { color: var(--warn); }
+.pnl-opts { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: center; }
+#f-pnl-reset { font-size: 12px; padding: 3px 10px; }
+.pnl-opt { margin-left: auto; }
+.fp-h { font-size: 12px; color: var(--muted); margin-top: 8px; }
+#f-pnl-day { height: 138px; }
+#f-pnl { height: 104px; }
+.strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 16px 0 0; border-top: 1px solid var(--text); border-bottom: 1px solid var(--line); }
+.strip > div { padding: 10px 16px 12px; border-left: 1px solid var(--line); }
+.strip > div:first-child { padding-left: 0; border-left: 0; }
+.strip dt { font-size: 13px; color: var(--muted); }
+.strip dd { margin: 0; }
+.strip .v { font: 600 22px/1.35 var(--num); }
+.strip .s { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0 12px; }
+.sheet .toolbar { margin: 20px 0 4px; justify-content: flex-end; }
+.sheet .toolbar .legend { margin-right: auto; }
+.sheet .scroll-x { margin: 0 -10px; }
+@media (min-width: 761px) { .sheet #fleet td { padding-top: 7px; padding-bottom: 7px; } }
+.sheet #fleet td.num, .sheet #rb-trips td.num, .sheet #rb-days td.num { font-family: var(--num); font-size: 15px; }
+#fleet td .sub { font-family: inherit; }
+#fleet .held { display: none; }
+#fleet a.name { color: var(--text); text-decoration: none; }
+#fleet tr:hover a.name { text-decoration: underline; }
+#fleet tr.sect { cursor: default; }
+#fleet tr.sect:hover { background: none; }
+#fleet tr.sect td { padding-top: 16px; border-bottom-color: var(--text); font-weight: 700; }
+#fleet tr.sect td.num { font-size: 14px; }
+#fleet tr.sect .sub { font-weight: 400; margin-left: 8px; }
+/* The section title already says real or paper; only another mode is news. */
+#fleet .mode { display: none; }
+#fleet .mode.semi { display: inline-block; margin-left: 6px; }
+.dot-ok { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 8px; vertical-align: 1px; }
+.sheet details.pnl.panel { border: 0; border-top: 1px solid var(--text); border-radius: 0; margin-top: 28px; }
+.sheet details.pnl > .section-title { padding: 12px 0; border: 0; }
+.sheet details.pnl .rb-range, .sheet details.pnl .rb-sum, .sheet details.pnl .rb-foot, .sheet details.pnl .rb-note { padding-left: 0; padding-right: 0; }
+.sheet details.pnl .scroll-x { margin: 0; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 10px; }
 .toolbar label { color: var(--muted); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
@@ -328,9 +385,6 @@ details.pnl[open] > summary::before { content: "▾"; }
   background: linear-gradient(90deg, var(--up) 50%, var(--down) 50%); }
 .pnl-opt { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; font-weight: 400;
   color: var(--muted); cursor: pointer; }
-.pnl-opts { padding: 0 2px 6px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
-.pnl-opts .seg button { font-size: 12px; padding: 3px 10px; }
-#f-pnl-reset { font-size: 12px; padding: 3px 10px; }
 .filter-chip { display: inline-flex; gap: 6px; align-items: center; padding: 1px 8px; border-radius: 6px;
   background: var(--ok-bg); color: var(--ok); font-size: 12px; font-weight: 700; cursor: pointer; }
 /* Futures account balance, shown beside 實單帳本 even when the book is empty. */
@@ -360,12 +414,27 @@ details.pnl[open] > summary::before { content: "▾"; }
 /* Phone: the fleet table becomes one card per bot, no sideways scroll. */
 @media (max-width: 760px) {
   main { padding: 12px 16px; }
+  .sheet { padding: 14px 16px 4px; margin: -12px -16px 0; border-width: 0 0 1px; }
+  .lead { grid-template-columns: minmax(0, 1fr); }
+  .lead-fig .v { font-size: 44px; }
+  .fp-sum { min-height: 0; margin-top: 0; padding-top: 10px; }
+  .strip { grid-template-columns: 1fr 1fr; }
+  .strip > div { padding: 8px 12px 10px; }
+  .strip > div:nth-child(odd) { padding-left: 0; border-left: 0; }
+  .strip > div:nth-child(n+3) { border-top: 1px solid var(--line); }
+  header .host, header .runtime:not(.drift) { display: none; }
   #fleet thead { display: none; }
-  #fleet, #fleet tbody, #fleet tr, #fleet td { display: block; width: 100%; }
-  #fleet tr { border-bottom: 1px solid var(--line); padding: 8px 4px; }
-  #fleet td { border: 0; padding: 3px 10px; white-space: normal; text-align: left; display: flex; justify-content: space-between; gap: 12px; }
-  #fleet td::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
+  #fleet, #fleet tbody { display: block; }
+  #fleet tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; padding: 10px; border-bottom: 1px solid var(--line); }
+  #fleet td { display: block; border: 0; padding: 0; text-align: left !important; white-space: normal; }
+  #fleet td::before { content: attr(data-label); display: block; color: var(--muted); font: 12px/1.4 "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  #fleet td.first { grid-column: 1 / -1; }
   #fleet td.first::before { content: none; }
+  #fleet td.pos { grid-column: span 2; }
+  #fleet tr.flat td.pos, #fleet tr.flat td.unreal { display: none; }
+  #fleet tr.sect { display: flex; flex-wrap: wrap; gap: 2px 16px; padding-top: 18px; border-bottom-color: var(--text); }
+  #fleet tr.sect td.first { flex: 1 0 100%; padding: 0; }
+  #fleet tr.sect td:empty, #fleet tr.sect td.none { display: none; }
   #rb-orders thead, #rb-trips thead, #rb-days thead { display: none; }
   #rb-orders, #rb-orders tbody, #rb-orders tr, #rb-orders td,
   #rb-trips, #rb-trips tbody, #rb-trips tr, #rb-trips td,
@@ -405,16 +474,62 @@ details.pnl[open] > summary::before { content: "▾"; }
 <main>
   <div class="banner" id="banner" data-i18n="banner.offline"></div>
 
-  <section id="fleet-view">
-    <div class="tiles" id="tiles"></div>
-    <div class="panel" id="acct-box" style="margin-bottom:16px">
-      <div class="section-title"><span data-i18n="acct.title"></span>
-        <span class="acct-head" id="acct-head"></span></div>
+  <section id="fleet-view" class="sheet">
+    <ul class="alerts" id="alerts" hidden></ul>
+    <div class="lead" id="f-pnl-box">
+      <div class="lead-fig">
+        <span class="seg" id="f-pnl-book">
+          <button type="button" data-book="real" data-i18n="src.real"></button>
+          <button type="button" data-book="sim" data-i18n="mode.paper"></button>
+        </span>
+        <div id="h-today"></div>
+        <div class="fp-sum" id="f-pnl-legend"></div>
+      </div>
+      <div class="lead-plot">
+        <div class="pnl-opts">
+          <span class="seg" id="f-pnl-range">
+            <button type="button" data-range="7d" data-i18n="pnl.range_7d"></button>
+            <button type="button" data-range="30d" class="on" data-i18n="pnl.range_30d"></button>
+            <button type="button" data-range="90d" data-i18n="pnl.range_90d"></button>
+            <button type="button" data-range="all" data-i18n="pnl.range_all"></button>
+          </span>
+          <button type="button" id="f-pnl-reset" hidden data-i18n="pnl.reset"></button>
+          <label class="pnl-opt" data-i18n-title="pnl.mkt_title_fleet"><input type="checkbox" id="f-pnl-mkt"> <span data-i18n="pnl.overlay"></span></label>
+        </div>
+        <div id="f-pnl-charts">
+          <div class="fp-h" id="f-pnl-day-h"></div>
+          <div class="chart" id="f-pnl-day"></div>
+          <div class="fp-h" id="f-pnl-cum-h"></div>
+          <div class="chart" id="f-pnl"></div>
+        </div>
+        <div class="empty" id="f-pnl-empty" hidden data-i18n="pnl.empty"></div>
+      </div>
     </div>
-    <details class="panel pnl" id="rb-box" open hidden style="margin-bottom:16px">
+    <dl class="strip">
+      <div id="acct-box"><dt data-i18n="acct.title"></dt><dd id="acct-head"></dd></div>
+      <div id="h-net"></div>
+      <div id="h-guard"></div>
+      <div id="h-bots"></div>
+    </dl>
+    <div class="toolbar">
+      <span class="legend" data-i18n="fleet.hint"></span>
+      <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span>
+        <span class="sub" id="real-only-hidden"></span></label>
+      <label><input type="checkbox" id="show-retired"> <span data-i18n="fleet.show_retired"></span></label>
+    </div>
+    <div class="scroll-x">
+      <table id="fleet">
+        <thead><tr>
+          <th data-i18n="col.bot"></th><th data-i18n="col.position"></th><th class="num" data-i18n="col.unreal"></th>
+          <th class="num" data-i18n-title="col.day_title" data-i18n="col.day_any"></th><th class="num" data-i18n-title="col.cum_title" data-i18n="fp.cum"></th>
+          <th class="num" data-i18n="col.win"></th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <details class="panel pnl" id="rb-box" hidden>
       <summary class="section-title"><span data-i18n="rb.title"></span>
         <span class="rb-head" id="rb-head"></span></summary>
-      <div class="rb-note" id="rb-note"></div>
       <div class="rb-range">
         <label><span data-i18n="rb.range"></span>
           <select id="rb-range">
@@ -462,40 +577,9 @@ details.pnl[open] > summary::before { content: "▾"; }
         </div>
         <div class="rb-foot"><button type="button" id="rb-more" hidden></button></div>
       </details>
+      <div class="rb-note" id="rb-note"></div>
       <div class="rb-foot"><span class="legend" id="rb-legend"></span></div>
     </details>
-    <details class="panel pnl" id="f-pnl-box" style="margin-bottom:16px">
-      <summary class="section-title"><span data-i18n="fleet.pnl_title"></span>
-        <span class="pnl-legend" id="f-pnl-legend"></span></summary>
-      <div class="pnl-opts">
-        <span class="seg" id="f-pnl-range">
-          <button type="button" data-range="7d" data-i18n="pnl.range_7d"></button>
-          <button type="button" data-range="30d" class="on" data-i18n="pnl.range_30d"></button>
-          <button type="button" data-range="90d" data-i18n="pnl.range_90d"></button>
-          <button type="button" data-range="all" data-i18n="pnl.range_all"></button>
-        </span>
-        <button type="button" id="f-pnl-reset" hidden data-i18n="pnl.reset"></button>
-        <label class="pnl-opt" data-i18n-title="pnl.mkt_title_fleet"><input type="checkbox" id="f-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label>
-      </div>
-      <div class="chart pnl-chart" id="f-pnl"></div>
-      <div class="empty" id="f-pnl-empty" hidden data-i18n="pnl.empty"></div>
-    </details>
-    <div class="toolbar">
-      <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span>
-        <span class="sub" id="real-only-hidden"></span></label>
-      <label><input type="checkbox" id="show-retired"> <span data-i18n="fleet.show_retired"></span></label>
-      <span class="legend" data-i18n="fleet.hint"></span>
-    </div>
-    <div class="panel scroll-x">
-      <table id="fleet">
-        <thead><tr>
-          <th data-i18n="col.status"></th><th data-i18n="col.bot"></th><th data-i18n="col.mode"></th><th data-i18n="col.position"></th>
-          <th class="num" data-i18n="col.unreal"></th><th class="num" data-i18n-title="col.day_title" data-i18n="col.day"></th><th class="num" data-i18n-title="col.sim_title" data-i18n="col.sim"></th><th class="num" data-i18n-title="col.real_title" data-i18n="col.real"></th><th class="num" data-i18n-title="col.day_real_title" data-i18n="col.day_real"></th>
-          <th class="num" data-i18n="col.trades"></th><th class="num" data-i18n="col.win"></th><th data-i18n="col.decision"></th><th data-i18n="col.heartbeat"></th>
-        </tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
   </section>
 
   <section id="news-view" hidden>
@@ -722,7 +806,7 @@ function t(key, params) {
 }
 const I18N = {
   zh: {
-    "acct.title": "期貨帳戶餘額",
+    "acct.title": "帳戶權益數",
     "acct.equity": "權益數",
     "acct.available": "可用餘額",
     "acct.updated": "更新 {p0}",
@@ -732,7 +816,7 @@ const I18N = {
     "rb.mode": "帳本模式",
     "rb.net_now": "帳戶淨部位",
     "rb.avg": "均價",
-    "rb.guard_ok": "下單正常",
+    "rb.guard_ok": "正常",
     "rb.guard_paused": "達單日虧損上限・暫停新倉",
     "rb.guard_halted": "已停止自動下單",
     "rb.fill_pending": "等待成交確認",
@@ -796,7 +880,6 @@ const I18N = {
     "rb.period_net": "全期累計淨額（估成本 {p0}／口） {p1}",
     "rb.no_trips_range": "此區間沒有已平倉的實單來回",
     "rb.trips_more": "載入更多",
-    "rb.today_gross": "交易日回合毛額",
     "rb.excluded": "缺價未計 {p0} 筆",
     "rb.estimated_n": "含估價 {p0} 筆",
     "rb.open_episode": "尚有未平倉段落，不列入來回；該段已平部分的損益等回到空手才計。",
@@ -956,10 +1039,7 @@ const I18N = {
     "trades.real_prefix": "　實單 ",
     "trades.no_real": "　本交易日無可信實單",
     "trades.older": "先前",
-    "tile.attention": "需要注意",
     "tile.holding": "持倉中",
-    "tile.real_bots": "實單機器人",
-    "tile.unreal_pnl": "未實現損益",
     "col.day": "本交易日",
     "tile.sim_pnl": "模擬累計損益",
     "fleet.empty": "目前沒有機器人",
@@ -968,13 +1048,8 @@ const I18N = {
     "regime.lock": "🔒 方向鎖定",
     "fleet.news_on": "新聞抑制中",
     "col.bot": "機器人",
-    "col.mode": "模式",
     "col.unreal": "未實現",
-    "col.sim": "模擬累計",
-    "col.real": "實單累計",
-    "col.trades": "交易數",
     "col.win": "勝率",
-    "col.decision": "最後決策",
     "col.heartbeat": "心跳",
     "fleet.read_fail": "資料讀取失敗",
     "filter.all": "全部",
@@ -1291,7 +1366,6 @@ const I18N = {
     "nav.workflows": "工作流程",
     "header.loading": "讀取中…",
     "banner.offline": "無法連線到監控伺服器，畫面上的資料可能已過時。",
-    "fleet.pnl_title": "全隊損益走勢（每交易日累計）",
     "pnl.range_7d": "近 7 天",
     "pnl.range_30d": "近 30 天",
     "pnl.range_90d": "近 90 天",
@@ -1300,15 +1374,45 @@ const I18N = {
     "pnl.mkt_title_fleet": "左軸：台指期每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
     "pnl.overlay": "疊加台指期走勢",
     "pnl.empty": "尚無已平倉交易",
+    "hero.today_net": "實單本交易日淨損益",
+    "hero.today_gross": "實單本交易日損益",
+    "hero.today_sim": "模擬本交易日損益",
+    "hero.sim_note": "所有機器人的模擬成交加總，不是真錢",
+    "hero.record": "{p0} 勝 {p1} 負",
+    "hero.none_closed": "本交易日還沒有平倉",
+    "hero.gross": "扣成本前",
+    "hero.cost_title": "估計成本每口來回 {p0}，不是券商實際手續費與稅",
+    "hero.open_part": "部位還沒全平，已平掉的部分尚未計入",
+    "hero.est_out": "另有 {p0} 筆缺實際成交價，未計入",
+    "hero.unreal_title": "實單機器人持倉的未實現損益合計",
+    "hero.paper_book": "模擬帳本，不是券商部位",
+    "hero.orders": "自動下單",
+    "hero.bots": "機器人運作中",
+    "hero.stopped": "{p0} 個已停止",
+    "hero.need_look": "{p0} 個要處理",
+    "hero.all_ok": "全部正常",
+    "issue.book_old": "帳本讀取失敗，部位和損益停在 {p0}",
+    "rb.all_time": "全期累計",
+    "rb.record": "{p0} 筆，{p1} 勝 {p2} 負",
+    "col.day_any": "本交易日",
+    "col.cum_title": "實單機器人是實際成交，未扣手續費及期交稅；下面小字是模擬",
+    "fleet.sect_real": "實單 {p0} 個",
+    "fleet.sect_paper": "模擬 {p0} 個",
+    "fleet.n_trades": "{p0} 筆",
+    "fp.day_net": "每日淨損益（已扣估計成本，每口來回 {p0}）",
+    "fp.day_gross": "每日損益（未扣手續費及期交稅）",
+    "fp.day_sim": "每日損益（模擬，自本次部署起）",
+    "fp.cum": "累計",
+    "fp.custom": "目前畫面",
+    "fp.days": "賺 {p0} 天，賠 {p1} 天",
+    "fp.from_peak": "離最高點",
+    "fp.at_peak": "累計在最高點",
     "fleet.show_retired": "顯示已停用的機器人",
     "fleet.real_only": "只看實單機器人",
     "fleet.paper_hidden": "（已隱藏 {p0} 個模擬）",
-    "fleet.hint": "點選任一列查看圖表、交易與日誌。損益顏色：紅＝獲利、綠＝虧損。",
+    "fleet.hint": "紅色是賺，綠色是賠",
     "col.status": "狀態",
     "col.day_title": "自最近一次夜盤開盤（15:00）起",
-    "col.sim_title": "模擬成交價計算",
-    "col.real_title": "實際成交價計算，未扣手續費及期交稅",
-    "col.day_real_title": "自最近一次夜盤開盤（15:00）起平倉的實單損益。僅計入進出場皆有可信成交價的交易，不含估算；未扣手續費及期交稅",
     "w2.title": "W2 跨市場報價",
     "w2.note": "漲跌幅對前收。實線＝警報門檻，點線＝投票門檻；灰色＝過舊或抓取失敗，不計入",
     "w4.title": "W4 籌碼・外資台指淨未平倉",
@@ -1377,7 +1481,7 @@ const I18N = {
     "pnl.pct": "（{p0}%）",
   },
   en: {
-    "acct.title": "Futures account balance",
+    "acct.title": "Account equity",
     "acct.equity": "Equity",
     "acct.available": "Available",
     "acct.updated": "Updated {p0}",
@@ -1387,7 +1491,7 @@ const I18N = {
     "rb.mode": "Book mode",
     "rb.net_now": "Account net",
     "rb.avg": "Avg",
-    "rb.guard_ok": "Orders normal",
+    "rb.guard_ok": "Normal",
     "rb.guard_paused": "Daily loss limit hit · new entries paused",
     "rb.guard_halted": "Automatic orders halted",
     "rb.fill_pending": "Awaiting fill confirmation",
@@ -1451,7 +1555,6 @@ const I18N = {
     "rb.period_net": "All-time net (est. cost {p0}/lot) {p1}",
     "rb.no_trips_range": "No completed real round trips in this range",
     "rb.trips_more": "Load more",
-    "rb.today_gross": "Trading-day realized gross",
     "rb.excluded": "{p0} missing-price trips excluded",
     "rb.estimated_n": "{p0} trips include estimates",
     "rb.open_episode": "An episode is still open and has no row; realized P&L on its partial exits is counted only after the net is flat again.",
@@ -1611,10 +1714,7 @@ const I18N = {
     "trades.real_prefix": " real ",
     "trades.no_real": " No trusted real fill this trading day",
     "trades.older": "Earlier",
-    "tile.attention": "Needs attention",
     "tile.holding": "In a position",
-    "tile.real_bots": "Real-order bots",
-    "tile.unreal_pnl": "Unrealized P&L",
     "col.day": "Trading day (sim)",
     "tile.sim_pnl": "Sim P&L, cumulative",
     "fleet.empty": "No bots",
@@ -1623,13 +1723,8 @@ const I18N = {
     "regime.lock": "🔒 Direction lock",
     "fleet.news_on": "News suppressing",
     "col.bot": "Bot",
-    "col.mode": "Mode",
     "col.unreal": "Unrealized",
-    "col.sim": "Sim cumulative",
-    "col.real": "Real cumulative",
-    "col.trades": "Trades",
     "col.win": "Win rate",
-    "col.decision": "Last decision",
     "col.heartbeat": "Heartbeat",
     "fleet.read_fail": "Could not read bot data",
     "filter.all": "All",
@@ -1946,7 +2041,6 @@ const I18N = {
     "nav.workflows": "Workflows",
     "header.loading": "Loading…",
     "banner.offline": "Can't reach the monitor. The figures on screen may be stale.",
-    "fleet.pnl_title": "Fleet P&L (cumulative by trading day)",
     "pnl.range_7d": "Last 7 days",
     "pnl.range_30d": "Last 30 days",
     "pnl.range_90d": "Last 90 days",
@@ -1955,15 +2049,45 @@ const I18N = {
     "pnl.mkt_title_fleet": "Left axis: one TX candle per trading day (night open through the next day-session close, the same trading day as P&L)",
     "pnl.overlay": "Overlay TX futures",
     "pnl.empty": "No closed trades yet",
+    "hero.today_net": "Real net P&L, trading day",
+    "hero.today_gross": "Real P&L, trading day",
+    "hero.today_sim": "Paper P&L, trading day",
+    "hero.sim_note": "Every bot's simulated fills added up, not real money",
+    "hero.record": "{p0} won, {p1} lost",
+    "hero.none_closed": "Nothing closed yet this trading day",
+    "hero.gross": "Before costs",
+    "hero.cost_title": "Estimated cost of {p0} per lot round trip, not the broker's actual fees and tax",
+    "hero.open_part": "Position still open; parts already closed are not counted yet",
+    "hero.est_out": "{p0} more without an actual fill price, not counted",
+    "hero.unreal_title": "Unrealized P&L of the real-order bots' open positions, summed",
+    "hero.paper_book": "Paper book, not a broker position",
+    "hero.orders": "Automatic orders",
+    "hero.bots": "Bots running",
+    "hero.stopped": "{p0} stopped",
+    "hero.need_look": "{p0} to check",
+    "hero.all_ok": "All healthy",
+    "issue.book_old": "Account book could not be read; position and P&L are from {p0}",
+    "rb.all_time": "All-time",
+    "rb.record": "{p0} trades, {p1} won, {p2} lost",
+    "col.day_any": "Trading day",
+    "col.cum_title": "Real-order bots: actual fills before fees and tax; the small line is simulated",
+    "fleet.sect_real": "Real, {p0} bots",
+    "fleet.sect_paper": "Paper, {p0} bots",
+    "fleet.n_trades": "{p0} trades",
+    "fp.day_net": "Net P&L per day (after an estimated {p0} per lot round trip)",
+    "fp.day_gross": "P&L per day (before fees and tax)",
+    "fp.day_sim": "P&L per day (paper, since this deploy)",
+    "fp.cum": "Total",
+    "fp.custom": "Current view",
+    "fp.days": "{p0} up days, {p1} down days",
+    "fp.from_peak": "Below peak",
+    "fp.at_peak": "Total is at its peak",
     "fleet.show_retired": "Show retired bots",
     "fleet.real_only": "Real-order bots only",
     "fleet.paper_hidden": "({p0} paper hidden)",
-    "fleet.hint": "Select a row for the chart, trades and log. P&L colours: red = profit, green = loss.",
+    "fleet.hint": "Red is profit, green is loss",
     "col.status": "Status",
     "col.day_title": "Since the latest night-session open (15:00)",
-    "col.sim_title": "From simulated fills",
-    "col.real_title": "From actual fills, before fees and futures transaction tax",
-    "col.day_real_title": "Real P&L of closes since the latest night-session open (15:00). Only trades with a trusted fill on both sides; estimates excluded. Before fees and futures transaction tax.",
     "w2.title": "W2 cross-market quotes",
     "w2.note": "Move versus the previous close. Solid line = alert threshold, dotted = vote threshold; grey = stale or a failed fetch, not counted.",
     "w4.title": "W4 positioning · foreign TX net open interest",
@@ -2089,7 +2213,7 @@ function maybeReal(m) {
 }
 function modeBadge(m) {
   const real = isRealMode(m);
-  return el("span", { class: real ? "mode real" : "mode" }, mapLabel(MODE, m) || m || "—");
+  return el("span", { class: (real ? "mode real" : "mode") + (m === "semi_auto" ? " semi" : "") }, mapLabel(MODE, m) || m || "—");
 }
 function lossBadge(loss) {
   if (!loss || loss.paused !== true) return null;
@@ -2107,7 +2231,7 @@ const ACTION = {
   ENTRY: "act.entry", ENTRY_FILL: "act.fill", CLOSE: "act.close", TRADE_CLOSE: "act.exit",
   FORCE_CLOSE: "act.force", REAL_EXIT_CONFIRMED: "act.real_exit",
   REAL_ORDER_SKIPPED: "act.skip", REAL_ORDER_TIMEOUT: "act.timeout",
-  REAL_ORDER_BLOCKED: "act.blocked", SIGNAL_BLOCKED: "act.sig_blocked", NEWS_SUPPRESSED: "act.news",
+  REAL_ORDER_BLOCKED: "act.blocked", REAL_ORDER_HALTED: "rb.guard_halted", SIGNAL_BLOCKED: "act.sig_blocked", NEWS_SUPPRESSED: "act.news",
 };
 const EXIT_TAG = { force_close: "act.force", session_end: "exit.session", stop: "exit.stop", stop_loss: "exit.stop",
   take_profit: "exit.tp", limit: "exit.limit", manual: "exit.manual" };
@@ -2560,6 +2684,10 @@ function fillPnlDays(points, days) {
   if (!points.length || !days.length) return points;
   const zero = { sim_pnl: 0, real_pnl: 0, real_est_pnl: 0, trades: 0,
     real: 0, estimated: 0, unreliable: 0, missing: 0 };
+  // Per-day account figures from pnl_history._overlay_portfolio_real.
+  // Cumulative acct_* stay on last. Zero only when last already has the
+  // key, so a per-bot install keeps acct_pnl undefined for fleetPnlKeys.
+  const acctDay = ["acct_pnl", "acct_gross", "acct_trips", "acct_estimated", "acct_missing"];
   const byKey = new Map(points.map((p) => [p.session, p]));
   const current = new Set(days.filter((d) => d.is_current).map((d) => d.session));
   const first = points[0].session;
@@ -2569,13 +2697,18 @@ function fillPnlDays(points, days) {
   return keys.map((k) => {
     const p = byKey.get(k);
     if (p) { last = p; return p; }
-    return { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
+    const filled = { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
+    for (const key of acctDay) {
+      if (key in last && last[key] !== undefined) filled[key] = 0;
+    }
+    return filled;
   });
 }
 // Fleet 損益走勢 range: calendar days back from the newest session, inclusive.
 // Values stay the series' true cumulative; the window only chooses the view.
 const FLEET_PNL_RANGE_DAYS = { "7d": 7, "30d": 30, "90d": 90, all: 0 };
 const FLEET_PNL_RANGE_DEFAULT = "30d";
+const FLEET_PNL_RANGE_LABEL = { "7d": "pnl.range_7d", "30d": "pnl.range_30d", "90d": "pnl.range_90d", all: "pnl.range_all" };
 function fleetPnlRangeKey(key) {
   return Object.prototype.hasOwnProperty.call(FLEET_PNL_RANGE_DAYS, key) ? key : FLEET_PNL_RANGE_DEFAULT;
 }
@@ -2640,6 +2773,87 @@ function readFleetPnlRange() {
 function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, (v > 0 ? "+" : "") + fmtInt(v || 0)); }
 
 function tile(k, v) { return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)); }
+// Everything that says whether the account may trade: the guard, an order
+// waiting for its fill, a working target.
+function guardChips(b) {
+  const g = b.guard || {};
+  return [
+    g.halted ? el("span", { class: "chip s-bad", title: g.reason || "" }, t("rb.guard_halted"))
+      : g.paused ? el("span", { class: "chip loss-paused", title: g.reason || "" }, t("rb.guard_paused"))
+      : el("span", null, t("rb.guard_ok")),
+    g.fill_pending ? el("span", { class: "chip s-warn" }, t("rb.fill_pending")) : null,
+    b.pending_target_net !== null && b.pending_target_net !== undefined
+      ? el("span", { class: "chip s-warn" }, t("rb.pending", {p0: signedLots(b.pending_target_net)})) : null,
+  ].filter(Boolean);
+}
+// Daily P&L columns for the fleet chart: at most 24px wide, rounded away from
+// zero, the current trading day solid and the days before it lighter.
+class PnlBars {
+  renderer() { return this; }
+  update(data) { this.data = data; }
+  priceValueBuilder(row) { return [0, row.value]; }
+  isWhitespace(row) { return row.value === undefined; }
+  defaultOptions() { return { color: "#888888", priceLineVisible: false, lastValueVisible: false }; }
+  draw(target, toY) {
+    const d = this.data;
+    if (!d || !d.visibleRange) return;
+    target.useBitmapCoordinateSpace(({ context: c, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
+      const w = Math.max(1, Math.min(24, d.barSpacing - 2)), zero = toY(0);
+      if (zero === null) return;
+      for (let i = d.visibleRange.from; i < d.visibleRange.to; i++) {
+        const bar = d.bars[i], row = bar && bar.originalData;
+        if (!row || !row.value) continue;
+        const y = toY(row.value);
+        if (y === null) continue;
+        const h = Math.max(1, Math.abs(y - zero)), r = Math.min(3, w / 2, h) * hr, up = y < zero;
+        c.globalAlpha = row.current ? 1 : 0.6;
+        c.fillStyle = bar.barColor;
+        c.beginPath();
+        c.roundRect((bar.x - w / 2) * hr, (up ? zero - h : zero) * vr, w * hr, h * vr, up ? [r, r, 0, 0] : [0, 0, r, r]);
+        c.fill();
+      }
+      c.globalAlpha = 1;
+    });
+  }
+}
+// Fleet chart: the sessions inside the visible logical range, and their
+// totals. Values are each day's own P&L, so nothing is rebased.
+function fleetPnlVisible(points, range) {
+  if (!range) return points || [];
+  return (points || []).filter((p, i) => i >= range.from && i <= range.to);
+}
+function fleetPnlStats(points, key) {
+  const rows = (points || []).filter((p) => p[key]);
+  return {
+    total: rows.reduce((n, p) => n + p[key], 0),
+    wins: rows.filter((p) => p[key] > 0).length,
+    losses: rows.filter((p) => p[key] < 0).length,
+  };
+}
+// How far the latest running total sits below its highest point (0 = at it).
+function fleetPnlFromPeak(points, key) {
+  if (!points || !points.length) return 0;
+  const peak = points.reduce((m, p) => Math.max(m, p[key]), 0);
+  return points[points.length - 1][key] - peak;
+}
+// Which fields a book draws. The account's own net figures when a coordinator
+// book exists; trusted real fills (gross) on a per-bot install.
+function fleetPnlKeys(book, points) {
+  if (book !== "real") return { day: "sim_pnl", cum: "sim_cumulative", net: false };
+  const acct = (points || []).some((p) => p.acct_pnl !== undefined);
+  return acct ? { day: "acct_pnl", cum: "acct_cumulative", net: true }
+    : { day: "real_pnl", cum: "real_cumulative", net: false };
+}
+// The account book names a day by its TAIFEX trading date. Draw the fleet
+// chart on the same dates, so one day has one name on the page.
+function onTradingDay(rows) {
+  return (rows || []).map((p) => (p.trading_day ? { ...p, session: p.trading_day } : p));
+}
+// Real money moved on this session. On a coordinator install the real figures
+// come from the account's round trips, which carry no per-sleeve ``real`` count.
+function fleetPnlHasReal(points) {
+  return (points || []).some((p) => p.real > 0 || p.real_pnl || p.real_est_pnl || p.acct_trips);
+}
 function td(label, content, cls) { return el("td", { class: cls || "", data: { label } }, content); }
 
 const BOOK_RANGES = ["today", "7d", "30d", "all"];
@@ -2690,6 +2904,7 @@ const App = {
   _bookReqSeq: 0, _loadingMoreBook: false,
   fleetPnlRange: FLEET_PNL_RANGE_DEFAULT, fleetPnlCustom: false, fleetPnlSavedLogical: null,
   fleetPnlPresetLogical: null, fleetPnlSavedLen: 0, fleetPnlSavedFirst: null,
+  fleetPnlBook: "", fleetShowMkt: false, bookFailed: false,
 
   // Controls: a confirm dialog, then one POST; the bot applies it from its
   // own STOP / mode_override.json polling, and the pending chip shows the
@@ -2835,6 +3050,8 @@ const App = {
     const seq = ++this._bookReqSeq;
     const next = await this.getJson(this.portfolioUrl(0)).catch(() => null);
     if (seq !== this._bookReqSeq) return this.book;
+    // The last book stays on screen; the page says that it is the last one.
+    this.bookFailed = !next;
     if (next && next.available && next.range !== this.bookRange) return this.book;
     if (next) this.applyBookPayload(next, false, seq);
     return this.book;
@@ -3010,69 +3227,154 @@ const App = {
         || a.id.localeCompare(b.id, "zh-Hant"));
   },
 
-  fleetRealPnl(bots) {
-    // Account-wide broker truth when the portfolio book is available;
-    // table filters must not change this tile. Single-bot installs fall
-    // back to the per-bot real totals.
-    if (this.book && this.book.available && this.book.period)
-      return this.book.period.gross_pnl || 0;
-    return bots.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0);
+  // Real money first. Paper shows when asked for, or when nothing here is real.
+  // The choice is not remembered: every visit opens on real money.
+  leadBook() {
+    if (this.fleetPnlBook === "sim") return "sim";
+    const bots = this.fleet ? this.fleet.bots : [];
+    const real = (this.book && this.book.available)
+      || bots.some((b) => b.active && (isRealMode(b.trading_mode) || (b.real && b.real.trades)))
+      || fleetPnlHasReal(this.fleetPnl);
+    return real ? "real" : "sim";
   },
 
+  // What needs a look, worst first: the account, then each bot. Empty when
+  // nothing does. Counts every active bot, whatever the table hides.
+  fleetIssues(bots) {
+    const out = [], b = this.book && this.book.available ? this.book : null, g = (b && b.guard) || {};
+    if (g.halted) out.push({ what: t("rb.guard_halted"), why: g.reason });
+    else if (g.paused) out.push({ what: t("rb.guard_paused"), why: g.reason });
+    if (this.book && this.book.status === "ambiguous") out.push({ what: t("rb.ambiguous") });
+    if (this.bookFailed && b) out.push({ what: t("issue.book_old", {p0: (b.updated_at || "—").slice(5, 16)}) });
+    for (const x of bots) {
+      const add = (what, why) => out.push({ bot: x, what, why });
+      if (x.error) add(t("fleet.read_fail"), x.error);
+      if (["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN"].includes(x.state)) add(t(STATE[x.state][0]));
+      if (x.loss && x.loss.paused === true) add(x.loss.badge || "PAUSED", x.loss.text);
+      if (x.session_stale) add(t("sleeve.stale"), x.sleeve && staleText(x.sleeve));
+      const d = x.last_decision;
+      if (d && isRealMode(x.trading_mode) && ["REAL_ORDER_BLOCKED", "REAL_ORDER_TIMEOUT", "REAL_ORDER_SKIPPED",
+        "REAL_ORDER_HALTED"].includes(d.action)) add(mapLabel(ACTION, d.action) || d.action, d.reason);
+    }
+    return out;
+  },
+
+  renderHero() {
+    const bots = this.fleet.bots.filter((b) => b.active);
+    const book = this.book && this.book.available ? this.book : null;
+    const sum = (rows, f) => rows.reduce((a, b) => a + (f(b) || 0), 0);
+    const lead = (k, v, ...lines) => $("h-today").replaceChildren(el("div", { class: "k" }, k),
+      el("div", { class: "v" }, v), el("div", { class: "s" }, ...lines.filter(Boolean)));
+    const cell = (id, k, v, ...sub) => $(id).replaceChildren(el("dt", null, k),
+      el("dd", null, el("div", { class: "v" }, v), el("div", { class: "s" }, ...sub.filter(Boolean))));
+    const line = (text, cls) => el("span", { class: cls || "" }, text);
+    if (this.leadBook() === "sim") {
+      lead(t("hero.today_sim"), money(sum(bots, (b) => b.pnl_today)), line(t("hero.sim_note")));
+    } else if (book) {
+      const d = book.today || {};
+      // A closed trip without a price is unknown, not zero.
+      lead(t("hero.today_net"), money(!d.trades && d.missing ? null : d.net_pnl || 0),
+        line(d.trades ? t("hero.record", {p0: d.wins || 0, p1: d.losses || 0}) : t("hero.none_closed")),
+        d.trades ? el("span", { title: t("hero.cost_title", {p0: book.cost_per_rt_twd}) }, t("hero.gross") + " ", money(d.gross_pnl || 0)) : null,
+        book.broker_loss_current ? el("span", null, t("rb.loss") + " ", money(book.broker_loss_today)) : null,
+        book.open_episode ? line(t("hero.open_part"), "note") : null,
+        d.missing ? line(t("rb.excluded", {p0: d.missing}), "note") : null,
+        d.estimated ? line(t("rb.estimated_n", {p0: d.estimated}), "note") : null);
+    } else {
+      // A bot switched to paper keeps what it made with real money today.
+      const rows = bots.filter((b) => b.real && b.real.trades_today);
+      const n = sum(rows, (b) => b.real.trades_today_real), est = sum(rows, (b) => b.real.trades_today) - n;
+      lead(t("hero.today_gross"), money(n || !est ? sum(rows, (b) => b.real.pnl_today_real) : null),
+        line(rows.length ? t("real.fees") : t("hero.none_closed")),
+        est ? line(t("hero.est_out", {p0: est}), "note") : null);
+    }
+    const holding = bots.filter((b) => b.position && isRealMode(b.trading_mode));
+    const unreal = holding.length ? el("span", { title: t("hero.unreal_title") }, t("col.unreal") + " ",
+      // One position without a price makes the sum unknown, not zero.
+      money(holding.some((b) => b.position.unrealized == null) ? null : sum(holding, (b) => b.position.unrealized))) : null;
+    $("h-guard").hidden = !book;
+    if (book) {
+      const net = book.net_qty;
+      cell("h-net", t("rb.net_now"), el("span", { class: net > 0 ? "up" : net < 0 ? "down" : "" }, signedLots(net)),
+        isRealMode(book.execution_mode) ? null : el("span", { class: "note" }, t("hero.paper_book")),
+        net && book.avg_entry ? line(t("rb.avg") + " " + fmtInt(book.avg_entry)) : null, unreal);
+      const [guard, ...waiting] = guardChips(book);
+      cell("h-guard", t("hero.orders"), guard, ...waiting,
+        line(t("acct.updated", {p0: (book.updated_at || "—").slice(5, 16)}), this.bookFailed ? "note" : ""));
+    } else {
+      cell("h-net", t("tile.holding"), String(bots.filter((b) => b.position).length), unreal);
+    }
+    const live = bots.filter((b) => ["RUNNING", "LAGGING"].includes(b.state)).length;
+    const stopped = bots.filter((b) => b.state === "STOPPED").length;
+    const issues = this.fleetIssues(bots);
+    const bad = new Set(issues.filter((i) => i.bot).map((i) => i.bot.id)).size;
+    cell("h-bots", t("hero.bots"), `${live} / ${bots.length}`,
+      stopped ? line(t("hero.stopped", {p0: stopped})) : null,
+      bad ? line(t("hero.need_look", {p0: bad}), "note")
+        : !stopped && bots.length && live === bots.length ? line(t("hero.all_ok")) : null);
+    const box = $("alerts");
+    box.hidden = !issues.length;
+    box.replaceChildren(...issues.map((i) => el("li", null,
+      i.bot ? el("a", { href: "#bot=" + encodeURIComponent(i.bot.id) }, i.bot.bot_name) : null, i.bot ? " " : null,
+      el("b", null, i.what), i.why ? el("span", { class: "why" }, "  " + i.why) : null)));
+  },
+
+  // One table, two sections: real money and paper are never added together.
   renderFleet() {
     const bots = this.visibleBots();
-    const live = bots.filter((b) => ["RUNNING", "LAGGING"].includes(b.state)).length;
-    const problems = bots.filter((b) => ["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN"].includes(b.state)).length;
-    const holding = bots.filter((b) => b.position).length;
-    const sum = (k) => bots.reduce((a, b) => a + (b[k] || 0), 0);
-    const unreal = bots.reduce((a, b) => a + ((b.position && b.position.unrealized) || 0), 0);
-    const bookReal = this.book && this.book.available && this.book.period;
-    $("tiles").replaceChildren(
-      tile(t("state.running"), `${live} / ${bots.length}`),
-      tile(t("tile.attention"), el("span", { class: problems ? "alert" : "" }, String(problems))),
-      tile(t("tile.holding"), String(holding)),
-      tile(t("tile.real_bots"), String(bots.filter((b) => isRealMode(b.trading_mode)).length)),
-      tile(t("tile.unreal_pnl"), money(unreal)),
-      tile(t("col.day"), money(sum("pnl_today"))),
-      tile(t("tile.sim_pnl"), money(sum("pnl_total"))),
-      ...((bookReal || bots.some((b) => b.real && b.real.trades))
-        ? [tile(t("tile.real_pnl"), el("div", null,
-            money(this.fleetRealPnl(bots)),
-            el("div", { class: "sub" }, t("real.fees"))))]
-        : []),
-    );
+    this.renderHero();
     const body = $("fleet").tBodies[0];
     if (!bots.length) {
-      body.replaceChildren(el("tr", null, el("td", { colspan: "13", class: "empty" }, t("fleet.empty"))));
+      body.replaceChildren(el("tr", null, el("td", { colspan: "6", class: "empty" }, t("fleet.empty"))));
       return;
     }
-    body.replaceChildren(...bots.map((b) => {
-      const d = b.last_decision;
-      const hb = b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s)
-        : (b.state === "STOPPED" ? t("hb.last_prefix") + ago(b.last_activity_age_s) : "—");
-      const rg = b.regime;
-      const name = el("div", null, el("div", { class: "name" }, b.bot_name),
-        el("div", { class: "sub trunc", title: b.strategy }, `${b.symbol}・${b.strategy || "—"}`),
-        rg ? el("div", { class: "rg-line" }, t("fleet.regime"), rgChip(rg.effective),
-          mapLabel(LEG, rg.active_leg) || t("pos.flat"), rg.pause ? el("span", { title: pauseInfo(rg.pause).title }, t("regime.lock")) : null,
-          rg.news_suppressed ? el("span", { class: "pend" }, t("fleet.news_on")) : null) : null);
-      const tr = el("tr", { onclick: () => this.open(b.id) },
-        td("", el("span", null, chip(b.state), pendingChip(b.pending)), "first"),
-        td(t("col.bot"), name, "first"),
-        td(t("col.mode"), el("div", null, modeBadge(b.trading_mode), staleBadge(b), lossBadge(b.loss), lossText(b.loss))),
-        td(t("col.position"), positionText(b.position)),
-        td(t("col.unreal"), money(b.position ? b.position.unrealized : null), "num"),
-        td(t("col.day"), money(b.pnl_today), "num"),
-        td(t("col.sim"), money(b.pnl_total), "num"),
-        td(t("col.real"), realCell(b.real), "num"),
-        td(t("col.day_real"), realDayCell(b.real), "num"),
-        td(t("col.trades"), fmtInt(b.trades), "num"),
-        td(t("col.win"), b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%", "num"),
-        td(t("col.decision"), d ? el("span", { title: d.reason }, `${d.bar_dt.slice(5)} ${mapLabel(ACTION, d.action) || d.action}`) : "—"),
-        td(t("col.heartbeat"), b.error ? el("span", { class: "alert", title: b.error }, t("fleet.read_fail")) : hb + (b.inflight_call ? t("hb.wait", {p0: b.inflight_call}) : "")),
-      );
-      return tr;
-    }));
+    const real = bots.filter((b) => maybeReal(b.trading_mode)), paper = bots.filter((b) => !maybeReal(b.trading_mode));
+    const total = (rows, f) => (rows.some((b) => f(b) == null) ? null : rows.reduce((a, b) => a + f(b), 0));
+    const section = (label, rows, day, cum) => {
+      const held = rows.filter((b) => b.position);
+      return el("tr", { class: "sect" }, el("td", { class: "first", colspan: "2" }, label),
+        held.length ? td(t("col.unreal"), money(total(held, (b) => b.position.unrealized)), "num") : el("td", { class: "none" }),
+        day == null ? el("td", { class: "none" }) : td(t("col.day_any"), day, "num"), cum == null ? el("td", { class: "none" }) : td(t("fp.cum"), cum, "num"), el("td", { class: "none" }));
+    };
+    const bookReal = this.book && this.book.available && this.book.period;
+    body.replaceChildren(
+      // The account nets its sleeves against each other, so with a book the real
+      // rows do not add up to the account: its total is the chart's, not a sum here.
+      ...(real.length ? [section(t("fleet.sect_real", {p0: real.length}), real, null,
+        bookReal ? null : money(real.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0))),
+        ...real.map((b) => this.fleetRow(b))] : []),
+      ...(paper.length ? [section(t("fleet.sect_paper", {p0: paper.length}), paper,
+        money(total(paper, (b) => b.pnl_today || 0)), money(total(paper, (b) => b.pnl_total || 0))),
+        ...paper.map((b) => this.fleetRow(b))] : []));
+  },
+
+  // A running bot is a dot; any other state is spelled out with its age.
+  // A real bot's figures are its real fills, with the simulated ones beneath.
+  fleetRow(b) {
+    const hb = b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s)
+      : (b.state === "STOPPED" ? t("hb.last_prefix") + ago(b.last_activity_age_s) : "—");
+    const rg = b.regime, real = maybeReal(b.trading_mode), r = b.real;
+    const sim = (v) => el("div", { class: "sub" }, t("pnl.sim"), money(v));
+    const name = el("div", null,
+      b.state === "RUNNING" ? el("span", { class: "dot-ok", role: "img", "aria-label": t("state.running"), title: t("state.running") + " " + hb }) : null,
+      el("a", { class: "name", href: "#bot=" + encodeURIComponent(b.id) }, b.bot_name), " ",
+      b.state === "RUNNING" ? null : el("span", null, chip(b.state), " ", el("span", { class: "sub" }, hb)),
+      modeBadge(b.trading_mode), staleBadge(b), lossBadge(b.loss), lossText(b.loss), pendingChip(b.pending),
+      b.error ? el("span", { class: "alert", title: b.error }, " " + t("fleet.read_fail")) : null,
+      b.inflight_call ? el("span", { class: "sub" }, t("hb.wait", {p0: b.inflight_call})) : null,
+      el("div", { class: "sub trunc", title: b.strategy }, `${b.symbol} ${b.strategy || "—"}`),
+      rg ? el("div", { class: "rg-line" }, t("fleet.regime"), rgChip(rg.effective),
+        mapLabel(LEG, rg.active_leg) || t("pos.flat"), rg.pause ? el("span", { title: pauseInfo(rg.pause).title }, t("regime.lock")) : null,
+        rg.news_suppressed ? el("span", { class: "pend" }, t("fleet.news_on")) : null) : null);
+    return el("tr", { class: b.position ? "" : "flat", onclick: () => this.open(b.id) },
+      td("", name, "first"),
+      td(t("col.position"), b.position ? positionText(b.position) : el("span", { class: "muted" }, t("pos.flat")), "pos"),
+      td(t("col.unreal"), b.position ? money(b.position.unrealized) : "", "num unreal"),
+      td(t("col.day_any"), real ? el("div", null, realDayCell(r), b.pnl_today ? sim(b.pnl_today) : null) : money(b.pnl_today), "num"),
+      td(t("fp.cum"), real ? el("div", null, realCell(r), sim(b.pnl_total)) : money(b.pnl_total), "num"),
+      td(t("col.win"), el("div", null, b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%",
+        el("div", { class: "sub" }, t("fleet.n_trades", {p0: fmtInt(b.trades)}))), "num"),
+    );
   },
 
   // ── Futures account balance ──
@@ -3089,17 +3391,18 @@ const App = {
     }
     const when = view.updated_at.replace("T", " ").slice(0, 19);
     const kids = [
-      el("span", null, t("acct.equity") + " ", el("b", null, fmtInt(view.equity))),
-      el("span", null, t("acct.available") + " ", el("b", null, fmtInt(view.available))),
-      el("span", { class: "sub" }, t("acct.updated", {p0: when})),
+      el("div", { class: "v" }, fmtInt(view.equity)),
+      el("div", { class: "s" }, el("span", null, t("acct.available") + " ", el("b", null, fmtInt(view.available))),
+        view.status === "stale" ? el("span", { class: "note" }, t("acct.stale") + " " + when.slice(5, 16))
+          : el("span", null, t("acct.updated", {p0: when.slice(5, 16)}))),
     ];
-    if (view.status === "stale") kids.push(el("span", { class: "chip s-warn" }, t("acct.stale")));
     box.replaceChildren(...kids);
   },
 
   // ── 實單帳本 ──
-  // The coordinator's one broker account: net, guard, and every net order
-  // joined to the sleeve legs it was attributed to. Hidden on a per-bot
+  // The coordinator's one broker account: round trips and every net order
+  // joined to the sleeve legs it was attributed to. The live net and
+  // guard are in the strip above (renderHero). Hidden on a per-bot
   // install (available: false).
   renderBook() {
     const box = $("rb-box"), b = this.book;
@@ -3122,26 +3425,13 @@ const App = {
       $("rb-more").hidden = true;
       return;
     }
-    const g = b.guard || {};
-    const guard = g.halted ? el("span", { class: "chip s-bad", title: g.reason || "" }, t("rb.guard_halted"))
-      : g.paused ? el("span", { class: "chip loss-paused", title: g.reason || "" }, t("rb.guard_paused"))
-      : el("span", { class: "chip s-ok" }, t("rb.guard_ok"));
-    const net = b.net_qty;
-    const today = b.today || {};
+    const all = b.period || {};
     head.replaceChildren(...[
       modeBadge(b.execution_mode),
-      el("span", null, t("rb.net_now") + " ", el("b", { class: net > 0 ? "up" : net < 0 ? "down" : "" }, signedLots(net))),
-      net && b.avg_entry ? el("span", null, t("rb.avg") + " ", el("b", null, fmtInt(b.avg_entry))) : null,
-      guard,
-      g.fill_pending ? el("span", { class: "chip s-warn" }, t("rb.fill_pending")) : null,
-      b.pending_target_net !== null && b.pending_target_net !== undefined
-        ? el("span", { class: "chip s-warn" }, t("rb.pending", {p0: signedLots(b.pending_target_net)})) : null,
-      b.broker_loss_current ? el("span", null, t("rb.loss") + " ", money(b.broker_loss_today)) : null,
-      el("span", null, t("rb.today_gross") + " ",
-        el("span", { class: "sub" }, t("rb.gross_tag") + " "), money(today.gross_pnl),
-        " ", el("span", { class: "sub" }, t("rb.net_tag") + " "), money(today.net_pnl),
-        el("span", { class: "sub" }, " · " + (today.trades || 0) + " · "
-          + (today.wins || 0) + "/" + (today.losses || 0))),
+      el("span", null, t("rb.all_time") + " ",
+        el("span", { class: "sub" }, t("rb.gross_tag") + " "), money(all.gross_pnl),
+        " ", el("span", { class: "sub" }, t("rb.net_tag") + " "), money(all.net_pnl)),
+      el("span", { class: "sub" }, t("rb.record", {p0: all.trades || 0, p1: all.wins || 0, p2: all.losses || 0})),
       b.updated_at ? el("span", { class: "sub" }, t("rb.updated", {p0: b.updated_at.slice(5, 16)})) : null,
     ].filter(Boolean));
     const notes = [t("rb.history_note")];
@@ -4375,6 +4665,12 @@ const App = {
     const real = chart.addBaselineSeries({ ...base, lineWidth: 2,
       topLineColor: up, bottomLineColor: down, lastValueVisible: true });
     const box = { chart, sim, real, mkt, points: [], market: null, showMkt: true, keepView: zoom };
+    if (opts && opts.day) {
+      // Shown alone here, so the sim line needs no muted dashes.
+      sim.applyOptions({ lineWidth: 2, lineStyle: 0, topLineColor: up, bottomLineColor: down });
+      real.applyOptions({ lastValueVisible: false });   // the total is in the heading
+      box.day = this.makePnlDayChart(opts.day, box);
+    }
     // The container's final width arrives after first paint (a just-opened
     // <details>, a phone layout). Re-fit to it so every session stays in view.
     // Next frame: the chart's own autoSize observer applies the new width
@@ -4390,6 +4686,41 @@ const App = {
       if (key) onClick(key);
     });
     return box;
+  },
+
+  // Fleet only: one bar per trading day over the running total, each on its own
+  // axis. The upper chart follows the lower one, which owns zoom and pan.
+  makePnlDayChart(container, box) {
+    const line = this.css("--line"), W = 64;
+    const chart = LightweightCharts.createChart(container, {
+      layout: { background: { color: this.css("--panel") }, textColor: this.css("--muted"),
+        fontFamily: this.css("--num") },
+      grid: { vertLines: { visible: false }, horzLines: { color: line } },
+      rightPriceScale: { borderVisible: false, minimumWidth: W, scaleMargins: { top: 0.08, bottom: 0.08 }, autoScale: true },
+      leftPriceScale: { visible: false, borderVisible: false, minimumWidth: W },
+      timeScale: { visible: false, minBarSpacing: 0.5 },
+      localization: { locale: "zh-TW", priceFormatter: (p) => fmtInt(Math.round(p)) },
+      crosshair: { horzLine: { visible: false, labelVisible: false } },
+      handleScroll: false, handleScale: false, autoSize: true,
+    });
+    const series = chart.addCustomSeries(new PnlBars(), { priceLineVisible: false, lastValueVisible: false });
+    series.createPriceLine({ price: 0, color: this.css("--muted"), lineWidth: 1, lineStyle: 0, axisLabelVisible: false });
+    const main = box.chart;
+    main.applyOptions({ layout: { fontFamily: this.css("--num") }, crosshair: { horzLine: { visible: false, labelVisible: false } },
+      rightPriceScale: { minimumWidth: W, borderVisible: false }, leftPriceScale: { minimumWidth: W, borderVisible: false } });
+    main.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (range) chart.timeScale().setVisibleLogicalRange(range);
+      this.fleetPnlHover(box, null);
+    });
+    // Hovering either chart puts the crosshair on the same day in the other.
+    const mirror = (from, to, target) => from.subscribeCrosshairMove((p) => {
+      if (p.point && !p.sourceEvent) return;
+      if (p.point && p.time) to.setCrosshairPosition(0, p.time, target()); else to.clearCrosshairPosition();
+      this.fleetPnlHover(box, p.point ? bdayKey(p.time) : null);
+    });
+    mirror(chart, main, () => (box.book === "real" ? box.real : box.sim));
+    mirror(main, chart, () => series);
+    return { chart, series };
   },
 
   // Fill one chart; ``legendId`` gets the totals, hover replaces them.
@@ -4417,19 +4748,33 @@ const App = {
     const hasRealLine = points.some((p) => p.real > 0);
     const anyReal = points.some((p) => p.real + p.estimated + p.unreliable + p.missing > 0);
     box.anyReal = anyReal;
+    // The fleet chart shows one book at a time: on one axis the sim total
+    // (many bots) flattens the real line. The bot chart draws both.
+    const book = box.day ? box.book : "", keys = book ? fleetPnlKeys(book, points) : null;
     box.sim.setData(points.map((p) => ({ time: p.session, value: p.sim_cumulative })));
-    box.real.setData(hasRealLine ? points.map((p) => ({ time: p.session, value: p.real_cumulative })) : []);
+    box.real.setData(book || hasRealLine ? points.map((p) => ({ time: p.session, value: book ? p[keys.cum] || 0 : p.real_cumulative })) : []);
+    if (box.day) {
+      // Hidden, not emptied: a hidden series leaves the autoscale, while an
+      // emptied one makes the library's next setVisibleRange throw.
+      box.sim.applyOptions({ visible: book === "sim" });
+      box.real.applyOptions({ visible: book === "real" });
+      const up = this.css("--up"), down = this.css("--down");
+      box.day.series.setData(points.map((p) => ({ time: p.session, value: p[keys.day] || 0,
+        color: p[keys.day] < 0 ? down : up, current: p.is_current })));
+      box.day.chart.applyOptions({ leftPriceScale: { visible: !!box.mk } });
+    }
     const marks = [];
     const cur = points.find((p) => p.is_current);
     // inBar keeps the dot on the line; the margin the library would reserve
     // for it is capped by the series' autoscaleInfoProvider (makePnlChart).
     if (cur) marks.push({ time: cur.session, position: "inBar", shape: "circle", size: 0.6,
-      color: this.css("--ok"), text: t("col.day") });
+      color: this.css(box.day ? "--text" : "--ok"), text: box.day ? "" : t("col.day") });
     if (selected && points.some((p) => p.session === selected)) marks.push({ time: selected,
       position: "inBar", shape: "square", size: 0.6, color: this.css("--warn"), text: t("pnl.filtering") });
     marks.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
-    (hasRealLine ? box.real : box.sim).setMarkers(marks);
-    (hasRealLine ? box.sim : box.real).setMarkers([]);
+    const onReal = book ? book === "real" : hasRealLine;
+    (onReal ? box.real : box.sim).setMarkers(marks);
+    (onReal ? box.sim : box.real).setMarkers([]);
     // A chart built inside a just-opened <details> has no width yet; fit on
     // the next frame, after layout. The fleet chart keeps its own range /
     // zoom and applies that view after this fill (keepView).
@@ -4441,6 +4786,7 @@ const App = {
   },
 
   pnlHover(box, key) {
+    if (box.day) { this.fleetPnlHover(box, key); return; }
     const pts = box.points || [];
     if (!box.legendId || !pts.length) return;
     const p = (key && pts.find((x) => x.session === key)) || pts[pts.length - 1];
@@ -4473,6 +4819,41 @@ const App = {
     $(box.legendId).replaceChildren(...kids);
   },
 
+  // Beside the chart: the visible window, or the hovered day.
+  fleetPnlHover(box, key) {
+    const pts = box.points || [];
+    if (!pts.length) { $("f-pnl-legend").replaceChildren(); return; }
+    const real = box.book === "real", keys = fleetPnlKeys(box.book, pts), book = this.book;
+    const p = key && pts.find((x) => x.session === key);
+    const seen = p ? [p] : fleetPnlVisible(pts, box.chart.timeScale().getVisibleLogicalRange());
+    const count = (k) => seen.reduce((n, x) => n + (x[k] || 0), 0);
+    const kids = [];
+    if (p) {
+      const noPrice = real && keys.net && p.acct_missing && !p.acct_trips;
+      kids.push(el("span", null, t("pnl.day", {p0: p.session})), el("span", { class: "big" }, money(noPrice ? null : p[keys.day] || 0)),
+        el("span", null, t("fp.cum") + " ", money(p[keys.cum] || 0)));
+      const m = box.mk && box.mk.days.find((d) => d.session === p.session);
+      if (m) kids.push(el("span", { title: t("pnl.mkt_title") }, `${box.mk.symbol} `, t("pnl.close", {p0: fmtInt(m.close)}),
+        m.change == null ? t("pnl.chg_na") : signed(m.change)));
+    } else {
+      const s = fleetPnlStats(seen, keys.day), off = fleetPnlFromPeak(pts, keys.cum);
+      kids.push(el("span", null, this.fleetPnlCustom ? t("fp.custom") : t(FLEET_PNL_RANGE_LABEL[this.fleetPnlRange])),
+        el("span", { class: "big" }, money(s.total)),
+        el("span", null, t("fp.days", {p0: s.wins, p1: s.losses})),
+        off < 0 ? el("span", null, t("fp.from_peak") + " ", money(off)) : el("span", null, t("fp.at_peak")));
+    }
+    if (real) {
+      const missing = count(keys.net ? "acct_missing" : "missing"), est = count(keys.net ? "acct_estimated" : "estimated");
+      if (missing) kids.push(el("span", { class: "note" }, t("rb.excluded", {p0: missing})));
+      if (est) kids.push(el("span", { class: "note", title: t("pnl.est_title") },
+        keys.net ? t("rb.estimated_n", {p0: est}) : t("hero.est_out", {p0: est})));
+    }
+    $("f-pnl-legend").replaceChildren(...kids);
+    $("f-pnl-cum-h").replaceChildren(t("fp.cum") + " ", money(pts[pts.length - 1][keys.cum] || 0));
+    $("f-pnl-day-h").textContent = !real ? t("fp.day_sim") : keys.net
+      ? t("fp.day_net", {p0: (book && book.cost_per_rt_twd) || "—"}) : t("fp.day_gross");
+  },
+
   async refreshPnl() {
     const id = this.current;
     if (!id) return;
@@ -4496,14 +4877,15 @@ const App = {
   },
 
   // 台指期 for one P&L series, from its first session on (null = no overlay).
-  async loadPnlMarket(points, symbol) {
-    if (!this.showMkt || !points || !points.length) return null;
+  async loadPnlMarket(points, symbol, on = this.showMkt) {
+    if (!on || !points || !points.length) return null;
     const q = "?since=" + encodeURIComponent(points[0].session) + (symbol ? "&symbol=" + encodeURIComponent(symbol) : "");
     try { return await this.getJson("/api/pnl-market" + q); } catch (e) { return null; }
   },
 
   async refreshFleetPnl() {
-    if (!$("f-pnl-box").open || this.current) return;
+    // Drawn while hidden, the chart has no width and opens on the wrong range.
+    if ($("fleet-view").hidden) return;
     // Two quick toggles start two fetches: only the newest may draw.
     const tok = this.fleetPnlTok = (this.fleetPnlTok || 0) + 1;
     try {
@@ -4511,25 +4893,37 @@ const App = {
       if ($("show-retired").checked) q.set("retired", "1");
       if ($("real-only").checked) q.set("real", "1");
       const pts = await this.getJson("/pnl-history/fleet" + (q.toString() ? "?" + q : ""));
-      const mkt = await this.loadPnlMarket(pts, "");
+      const mkt = await this.loadPnlMarket(pts, "", this.fleetShowMkt);
       if (tok !== this.fleetPnlTok) return;
-      this.fleetPnlMkt = mkt;
-      this.fleetPnl = pts;
+      this.fleetPnlMkt = mkt && { ...mkt, days: onTradingDay(mkt.days) };
+      this.fleetPnl = onTradingDay(pts);
       this.drawFleetPnl();
     } catch (e) { /* the banner is driven by /api/fleet */ }
   },
 
   drawFleetPnl() {
-    if (!this.fleetPnl || !window.LightweightCharts || !$("f-pnl-box").open) return;
+    if (!this.fleetPnl || !window.LightweightCharts || $("fleet-view").hidden) return;
     if (!this.fleetPnlChart) {
-      this.fleetPnlChart = this.makePnlChart($("f-pnl"), null, { zoom: true });
+      this.fleetPnlChart = this.makePnlChart($("f-pnl"), null, { zoom: true, day: $("f-pnl-day") });
       if (this.fleetPnlChart) this.bindFleetPnlChart(this.fleetPnlChart);
     }
     if (!this.fleetPnlChart) return;
-    Object.assign(this.fleetPnlChart, { market: this.fleetPnlMkt, showMkt: this.showMkt });
+    const book = this.leadBook();
+    this.syncLeadBook(book);
+    Object.assign(this.fleetPnlChart, { market: this.fleetPnlMkt, showMkt: this.fleetShowMkt, book });
     this.fleetPnlChart.ignoreViewChange = true;
-    this.fillPnl(this.fleetPnlChart, this.fleetPnl, "f-pnl-legend", "f-pnl-empty", "f-pnl", null);
+    this.fillPnl(this.fleetPnlChart, this.fleetPnl, "f-pnl-legend", "f-pnl-empty", "f-pnl-charts", null);
     this.applyFleetPnlView(this.fleetPnlChart);
+    this.fleetPnlHover(this.fleetPnlChart, null);
+  },
+
+  syncLeadBook(book) {
+    this.fleetPnlBook = this.fleetPnlBook === "sim" ? "sim" : "";
+    const only = book === "sim" && !this.fleetPnlBook;
+    for (const b of $("f-pnl-book").children) {
+      b.classList.toggle("on", b.dataset.book === book);
+      if (b.dataset.book === "real") { b.disabled = only; b.title = only ? t("pnl.no_real") : ""; }
+    }
   },
 
   bindFleetPnlChart(box) {
@@ -4627,6 +5021,8 @@ const App = {
     try { localStorage.setItem("fleetPnlRange", this.fleetPnlRange); } catch (e) { /* private mode */ }
     this.syncFleetPnlUi();
     if (this.fleetPnlChart) this.applyFleetPnlView(this.fleetPnlChart, true);
+    // A range that already fits moves nothing, so no event renames the window.
+    if (this.fleetPnlChart && this.fleetPnlChart.day) this.fleetPnlHover(this.fleetPnlChart, null);
   },
 
   resetFleetPnlView() {
@@ -4821,19 +5217,29 @@ const App = {
       this.onLangChange();
     });
     try { this.showMkt = localStorage.getItem("pnlMarket") !== "0"; } catch (e) {}
-    for (const id of ["f-pnl-mkt", "d-pnl-mkt"]) {
-      $(id).checked = this.showMkt;
-      $(id).addEventListener("change", (e) => {
-        this.showMkt = e.target.checked;
-        try { localStorage.setItem("pnlMarket", this.showMkt ? "1" : "0"); } catch (err) {}
-        for (const o of ["f-pnl-mkt", "d-pnl-mkt"]) $(o).checked = this.showMkt;
-        this.refreshPnl(); this.refreshFleetPnl();
-      });
-    }
-    try { $("f-pnl-box").open = localStorage.getItem("fleetPnlOpen") === "1"; } catch (e) {}
-    $("f-pnl-box").addEventListener("toggle", () => {
-      try { localStorage.setItem("fleetPnlOpen", $("f-pnl-box").open ? "1" : "0"); } catch (e) {}
+    $("d-pnl-mkt").checked = this.showMkt;
+    $("d-pnl-mkt").addEventListener("change", (e) => {
+      this.showMkt = e.target.checked;
+      try { localStorage.setItem("pnlMarket", this.showMkt ? "1" : "0"); } catch (err) {}
+      this.refreshPnl();
+    });
+    // The fleet chart answers "did we make money"; the market is opt-in there.
+    try { this.fleetShowMkt = localStorage.getItem("fleetPnlMarket") === "1"; } catch (e) {}
+    $("f-pnl-mkt").checked = this.fleetShowMkt;
+    $("f-pnl-mkt").addEventListener("change", (e) => {
+      this.fleetShowMkt = e.target.checked;
+      try { localStorage.setItem("fleetPnlMarket", this.fleetShowMkt ? "1" : "0"); } catch (err) {}
       this.refreshFleetPnl();
+    });
+    for (const btn of $("f-pnl-book").children) btn.addEventListener("click", () => {
+      this.fleetPnlBook = btn.dataset.book;
+      this.syncLeadBook(this.leadBook());
+      if (this.fleet) this.renderHero();
+      this.drawFleetPnl();
+    });
+    try { $("rb-box").open = localStorage.getItem("bookOpen") === "1"; } catch (e) {}
+    $("rb-box").addEventListener("toggle", () => {
+      try { localStorage.setItem("bookOpen", $("rb-box").open ? "1" : "0"); } catch (e) {}
     });
     this.fleetPnlRange = readFleetPnlRange();
     this.syncFleetPnlUi();

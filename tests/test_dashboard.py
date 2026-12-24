@@ -331,8 +331,10 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     bare = page.count('data-i18n="col.day"') + page.count('t("col.day")')
     real_col = (page.count('data-i18n="col.day_real"')
                 + page.count('t("col.day_real")'))
-    assert bare == 5          # header, fleet tile, fleet cell, detail tile, marker
-    assert real_col == 3      # header, detail tile, fleet cell
+    assert bare == 2          # detail tile, bot-chart marker
+    assert real_col == 1      # detail tile
+    # The main page: one column for real and paper, each row its own kind.
+    assert page.count('data-i18n="col.day_any"') == 1
     assert page.count('t("real.day_title"') == 1
     assert page.count('t("trades.today_n"') == 1
     assert page.count('t("trades.no_real"') == 1
@@ -343,12 +345,15 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     # file now holds the substring 9 times (5 table values + these 3
     # comments + sleeve.today_missing, #432) plus the three 實單帳本
     # labels (rb.loss, rb.none_today, rb.less). This reads that count; the
-    # per-site checks above are the 14 master sites (5 + 3 + 1 + 1 + 1 + 3).
-    assert page.count("本交易日") == 12
+    # per-site checks above cover the call sites. Plus the main page's
+    # hero.today_net/_gross/_sim, hero.none_closed and col.day_any.
+    assert page.count("本交易日") == 17
+    assert all("本交易日" in zh[k] for k in ("hero.today_net", "hero.today_gross", "hero.today_sim",
+                                             "hero.none_closed", "col.day_any"))
     assert all("本交易日" in zh[k] for k in ("rb.loss", "rb.none_today", "rb.less"))
     assert zh["sleeve.today_missing"].endswith("未計入本交易日")
     assert zh["col.day_real"] == "本交易日實單"
-    assert 'data-i18n="col.day_real"' in page
+    assert 't("col.day_real")' in page
     assert "本交易日已實現" not in page
     assert "今日" not in page
     assert page.count("Today") == 1
@@ -1811,9 +1816,9 @@ def _sleeve_page_view(bots):
     if not node:
         pytest.skip("node unavailable — cannot execute the page's fleet logic")
     html = _index_html()
-    tile = re.search(
-        r'tile\(t\("tile\.real_bots"\), String\((bots\.filter\(.+?\)\.length)\)\)', html)
-    assert "bots.filter((b) => isRealMode(b.trading_mode)).length" in html
+    # The fleet table's 實單 section: its bots, and the count in its title.
+    tile = re.search(r'const real = (bots\.filter\(\(b\) => maybeReal\(b\.trading_mode\)\)), paper = ', html)
+    assert 'section(t("fleet.sect_real", {p0: real.length}), real,' in html
     real = re.search(r'const real = (b\.trading_mode !== "paper");', html)
     assert tile and real, "could not extract the real-bot tile or the stop-dialog rule"
     assert "if (real && b.position) body.push(" in html
@@ -1830,11 +1835,12 @@ def _sleeve_page_view(bots):
         "          kids: kids.filter((k) => k !== null && k !== undefined)};",
         "}",
         _page_function(html, "isRealMode"),
+        _page_function(html, "maybeReal"),
         _page_function(html, "signedLots"),
         _page_function(html, "staleText"),
         _page_function(html, "staleBadge"),
         "const bots = JSON.parse(process.argv[1]);",
-        f"const realBots = {tile.group(1)};",
+        f"const realBots = {tile.group(1)}.length;",
         "const rows = {};",
         "for (const b of bots) {",
         f"  const real = {real.group(1)};",
