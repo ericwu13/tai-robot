@@ -331,7 +331,7 @@ def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
     bare = page.count('data-i18n="col.day"') + page.count('t("col.day")')
     real_col = (page.count('data-i18n="col.day_real"')
                 + page.count('t("col.day_real")'))
-    assert bare == 2          # detail tile, bot-chart marker
+    assert bare == 1          # detail tile
     assert real_col == 1      # detail tile
     # The main page: one column for real and paper, each row its own kind.
     assert page.count('data-i18n="col.day_any"') == 1

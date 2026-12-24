@@ -325,7 +325,7 @@ def test_glossary_english_and_no_today_word():
     want = {
         "本交易日": "Trading day (sim)",
         "模擬累計損益": "Sim P&L, cumulative",
-        "實單累計損益": "Real P&L, cumulative (before fees & tax)",
+        "實單累計損益": "Real P&L, cumulative",
         "含已停用": "Include retired",
     }
     zh_to_en = {}
