@@ -20,9 +20,6 @@ Usage:
     python build_release.py --notify-only
         # Discord notification only, from the published GitHub release.
         # Does not require --notes-file.
-    python build_release.py --also-publish-legacy
-        # also publish the identical zip + .sha256 (and tag/notes) to
-        # ericwu13/tai-robot during the split-repo transition.
 
 The default never runs pip. ``--no-install`` is accepted and changes
 nothing. ``--install-build-deps`` is the opt-in. It installs this
@@ -84,14 +81,6 @@ import yaml
 from version import APP_VERSION as VERSION
 DIST_DIR = os.path.join("dist", "tai_backtest")
 ZIP_NAME = f"tai_backtest_v{VERSION}_win_x64.zip"
-
-# Public releases live here after the code repo is private. Code commits
-# do not exist in this repo, so ``gh release create`` omits ``--target``.
-RELEASES_REPO = "ericwu13/tai-robot-releases"
-# Code repo. ``--target <sha>`` is kept when publishing here, and
-# ``--also-publish-legacy`` dual-publishes the same assets during transition.
-CODE_REPO = "ericwu13/tai-robot"
-LEGACY_RELEASE_REPO = CODE_REPO
 
 # Tracked paths whose uncommitted state would make the build untraceable.
 # scripts/news_bridge and config are the plain files stage_news_bridge()
@@ -899,17 +888,6 @@ def _strip_title(body: str) -> str:
     return body
 
 
-def _settings_path() -> str:
-    """Install settings.yaml next to this script. Never committed."""
-    return os.path.join(
-        os.path.dirname(os.path.abspath(__file__)) or ".", "settings.yaml")
-
-
-def _release_page_url() -> str:
-    """Public GitHub release page on the releases repo."""
-    return f"https://github.com/{RELEASES_REPO}/releases/tag/v{VERSION}"
-
-
 def _load_release_notes() -> str:
     """Fetch release notes from the published GitHub release.
 
@@ -919,9 +897,7 @@ def _load_release_notes() -> str:
     """
     try:
         result = subprocess.run(
-            ["gh", "release", "view", f"v{VERSION}",
-             "--repo", RELEASES_REPO,
-             "--json", "body", "-q", ".body"],
+            ["gh", "release", "view", f"v{VERSION}", "--json", "body", "-q", ".body"],
             capture_output=True, encoding="utf-8", timeout=15,
         )
         if result.returncode == 0 and result.stdout.strip():
@@ -995,30 +971,31 @@ def verify_release_notes(notes_file: str | None) -> str:
     return path
 
 
-def _create_github_release_on(zip_path: str, sha_path: str, sha: str,
-                              notes_file: str, repo: str) -> bool:
-    """Create one GitHub release on *repo*, attaching the zip and checksum.
+def create_github_release(zip_path: str, sha_path: str, sha: str,
+                          notes_file: str) -> bool:
+    """Create a GitHub release via ``gh``, attaching the zip and checksum.
 
-    ``--target <sha>`` is passed only for the code repo, where that commit
-    exists. The separate releases repo has no code commits, so the tag is
-    created without ``--target``.
+    The tag is pinned to *sha* via ``--target`` so it always points at the
+    version-bump commit, regardless of what the remote HEAD happens to be.
+
+    Returns True on success, False on failure.
     """
+    print(f"\n=== Creating GitHub release v{VERSION} ===")
+
     tag = f"v{VERSION}"
+
     cmd = ["gh", "release", "create", tag, zip_path, sha_path,
-           "--repo", repo, "--title", tag]
-    if repo == CODE_REPO:
-        cmd.extend(["--target", sha])
-    cmd.extend(["--notes-file", notes_file])
+           "--title", tag, "--target", sha,
+           "--notes-file", notes_file]
 
     result = subprocess.run(cmd, capture_output=True, encoding="utf-8")
     if result.returncode != 0:
         stderr = result.stderr.strip()
         if "already exists" in stderr.lower():
-            print(f"  Release {tag} already exists on {repo} — treating as done")
-            print(f"  (delete it first with: gh release delete {tag} --repo {repo} --yes)")
-            return True
-        print(f"  ERROR: gh release create failed on {repo} "
-              f"(exit {result.returncode})")
+            print(f"  Release {tag} already exists — skipping creation")
+            print(f"  (delete it first with: gh release delete {tag} --yes)")
+            return False
+        print(f"  ERROR: gh release create failed (exit {result.returncode})")
         if stderr:
             print(f"  {stderr}")
         return False
@@ -1028,44 +1005,11 @@ def _create_github_release_on(zip_path: str, sha_path: str, sha: str,
     return True
 
 
-def create_github_release(zip_path: str, sha_path: str, sha: str,
-                          notes_file: str, *,
-                          repo: str | None = None,
-                          also_publish_legacy: bool = False) -> bool:
-    """Create a GitHub release via ``gh``, attaching the zip and checksum.
-
-    Default publish target is ``ericwu13/tai-robot-releases``. Pass
-    ``also_publish_legacy=True`` to upload the identical zip + ``.sha256``
-    (and tag/notes) to ``ericwu13/tai-robot`` as well.
-
-    For each requested repo, create the release if it is missing and treat
-    already-exists as done for that repo. Succeed only when every requested
-    repo has the release. Discord's notify marker remains the double-send
-    guard.
-
-    Returns True on success, False on failure.
-    """
-    print(f"\n=== Creating GitHub release v{VERSION} ===")
-    target_repo = repo or RELEASES_REPO
-    repos = [target_repo]
-    if also_publish_legacy and target_repo != LEGACY_RELEASE_REPO:
-        repos.append(LEGACY_RELEASE_REPO)
-    ok = True
-    for publish_repo in repos:
-        if publish_repo != target_repo:
-            print(f"  Dual-publishing identical assets to {publish_repo}")
-        if not _create_github_release_on(
-                zip_path, sha_path, sha, notes_file, publish_repo):
-            ok = False
-    return ok
-
-
 def verify_github_release_exists() -> bool:
     """Return True if the GitHub release for this version is published."""
     tag = f"v{VERSION}"
     result = subprocess.run(
-        ["gh", "release", "view", tag, "--repo", RELEASES_REPO,
-         "--json", "isDraft"],
+        ["gh", "release", "view", tag, "--json", "isDraft"],
         capture_output=True, encoding="utf-8",
     )
     if result.returncode != 0:
@@ -1090,7 +1034,8 @@ def notify_release(sha: str, *, force: bool = False) -> None:
               f"(marker: {marker}).  Use --force-notify to resend.")
         return
 
-    settings_path = _settings_path()
+    settings_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)) or ".", "settings.yaml")
     if not os.path.isfile(settings_path):
         print("  No settings.yaml — skipping Discord notification")
         return
@@ -1109,7 +1054,8 @@ def notify_release(sha: str, *, force: bool = False) -> None:
     commit_str = f" (`{sha[:10]}`)" if sha and sha != "unknown" else ""
     header = f"🚀 **tai-robot v{VERSION} released**{commit_str}"
 
-    release_link = f"🔗 {_release_page_url()}"
+    repo_url = _git("remote", "get-url", "origin").removesuffix(".git")
+    release_link = f"🔗 {repo_url}/releases/tag/v{VERSION}"
 
     notes = _load_release_notes()
     if notes:
@@ -1169,19 +1115,6 @@ def main(argv=None):
                         help="Skip build/package, just send Discord notification")
     parser.add_argument("--force-notify", action="store_true",
                         help="Resend Discord notification even if already sent for this version")
-    parser.add_argument(
-        "--repo",
-        default=RELEASES_REPO,
-        help="GitHub repo to publish the release to "
-             f"(default: {RELEASES_REPO})",
-    )
-    parser.add_argument(
-        "--also-publish-legacy",
-        action="store_true",
-        help="Also publish the identical zip + .sha256 assets, tag, and "
-             f"notes to {LEGACY_RELEASE_REPO} during the split-repo "
-             "transition",
-    )
     args = parser.parse_args(argv)
 
     sha, dirty = git_commit_info()
@@ -1225,22 +1158,13 @@ def main(argv=None):
         print(f"\n=== Done (--skip-release) ===")
         print(f"To create the GitHub release later:")
         notes_hint = args.notes_file or "<path-to-notes.md>"
-        target_hint = f" --target {sha}" if args.repo == CODE_REPO else ""
         print(f"  gh release create v{VERSION} {zip_path} {sha_path} "
-              f"--repo {args.repo} --title \"v{VERSION}\"{target_hint} "
+              f"--title \"v{VERSION}\" --target {sha} "
               f"--notes-file {notes_hint}")
-        if args.also_publish_legacy and args.repo != LEGACY_RELEASE_REPO:
-            print(f"  gh release create v{VERSION} {zip_path} {sha_path} "
-                  f"--repo {LEGACY_RELEASE_REPO} --title \"v{VERSION}\" "
-                  f"--target {sha} --notes-file {notes_hint}")
         return
 
     verify_head_pushed()
-    released = create_github_release(
-        zip_path, sha_path, sha, notes_file,
-        repo=args.repo,
-        also_publish_legacy=args.also_publish_legacy,
-    )
+    released = create_github_release(zip_path, sha_path, sha, notes_file)
     if released:
         notify_release(sha, force=args.force_notify)
     else:
