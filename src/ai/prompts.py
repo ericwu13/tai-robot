@@ -156,7 +156,12 @@ class MyStrategy(BacktestStrategy):
   the actual session-close bar without manual hour math.
 
 ## BrokerContext API
-- `broker.position_size` -> int (0=flat, always >= 0, no direction info — track yourself)
+- `broker.position_size` -> int (0=flat, always >= 0, no direction info — track yourself). \
+If the strategy holds per-trade runtime state (trailing stops, bars-held counters, \
+direction/side flags — not daily loss counters or constructor knobs), reset that state \
+whenever `broker.position_size == 0` before checking entry conditions: the live app can \
+force-close a position externally (session-end auto-close, news FLATTEN, emergency stop) \
+without entering the strategy's exit branch.
 - `broker.trades` -> list[Trade] (read-only, completed trades). \
 Each Trade has: .tag, .side(OrderSide), .qty, .entry_price(int), .exit_price(int), .pnl(int), \
 .entry_dt(str "YYYY-MM-DD HH:MM:SS"), .exit_dt(str "YYYY-MM-DD HH:MM:SS"). \
