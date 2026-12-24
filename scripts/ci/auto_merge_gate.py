@@ -44,9 +44,10 @@ REED_QA_WEBHOOK_URL, REED_QA_WEBHOOK_KEY, CURRENT_CHECK_PASSED (optional).
 notify-selina also: EVENT_NAME, REVIEW_ID, HEAD_SHA, WORKFLOW_NAME,
 WORKFLOW_CONCLUSION, SELINA_QA_WEBHOOK_URL, SELINA_QA_WEBHOOK_KEY.
 gate also: CURRENT_CHECK_PASSED (optional). When set to ``test`` or
-``review``, that named check may still be in progress on this SHA; the
-other required check must still be completed and successful. Unset means
-both checks must be completed and successful. Any other value is not green.
+``review``, that named check may still be in_progress on this SHA; a
+newer queued or pending rerun is not green. The other required check
+must still be completed and successful. Unset means both checks must be
+completed and successful. Any other value is not green.
 The live pull request, review, and check runs are re-read here; a fork is
 ignored. trigger-sage, retrigger-reed, and gate also ignore a closed or
 non-master PR.
@@ -639,9 +640,9 @@ def _latest_check(runs, name):
     return matched[-1]
 
 
-_NON_FAILED_CHECK_STATUSES = frozenset({
-    "queued", "in_progress", "pending", "waiting", "requested",
-})
+# The post-check job's own run is still in_progress. A newer queued or
+# pending rerun is the latest run and is not green.
+_CURRENT_CHECK_LIVE_STATUSES = frozenset({"in_progress"})
 
 
 def current_check_passed_name(explicit=None):
@@ -666,13 +667,13 @@ def _check_completed_success(run):
 
 
 def _check_non_failed(run):
-    """A live run that has not failed. Missing or completed-without-success is failed."""
+    """Current job may still be in_progress; a queued rerun is not green."""
     if not isinstance(run, dict):
         return False
     status = run.get("status")
     if status == "completed":
         return run.get("conclusion") == "success"
-    return status in _NON_FAILED_CHECK_STATUSES
+    return status in _CURRENT_CHECK_LIVE_STATUSES
 
 
 def _checks_green(runs, current_check_passed=None):

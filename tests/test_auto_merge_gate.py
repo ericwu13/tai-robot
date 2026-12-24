@@ -2424,6 +2424,57 @@ def test_unset_current_check_requires_both_completed_success(monkeypatch):
     assert world.merge_calls() == []
 
 
+@pytest.mark.parametrize("status", ["queued", "pending", "waiting", "requested"])
+def test_current_check_passed_blocks_newer_queued_rerun(monkeypatch, status):
+    """A newer queued/pending rerun is the latest run and must not count as green."""
+    checks = [
+        check_run("test", rid=11, conclusion="success"),
+        check_run(
+            "test", rid=21, status=status, conclusion=None,
+            completed=None, started=None,
+        ),
+        check_run("review", rid=12),
+    ]
+    rc, world = _approved_code_gate(
+        monkeypatch, checks=checks, current_check_passed="test",
+    )
+    assert rc == 0
+    assert world.merge_calls() == []
+    assert mod._checks_green(checks, current_check_passed="test") is False
+
+
+def test_current_check_passed_allows_in_progress_own_run(monkeypatch):
+    checks = [
+        check_run("test", rid=11, conclusion="success"),
+        _in_progress("test", 21),
+        check_run("review", rid=12),
+    ]
+    rc, world = _approved_code_gate(
+        monkeypatch, checks=checks, current_check_passed="test",
+    )
+    assert rc == 0
+    assert world.merge_calls() == [_direct()]
+
+
+def test_retrigger_reed_current_check_skips_queued_rerun(monkeypatch):
+    checks = [
+        check_run("test", rid=11, conclusion="success"),
+        check_run(
+            "test", rid=21, status="queued", conclusion=None,
+            completed=None, started=None,
+        ),
+        check_run("review", rid=12),
+    ]
+    monkeypatch.setenv("CURRENT_CHECK_PASSED", "test")
+    rc, world, posts = _run_reed(
+        monkeypatch, [make_pr(number=7)],
+        reviews=[review("COMMENTED", REED, body=wait_body())],
+        checks=checks, event="pull_request", workflow_name="Tests",
+    )
+    assert rc == 0 and posts == []
+    assert any("check-runs" in g for g in _gets(world))
+
+
 def test_checks_green_helper_current_check_rules():
     both = green_checks()
     assert mod._checks_green(both) is True
