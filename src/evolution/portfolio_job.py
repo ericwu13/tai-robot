@@ -177,6 +177,8 @@ def plan_sleeves(specs, opts: dict, state_root: str,
         skip = ""
         if not spec.enabled:
             skip = "sleeve disabled in the config"
+        elif not getattr(spec, "evolve", True):
+            skip = "evolve: false in the config"
         elif spec.long_strategy or spec.short_strategy:
             skip = "regime-leg sleeve (evolution never ran on regime bots)"
         out.append(SleevePlan(

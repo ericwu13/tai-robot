@@ -9,6 +9,12 @@ Writes two files atomically into the bridge directory:
 - ``events.json`` (schema v1, read by ``RegimeSwitchingRunner`` & Dashboard)
 - ``calendar_state.json`` (sibling fetch-health sidecar + per-source cache)
 
+and appends to ``release_forecasts.jsonl``: the market forecast and previous
+value of each upcoming US release (a line only when one changes). A forecast
+cannot be looked up after the release, so it is saved beforehand; the actual
+value can. Research and dashboard only: it never reaches ``events.json``, and a
+failure there never fails W1.
+
 Freshness safety: when ALL remote sources fail, ``events.json`` is NOT
 overwritten with a fresh ``updated_at`` — ``calendar_state.json`` records the
 failure streak and the script exits non-zero so ``runs/W1.jsonl`` and
@@ -45,6 +51,7 @@ if sys.stderr and hasattr(sys.stderr, "reconfigure"):
 _TZ_TAIPEI = timezone(timedelta(hours=8))
 DEFAULT_SOURCE = Path(__file__).with_name("calendar_source.json")
 STATE_FILENAME = "calendar_state.json"
+FORECASTS_FILENAME = "release_forecasts.jsonl"
 
 
 def _ensure_repo_on_path() -> None:
@@ -120,6 +127,38 @@ def _count_upcoming(events: list[dict], today_iso: str) -> tuple[int, int]:
     upcoming = [e for e in events if isinstance(e, dict) and str(e.get("date") or "") >= today_iso]
     upcoming_high = [e for e in upcoming if str(e.get("severity") or "").lower() == "high"]
     return len(upcoming), len(upcoming_high)
+
+
+def record_forecasts(bridge_dir: Path, now: datetime, cfg, http_get=None) -> str:
+    """Append new or changed forecasts. Returns "" or a short error, never raises."""
+    if not cfg.release_forecasts_enabled:
+        return ""
+    try:
+        from src.news import calendar_fetchers as cf  # noqa: PLC0415
+
+        text = (http_get or cf.default_http_get)(
+            cf.RELEASE_FORECASTS_URL, cf._DEFAULT_HEADERS, cfg.timeout_s)
+        path = bridge_dir / FORECASTS_FILENAME
+        last: dict[tuple, dict] = {}
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines()[-500:]:
+                try:
+                    r = json.loads(line)
+                    last[(r["release_at"], r["title"])] = r
+                except (ValueError, KeyError, TypeError):
+                    continue
+        stamp = now.astimezone(_TZ_TAIPEI).isoformat(timespec="seconds")
+        new = []
+        for r in cf.parse_release_forecasts(text, now):
+            old = last.get((r["release_at"], r["title"])) or {}
+            if (old.get("forecast"), old.get("previous")) != (r["forecast"], r["previous"]):
+                new.append({"v": 1, "recorded_at": stamp, **r})
+        if new:
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in new))
+        return ""
+    except Exception as exc:  # noqa: BLE001 — research data must not fail the calendar
+        return f"{type(exc).__name__}: {exc}"[:120]
 
 
 def main() -> int:
@@ -248,7 +287,10 @@ def publish(
     # Never stamp a fresh updated_at on events.json when ALL remote sources failed
     if fetch_res.status == "failed":
         _atomic_write_json(state_path, new_state)
+        forecast_err = record_forecasts(out.parent, moment_tpe, cfg, http_get)
         msg = f"all {len(fetch_res.sources_failed)} calendar source(s) failed: {err_brief}"
+        if forecast_err:
+            msg += f" [forecasts failed: {forecast_err}]"
         print(f"ERROR: {msg} — leaving {out} untouched")
         return 1, msg
 
@@ -259,6 +301,8 @@ def publish(
     }
     _atomic_write_json(out, payload)
     _atomic_write_json(state_path, new_state)
+    # After the calendar is out: a slow forecast feed must not hold it up.
+    forecast_err = record_forecasts(out.parent, moment_tpe, cfg, http_get)
 
     status_note = ""
     if fetch_res.status == "degraded":
@@ -274,6 +318,7 @@ def publish(
     result = (
         f"wrote {len(fetch_res.events)} event(s) "
         f"({upcoming_n} upcoming, {upcoming_high_n} high){status_note}"
+        + (f" [forecasts failed: {forecast_err}]" if forecast_err else "")
     )
     print(f"{result} -> {out} (updated_at {stamp})")
     return 0, result

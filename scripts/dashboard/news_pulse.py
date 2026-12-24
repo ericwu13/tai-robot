@@ -248,8 +248,16 @@ def _bias(now, base_dir, paths, read_json, votes, w2) -> dict:
         return {"available": False, "error": f"{type(e).__name__}: {e}"[:200]}
 
 
+def _bot(now, base_dir, paths, read_lines) -> dict:
+    try:
+        from scripts.dashboard import news_bot
+        return news_bot.panel(now, base_dir, paths, read_lines or (lambda path: None))
+    except Exception as e:  # noqa: BLE001 — the rest of the pulse must still render
+        return {"bots": [], "error": f"{type(e).__name__}: {e}"[:200]}
+
+
 def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
-          read_json, lang: str = "zh", base_dir: str = "") -> dict:
+          read_json, lang: str = "zh", base_dir: str = "", read_lines=None) -> dict:
     scorer = _scorer()
     threshold = float(getattr(scorer, "SESSION_VOTE_THRESHOLD", _FALLBACK_THRESHOLD))
     decay = float(getattr(scorer, "EMA_DECAY", _FALLBACK_DECAY))
@@ -281,4 +289,5 @@ def pulse(now: datetime, news_log_path: str | None, news_paths: dict | None,
         "w2": w2,
         "w4": bridge_panels.chips(now, paths, read_json, lang),
         "bias": _bias(now, base_dir, paths, read_json, votes, w2),
+        "bot": _bot(now, base_dir, paths, read_lines),
     }

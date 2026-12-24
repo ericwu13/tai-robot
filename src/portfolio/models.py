@@ -107,6 +107,7 @@ class SleeveSpec:
     allowed_sessions: tuple[str, ...] = ("DAY", "NIGHT")  # ("DAY",), ("NIGHT",), or both
     bot_dir: str = ""                # defaults to <log_dir>/<symbol>_<sleeve_id>
     strategy_kwargs: dict[str, Any] = field(default_factory=dict)
+    evolve: bool = True              # False = the weekly Evo job never touches this sleeve
     # Optional regime-sleeve legs (only used when role == "regime_sleeve")
     long_strategy: str = ""
     short_strategy: str = ""

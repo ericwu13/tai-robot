@@ -907,6 +907,24 @@ def test_sleeve_dir_is_where_the_coordinator_writes(tmp_path):
     assert plan.sleeve_dir == str(tmp_path / "live" / "TMF00_alpha")
 
 
+def test_plan_sleeves_skips_evolve_false_and_defaults_omitted_evolve(tmp_path):
+    def spec(**extra):
+        return types.SimpleNamespace(
+            sleeve_id="alpha", strategy_name="X", symbol="TMF00", enabled=True,
+            long_strategy="", short_strategy="", execution_mode="paper",
+            strategy_kwargs={}, **extra)
+
+    skipped = pj.plan_sleeves(
+        [spec(evolve=False)], {"log_dir": str(tmp_path / "live")},
+        str(tmp_path / "state"))[0]
+    assert skipped.skip == "evolve: false in the config"
+
+    allowed = pj.plan_sleeves(
+        [spec()], {"log_dir": str(tmp_path / "live")},
+        str(tmp_path / "state"))[0]
+    assert allowed.skip == ""
+
+
 def test_missing_changelog_is_seeded_by_a_later_run(tmp_path):
     install = make_install(tmp_path, sleeves=(("alpha", "paper"),))
     plan = pj.plan_sleeves(*_specs(install), str(install["state"]))[0]

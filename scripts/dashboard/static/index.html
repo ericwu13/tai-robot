@@ -418,6 +418,9 @@ pre.log .P3 { color: var(--muted); }
 .qline b { color: var(--text); font-weight: 600; }
 table.mini th, table.mini td { padding: 5px 8px; font-size: 13px; }
 table.mini td.why { white-space: normal; min-width: 160px; }
+#n-bot table.mini td.why { min-width: 0; }
+#n-bot .strip { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+#n-bot .strip > div { grid-column: auto; }
 /* 工作流程 view */
 .warnline { color: var(--warn); }
 .wf-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
@@ -668,6 +671,10 @@ details.pnl[open] > summary::before { content: "▾"; }
       </div>
     </div>
     <dl class="strip events" id="n-events"></dl>
+    <div class="sec" id="n-bot-sec">
+      <div class="sec-h"><h3 data-i18n="nb.title" data-i18n-title="nb.note"></h3></div>
+      <div id="n-bot"></div>
+    </div>
     <div class="sec">
       <div class="sec-h"><h3 data-i18n="nt.sec_news"></h3>
         <span class="right"><label class="pnl-opt" data-i18n-title="nt.ghost_title"><input type="checkbox" id="n-ghost"> <span data-i18n="nt.ghost"></span></label>
@@ -975,6 +982,7 @@ const I18N = {
     "act.blocked": "實單被擋",
     "act.sig_blocked": "訊號被擋",
     "act.news": "新聞抑制",
+    "act.check": "檢查",
     "exit.session": "收盤平倉",
     "exit.stop": "停損",
     "exit.tp": "停利",
@@ -1111,6 +1119,33 @@ const I18N = {
     "col.unreal": "未實現",
     "col.win": "勝率",
     "fleet.read_fail": "資料讀取失敗",
+    "nb.title": "新聞訊號機器人",
+    "nb.note": "美東 8:30、10:00（數據常公布的時間），前 3 分鐘走得夠大就順著做，30 分鐘出場",
+    "nb.none": "還沒有部署",
+    "nb.error": "讀取失敗：{p0}",
+    "nb.state": "狀態",
+    "nb.last_bar": "最後價格 {p0}",
+    "nb.next": "下次檢查",
+    "nb.trades": "{p0} 筆，勝率 {p1}，{p2} 點",
+    "nb.no_trades": "還沒有交易",
+    "nb.pos": "部位",
+    "nb.flat": "空手",
+    "nb.checks": "最近的判斷",
+    "nb.no_checks": "還沒有判斷紀錄。新部署後要累積約兩個交易日的價格",
+    "nb.not_running": "沒有在跑，不會檢查",
+    "nb.slot": "美東 {p0} 公布",
+    "nb.move": "3 分鐘漲跌 / 門檻",
+    "nb.why": "結果",
+    "nb.w.enter": "進場",
+    "nb.w.move_too_small": "幅度不夠，沒進場",
+    "nb.w.range_not_ready": "價格資料還不夠",
+    "nb.w.no_price_before_release": "公布前沒有價格",
+    "nb.w.near_close": "太接近收盤",
+    "nb.w.bar_missing": "當時沒有報價或斷線，沒檢查",
+    "nb.fc": "接下來公布的數據",
+    "nb.no_fc": "還沒有預期值紀錄。W1 每天 10:00 更新",
+    "nb.fc_name": "數據",
+    "nb.fc_v": "預期 / 前值",
     "nt.advisory": "只供參考，不影響下單",
     "nt.used_by": "啟用新聞的盤勢機器人會在分類時採用",
     "nt.basis": "依據",
@@ -1622,6 +1657,7 @@ const I18N = {
     "act.blocked": "Real order blocked",
     "act.sig_blocked": "Signal blocked",
     "act.news": "News suppressed",
+    "act.check": "Check",
     "exit.session": "Session-end close",
     "exit.stop": "Stop",
     "exit.tp": "Take profit",
@@ -1758,6 +1794,33 @@ const I18N = {
     "col.unreal": "Unrealized",
     "col.win": "Win rate",
     "fleet.read_fail": "Could not read bot data",
+    "nb.title": "News signal bot",
+    "nb.note": "At 08:30 and 10:00 New York time, when most US data comes out, follows a large first 3-minute move for 30 minutes",
+    "nb.none": "Not deployed yet",
+    "nb.error": "Could not be read: {p0}",
+    "nb.state": "State",
+    "nb.last_bar": "Last price {p0}",
+    "nb.next": "Next check",
+    "nb.trades": "{p0} trades, {p1} won, {p2} points",
+    "nb.no_trades": "No trades yet",
+    "nb.pos": "Position",
+    "nb.flat": "Flat",
+    "nb.checks": "Latest checks",
+    "nb.no_checks": "No checks yet. A new deployment first needs about two trading days of prices",
+    "nb.not_running": "Not running, so it will not check",
+    "nb.slot": "{p0} New York release",
+    "nb.move": "3-min move / needed",
+    "nb.why": "Outcome",
+    "nb.w.enter": "Entered",
+    "nb.w.move_too_small": "Move too small, no entry",
+    "nb.w.range_not_ready": "Not enough price history",
+    "nb.w.no_price_before_release": "No price before the release",
+    "nb.w.near_close": "Too close to the session end",
+    "nb.w.bar_missing": "No price or disconnected, not checked",
+    "nb.fc": "Coming releases",
+    "nb.no_fc": "No forecasts recorded yet. W1 updates daily at 10:00",
+    "nb.fc_name": "Release",
+    "nb.fc_v": "Forecast / previous",
     "nt.advisory": "Advisory, places no orders",
     "nt.used_by": "Regime bots with news enabled use these at classification",
     "nt.basis": "Based on",
@@ -2238,11 +2301,13 @@ const ACTION = {
   ENTRY: "act.entry", ENTRY_FILL: "act.fill", CLOSE: "act.close", TRADE_CLOSE: "act.exit",
   FORCE_CLOSE: "act.force", REAL_EXIT_CONFIRMED: "act.real_exit",
   REAL_ORDER_SKIPPED: "act.skip", REAL_ORDER_TIMEOUT: "act.timeout",
-  REAL_ORDER_BLOCKED: "act.blocked", REAL_ORDER_HALTED: "rb.guard_halted", SIGNAL_BLOCKED: "act.sig_blocked", NEWS_SUPPRESSED: "act.news",
+  REAL_ORDER_BLOCKED: "act.blocked", REAL_ORDER_HALTED: "rb.guard_halted", SIGNAL_BLOCKED: "act.sig_blocked", CHECK: "act.check", NEWS_SUPPRESSED: "act.news",
 };
 const EXIT_TAG = { force_close: "act.force", session_end: "exit.session", stop: "exit.stop", stop_loss: "exit.stop",
   take_profit: "exit.tp", limit: "exit.limit", manual: "exit.manual" };
 const SOURCE = { paper: "mode.paper", real: "src.real" };
+const CHECK_RESULT = { enter: "nb.w.enter", move_too_small: "nb.w.move_too_small", range_not_ready: "nb.w.range_not_ready",
+  no_price_before_release: "nb.w.no_price_before_release", near_close: "nb.w.near_close", bar_missing: "nb.w.bar_missing" };
 const EFFECT = { open: "rb.eff.open", close: "rb.eff.close", flip: "rb.eff.flip" };
 const REGIME = {
   "trending-up": ["regime.up", "up"], "trending-down": ["regime.down", "down"],
@@ -3873,7 +3938,7 @@ const App = {
     if (!p || !p.available) {
       alert.hidden = true;
       rows.replaceChildren(el("tr", null, el("td", { colspan: "4", class: "empty" }, p ? t("pulse.no_settings") : t("pulse.unavailable"))));
-      for (const id of ["n-votes-h", "n-events", "n-drivers", "w4-now"]) $(id).replaceChildren();
+      for (const id of ["n-votes-h", "n-events", "n-bot", "n-drivers", "w4-now"]) $(id).replaceChildren();
       return;
     }
     const issues = this.newsIssues(p);
@@ -3894,11 +3959,46 @@ const App = {
         t("nt.impact", {p0: mapLabel(SEV_LABEL, e.severity) || e.severity}))))))
       : [el("div", null, el("dt", null, t("news.calendar")), el("dd", { class: "muted" }, !ev.configured ? t("news.no_events_path") : ev.error || t("news.no_events")))]));
 
+    this.renderBot(p.bot || {});
     this.renderStrip(p.w2 || {});
     this.renderChips(p.w4 || {});
     this.renderDrivers();
     this.refreshTrend(false);
     this.refreshChipsTrend(false);
+  },
+
+  // The 新聞訊號 bot: is it alive, when does it look next, why did it (not) trade.
+  renderBot(b) {
+    const box = $("n-bot"), note = (text) => el("div", { class: "sub" }, text);
+    const cell = (k, v, s) => el("div", null, el("dt", null, k), el("dd", null, el("div", { class: "v" }, v), s ? el("div", { class: "s" }, s) : null));
+    const table = (heads, rows) => el("div", { class: "scroll-x" }, el("table", { class: "mini" },
+      el("thead", null, el("tr", null, ...heads.map(([h, num]) => el("th", { class: num ? "num" : "" }, h)))), el("tbody", null, ...rows)));
+    const out = [];
+    if (b.error) out.push(el("div", { class: "note" }, t("nb.error", {p0: b.error})));
+    else if (!(b.bots || []).length) out.push(note(t("nb.none") + (b.next_check ? `. ${t("nb.next")} ${b.next_check.slice(5)}` : "")));
+    for (const x of b.bots || []) {
+      const pos = x.position;
+      out.push(el("dl", { class: "strip" },
+        cell(t("nb.state"), el("span", { title: t("nb.last_bar", {p0: (x.last_bar_dt || "—").slice(5)}) }, chip(x.state), " ", modeBadge(x.trading_mode))),
+        x.state === "RUNNING" || x.state === "LAGGING" ? cell(t("nb.next"), (b.next_check || "—").slice(5))
+          : cell(t("nb.next"), "—", t("nb.not_running")),
+        cell(t("tile.sim_pnl"), x.trades ? money(x.pnl_total) : "—",
+          x.trades ? t("nb.trades", {p0: x.trades, p1: x.win_rate == null ? "—" : Math.round(x.win_rate * 100) + "%", p2: fmtSigned(x.points)}) : t("nb.no_trades")),
+        cell(t("nb.pos"), pos ? t(SIDE[pos.side] || "side.long") : t("nb.flat"), pos ? fmtInt(pos.entry_price) : "")));
+      out.push(el("div", { class: "fp-h" }, t("nb.checks")), x.checks.length
+        ? table([[t("th.time")], [t("nb.move"), 1], [t("nb.why")]],
+          x.checks.map((c) => el("tr", { title: t("nb.slot", {p0: c.slot}) }, el("td", null, c.at.slice(5)),
+            el("td", { class: "num" }, signedSpan(c.move, 0), " / " + fmtInt(c.need)),
+            el("td", { class: "why" }, mapLabel(CHECK_RESULT, c.result) || c.result))))
+        : note(t("nb.no_checks")));
+    }
+    out.push(el("div", { class: "fp-h" }, t("nb.fc")), (b.forecasts || []).length
+      ? table([[t("th.time")], [t("nb.fc_name")], [t("nb.fc_v"), 1]],
+        b.forecasts.map((r) => el("tr", null, el("td", null, r.at.slice(5)),
+          el("td", { class: "why" }, r.high ? el("b", null, r.title) : r.title),
+          el("td", { class: "num" }, (r.forecast || "—") + " / " + (r.previous || "—")))))
+      : note(t("nb.no_fc")));
+    box.replaceChildren(...out);
   },
 
   renderStrip(w) {

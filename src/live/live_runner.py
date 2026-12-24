@@ -1631,6 +1631,7 @@ class LiveRunner:
             # Apply the saved blob to the instance that is about to run.
             self._apply_strategy_state_blob(final=True)
             self.strategy.on_bar(bar, self.data_store, ctx)
+            self._log_strategy_check(bar)
             # Issue #168: a fresh strategy calls exit(stop=None) and would
             # erase the restored stop. Put it back before the catch-up
             # check so this bar can still close.
@@ -1798,6 +1799,18 @@ class LiveRunner:
         if exit_limit is not None:
             decision["exit_limit"] = exit_limit
         self._emit("on_decision", decision)
+
+    def _log_strategy_check(self, bar: Bar) -> None:
+        """Log a strategy's own check result (``take_check``), traded or not.
+
+        ``decisions.csv`` only, no ``on_decision``: a check is not an order.
+        """
+        take = getattr(self.strategy, "take_check", None)
+        check = take() if callable(take) else None
+        if check:
+            self.csv_logger.log_decision(
+                dt=datetime.now(), bar_dt=bar.dt, strategy=self.strategy.name,
+                action="CHECK", side="", tag=check[0], price=bar.close, reason=check[1])
 
     def log_blocked_signal(self, action: str, side: str, price: int,
                            reason_code: str, detail: str = "") -> None:
