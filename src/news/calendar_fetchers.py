@@ -6,6 +6,9 @@ Official public sources (no scraping of paywalled/WAF sites, no paid keys):
 - **US BEA** (``release_dates.json``): US PCE (Personal Income and Outlays) & GDP
 - **Nasdaq Analyst API** (``api.nasdaq.com/api/analyst/{SYM}/earnings-date``):
   Tier-1 AI/semi & hyperscaler earnings dates (confirmed vs estimated, BMO vs AMC)
+- **Forex Factory weekly feed** (``ff_calendar_thisweek.json``): market forecast
+  and previous value of each US release. Not an ``events.json`` source: it is
+  logged for research and the dashboard, and never affects trading
 - **TAIFEX Settlement** (``src.market_data.holidays.settlement_day``): monthly expiry
 
 All parsers are pure functions so tests run 100% offline with fixed ``now``.
@@ -37,6 +40,7 @@ BLS_ICS_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
 BLS_CPI_HTML_URL = "https://www.bls.gov/schedule/news_release/cpi.htm"
 BLS_NFP_HTML_URL = "https://www.bls.gov/schedule/news_release/empsit.htm"
 BEA_JSON_URL = "https://apps.bea.gov/API/signup/release_dates.json"
+RELEASE_FORECASTS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 NASDAQ_EARNINGS_URL = "https://api.nasdaq.com/api/analyst/{symbol}/earnings-date"
 
 _DEFAULT_HEADERS = {
@@ -132,6 +136,7 @@ class CalendarConfig:
     include_estimated_earnings: bool = True
     amc_include_edt_night: bool = False
     tickers: tuple[TickerRule, ...] = ()
+    release_forecasts_enabled: bool = True
     txf_settlement_enabled: bool = True
     txf_settlement_severity: str = "low"
 
@@ -198,6 +203,7 @@ def load_calendar_config(path: str | Path | None = None) -> CalendarConfig:
         include_estimated_earnings=bool(nq.get("include_estimated", True)),
         amc_include_edt_night=bool(nq.get("amc_include_edt_night", False)),
         tickers=tuple(tickers),
+        release_forecasts_enabled=bool((srcs.get("release_forecasts") or {}).get("enabled", True)),
         txf_settlement_enabled=bool(txf.get("enabled", True)),
         txf_settlement_severity=_sev(txf.get("severity"), "low"),
     )
@@ -254,6 +260,26 @@ def map_us_release_to_taifex_sessions(
         out.append((next_day, ["DAY"]))
         return out
     return [(us_date, ["NIGHT"])]
+
+
+def parse_release_forecasts(text: str, now: datetime) -> list[dict[str, Any]]:
+    """US rows still ahead of *now*: a value first seen after it is no forecast."""
+    rows = []
+    for r in json.loads(text):
+        try:
+            if r["country"] != "USD":
+                continue
+            at = datetime.fromisoformat(r["date"])
+            ahead = at > now and bool(r["title"])
+        except (KeyError, TypeError, ValueError):
+            continue                       # one bad row must not cost the rest
+        if ahead:
+            rows.append({
+                "release_at": at.astimezone(_TZ_TAIPEI).isoformat(timespec="minutes"),
+                "title": str(r["title"])[:120], "impact": str(r.get("impact") or ""),
+                "forecast": str(r.get("forecast") or ""), "previous": str(r.get("previous") or ""),
+            })
+    return rows
 
 
 # ── Pure parsers (100% offline unit-testable) ────────────────────────────

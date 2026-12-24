@@ -61,7 +61,7 @@ Asian/European quotes ~15-20 min delayed.  A single 10-minute guard
 silently discarded a live KOSPI -4% print and every NQ=F quote ever.
 
 Usage:
-    # one check, print only (no files written unless a threshold fires)
+    # one check (log, quotes and history always; signal.json only when a threshold fires)
     python crossmarket_monitor.py --signal-out C:/n8n-bridge/signal.json --once
 
     # run continuously every 120s (active 08:00-05:00 TPE, idle 05:00-08:00)
@@ -80,7 +80,8 @@ without waiting for an alert that may never be due::
 
     2026-08-06 15:02:03 TPE | fresh 2/11 (^N225 -0.99%, ^KS11 -4.81%) | fired: alert-down | vote: -
 
-Display numbers: every pass also writes ``<signal dir>/crossmarket_quotes.json``
+Display numbers: every pass also appends ``crossmarket_history_YYYYMM.jsonl``
+(research) and writes ``<signal dir>/crossmarket_quotes.json``
 (per-symbol price/% vs thresholds, freshness, quorum, last fire) for the
 dashboard ticker strip.  Display-only, separate from monitor_state.json
 (dedup keys) and never raises; nothing reads it back into a decision.
@@ -184,6 +185,7 @@ LOG_KEEP_LINES = 2000
 # keys, and a failed save there re-fires risk_off.  Nothing reads this
 # file back into a decision.
 QUOTES_NAME = "crossmarket_quotes.json"
+HISTORY_STEM = "crossmarket_history"      # + _YYYYMM.jsonl, never trimmed
 QUOTES_VERSION = 1
 REPLACE_RETRIES = 3
 REPLACE_RETRY_SEC = 0.2
@@ -835,6 +837,8 @@ def check_once(args, state: dict) -> dict:
     append_log(log_path_for(args), f"{now:%Y-%m-%d %H:%M:%S} TPE | {summary}")
     write_quotes_sidecar(args, now, records, fired, direction,
                          vote_up_syms, vote_down_syms)
+    if not getattr(args, "ignore_freshness", False):      # test runs mark old quotes fresh
+        append_history(args, now, records)
 
     return state
 
@@ -896,6 +900,25 @@ def write_quotes_sidecar(args, now: datetime, records: dict, fired: list[str],
         return True
     except Exception as e:                                    # noqa: BLE001
         print(f"  quotes sidecar write failed: {type(e).__name__}: {e}")
+        return False
+
+
+def append_history(args, now: datetime, records: dict) -> bool:
+    """One line per pass, ``{"at", "pct": {symbol: %}}`` with fresh quotes only.
+
+    W3 and W4 keep their own history; without this W2's numbers were gone
+    after the next pass, so nothing could be tested against them. Never raises.
+    """
+    try:
+        pct = {s: round(float(r["pct"]), 2) for s, r in records.items()
+               if r.get("fresh") and r.get("pct") is not None}
+        path = quotes_path_for(args).with_name(f"{HISTORY_STEM}_{now:%Y%m}.jsonl")
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"v": 1, "at": now.isoformat(timespec="seconds"), "pct": pct},
+                               separators=(",", ":")) + "\n")
+        return True
+    except Exception as e:                                    # noqa: BLE001
+        print(f"  quotes history write failed: {type(e).__name__}: {e}")
         return False
 
 

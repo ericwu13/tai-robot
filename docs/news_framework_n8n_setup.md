@@ -106,6 +106,7 @@ Bot-owned. n8n must never write or delete it. Defaults into the bot directory wh
 2. **Resilient publishing & sidecar health (`calendar_state.json`)**:
    - Partial source failure retains the failed source's cached events and marks `fetch_status: "degraded"`.
    - Total remote failure exits `1` **without** refreshing `events.json` `updated_at`, so `runs/W1.jsonl`, `check_bridge.py`, and the Dashboard flag it immediately.
+   - `release_forecasts.jsonl`: each run also logs the market forecast and previous value of the week's upcoming US releases (Forex Factory weekly feed). Research and dashboard only: never in `events.json`, and a failure is noted in the run result without failing W1.
    - `RegimeSwitchingRunner` evaluates `upcoming_event()` only during closed gaps (`current_session(now) is None`) so a `NIGHT`-only event never suppresses the preceding `DAY` session.
 
 ---
@@ -120,6 +121,9 @@ to **14:58, not 13:58**: Korea and Japan print their closes 14:30–14:50 TPE, r
 sharpest move of their session, and stopping earlier lets those quotes age out of the
 freshness window before the Taiwan night session opens at 15:00 (a KOSPI −4.8% close was
 lost exactly this way).
+
+**History:** every pass appends the % change of each symbol with a fresh quote to
+`crossmarket_history_YYYYMM.jsonl` beside `signal.json`. Research only.
 
 **Nodes:**
 1. **HTTP Request ×N (parallel)** — quotes for the symbol table below (Yahoo v8 chart API,

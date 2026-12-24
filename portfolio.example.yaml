@@ -140,3 +140,19 @@ sleeves:
     mode: "paper"
     weight: 0.5
     max_lots: 1
+
+  # ── 新聞訊號 News Signal (simulation only) ──
+  # Follows a large first 3-min move at 08:30 / 10:00 New York time. A new
+  # sleeve needs about 2 trading days of 1-min bars before its first trade.
+  # Keep mode "paper": 26 trades in 2026-05..12 averaged +52 +/- 35 points and
+  # one trade made most of it. Status: dashboard 新聞訊號 view.
+  - id: "news_signal_paper"
+    strategy: "NewsSignalStrategy"
+    family: "news"
+    mode: "paper"
+    enabled: false
+    evolve: false                 # one fixed, tested rule; keep Evo away from it
+    respect_regime_overlay: false
+    weight: 1.0
+    max_lots: 1
+    allowed_sessions: ["NIGHT"]

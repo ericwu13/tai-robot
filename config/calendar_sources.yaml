@@ -19,6 +19,10 @@ http:
   timeout_s: 15
 
 sources:
+  # Market forecasts of US releases -> release_forecasts.jsonl (research and
+  # dashboard only; never an event, never affects trading).
+  release_forecasts:
+    enabled: true
   fomc:
     enabled: true
     severity: high

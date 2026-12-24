@@ -7,8 +7,8 @@ instance) but runs fine from a plain shell too.  Full framework design:
 
 | # | Script | Cadence | Output |
 |---|--------|---------|--------|
-| W1 | `calendar_bridge.py` | daily 10:00 TPE | `events.json` (auto-fetches official Fed FOMC, US BLS CPI/NFP/PPI, US BEA PCE/GDP, Nasdaq Tier-1 AI/semi earnings, TAIFEX monthly settlement via `config/calendar_sources.yaml`, merged with `calendar_source.json` manual overrides) + `calendar_state.json` fetch-health sidecar. Never refreshes `updated_at` when all remote sources fail |
-| W2 | `crossmarket_monitor.py` | every 2 min (08:00–05:00 TPE) | `signal.json` circuit breaker + `regime_vote_w2.json` |
+| W1 | `calendar_bridge.py` | daily 10:00 TPE | `events.json` (auto-fetches official Fed FOMC, US BLS CPI/NFP/PPI, US BEA PCE/GDP, Nasdaq Tier-1 AI/semi earnings, TAIFEX monthly settlement via `config/calendar_sources.yaml`, merged with `calendar_source.json` manual overrides) + `calendar_state.json` fetch-health sidecar + `release_forecasts.jsonl` (market forecast and previous value of each upcoming US release, from the Forex Factory weekly feed; research and dashboard only). Never refreshes `updated_at` when all remote sources fail |
+| W2 | `crossmarket_monitor.py` | every 2 min (08:00–05:00 TPE) | `signal.json` circuit breaker + `regime_vote_w2.json` + `crossmarket_history_YYYYMM.jsonl` |
 | W3 | `rss_scorer.py` | every 30 min | `regime_vote_w3.json` (RSS + Gemini sentiment); every scored article appended to `news/news_log_YYYYMM.jsonl` (one file per month, never trimmed; a pre-split `news_log.jsonl` is still read) beside the state file (`--news-log` / `news.rss_news_log` override) — shown in the dashboard's 新聞訊號 view. Discord: `news.rss_discord` (default `errors`: only when Gemini scoring starts failing / recovers; `all` = legacy per-run embed). Failures persist as `error_streak`/`last_error` in the state file, which the dashboard, GUI regime tab and `check_bridge` read |
 | W4 | `chips_monitor.py` | daily 16:15 TPE | `regime_vote_w4.json` (institutional money flow) |
 | W5 | `n8n/W5_manual_tap.json` (webhook, no script) | on tap | `signal.json` via `crossmarket_monitor.py --force-fire` |
@@ -202,6 +202,23 @@ responses are visible in the execution log) → Execute Command running
 `chips_monitor.py`.  The script does its own fetching and error
 handling, so probe failures never block the run.
 
+## The 新聞訊號 bot (simulation)
+
+`NewsSignalStrategy` (sleeve `news_signal_paper` in `portfolio.example.yaml`)
+is the one trading strategy named 新聞訊號. It reads price only: 3 minutes
+after 08:30 and 10:00 New York time it follows a move of at least half the
+average hourly range, for 30 minutes. It does not read W1-W5, and they do not
+read it. Every check, traded or not, is a `CHECK` row in its `decisions.csv`.
+
+W1-W4 keep what is needed to test their signals against it later:
+
+| Source | History, never trimmed |
+|---|---|
+| W1 | `release_forecasts.jsonl`: `release_at`, `forecast`, `previous`, `recorded_at`. For one release use the last line. The actual value is not in the feed; look it up afterwards |
+| W2 | `crossmarket_history_YYYYMM.jsonl`: every pass, % change of each symbol with a fresh quote (about 3 MB a month) |
+| W3 | `news/news_log_YYYYMM.jsonl` and `news/raw/raw_news_YYYYMM.jsonl`: every article, with `published_at` |
+| W4 | `chips_history.jsonl` |
+
 ## Dashboard files (display-only)
 
 Written for the web dashboard (`scripts/dashboard/`); nothing reads them
@@ -210,6 +227,7 @@ back into a vote or signal, and a failed write never fails a pass.
 | File (in the bridge dir) | Writer | Dashboard |
 |---|---|---|
 | `crossmarket_quotes.json` | W2, every pass | 新聞訊號 → W2 跨市場報價 strip |
+| `release_forecasts.jsonl` | W1, daily | 新聞訊號 → 新聞訊號機器人 (coming releases) |
 | `.chips_state.json` → `daily` | W4, decision passes | 新聞訊號 → W4 籌碼 panel |
 | `runs/W1.jsonl` … `runs/W5.jsonl` | every bridge entry point (`src/news/bridge_runs.py`; W5 = `crossmarket_monitor --force-fire`) | 工作流程 view (status, last run, host) |
 

@@ -120,6 +120,7 @@ def load_portfolio_config(
                 allowed_sessions=allowed_sessions or ("DAY", "NIGHT"),
                 bot_dir=str(item.get("bot_dir") or ""),
                 strategy_kwargs=dict(item.get("params") or item.get("strategy_kwargs") or {}),
+                evolve=bool(item.get("evolve", True)),
                 long_strategy=str(item.get("long_strategy") or ""),
                 short_strategy=str(item.get("short_strategy") or ""),
             )
