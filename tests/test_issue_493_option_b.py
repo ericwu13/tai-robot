@@ -564,46 +564,14 @@ def _method_body(name: str) -> str:
     raise AssertionError(f"{name}() body did not close")
 
 
-def test_top_tile_uses_portfolio_period_gross_pnl_when_book_available():
+def test_main_page_never_sums_sleeve_real_pnl_as_the_account():
+    """With a book the account's total is the chart's (``acct_*`` from the
+    account's own round trips). The table's 實單 section shows a summed real
+    total only on a per-bot install, where the rows do add up to it."""
     body = _method_body("renderFleet")
-    helper = ""
-    html = _index_html()
-    if re.search(r"\n  fleetRealPnl\(", html):
-        helper = _method_body("fleetRealPnl")
-    combined = body + helper
-    assert "this.book" in combined and "available" in combined
-    assert "period" in combined and "gross_pnl" in combined
-    # Fallback remains for single-bot installs.
-    assert "bots.reduce" in combined or "pnl_total" in combined
-
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node unavailable")
-    assert helper, "fleetRealPnl() missing — tile still sums per-sleeve real P&L"
-    prog = (
-        "const page = { book: null, fleetRealPnl: function(bots) {"
-        + helper +
-        "} };\n"
-        "const bots = [{real: {pnl_total: 112510, trades: 2}},"
-        " {real: {pnl_total: 5270, trades: 1}}];\n"
-        "page.book = {available: true, period: {gross_pnl: 107240}};\n"
-        "const withBook = page.fleetRealPnl(bots);\n"
-        "page.book = {available: false};\n"
-        "const fallback = page.fleetRealPnl(bots);\n"
-        "page.book = null;\n"
-        "const none = page.fleetRealPnl(bots);\n"
-        "console.log(JSON.stringify({withBook, fallback, none}));\n"
-    )
-    run = subprocess.run([node, "-e", prog], capture_output=True, text=True,
-                         encoding="utf-8", timeout=20)
-    assert run.returncode == 0, run.stderr
-    got = json.loads(run.stdout)
-    assert got["withBook"] == 107240
-    assert got["fallback"] == 112510 + 5270
-    assert got["none"] == 112510 + 5270
-
-
-# ── 9. /pnl-history/fleet from real_trips ──────────────────────────────
+    assert "this.book.available && this.book.period" in body
+    assert "bookReal ? null : money(real.reduce(" in body
+    assert "fleetRealPnl" not in _index_html()
 
 def _order(seq, cur, tgt, price, when, *, fill_qty=None):
     delta = tgt - cur

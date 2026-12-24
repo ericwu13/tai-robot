@@ -259,8 +259,9 @@ def test_today_real_column_is_wired_into_the_fleet_row():
     from tests.test_dashboard_i18n import i18n_tables
     zh, _en = i18n_tables(html)
     assert zh["col.day_real"] == "本交易日實單", "fleet header lost the column's zh label"
-    assert 'data-i18n="col.day_real"' in html
-    assert 'td(t("col.day_real"), realDayCell(b.real), "num")' in html
+    # A real bot's 本交易日 cell leads with its real fills; paper has only sim.
+    assert ('td(t("col.day_any"), real ? el("div", null, realDayCell(r), '
+            'b.pnl_today ? sim(b.pnl_today) : null) : money(b.pnl_today), "num")') in html
     assert "pnl_today_real" in html and "trades_today_real" in html
 
 
@@ -272,7 +273,7 @@ def test_empty_fleet_colspan_matches_the_header_count():
     start = html.index('<table id="fleet">')
     thead = html[start:html.index("</thead>", start)]
     columns = len(re.findall(r"<th[\s>]", thead))      # not <thead>
-    assert columns == 13, thead
+    assert columns == 6, thead
     span = re.search(r'colspan: "(\d+)", class: "empty" \}, t\("fleet.empty"\)', html)
     assert span and int(span.group(1)) == columns, (span and span.group(1), columns)
     from tests.test_dashboard_i18n import i18n_tables

@@ -18,6 +18,16 @@ is ``real_pnl.classify``. ``real_cumulative`` counts ``real`` trades only:
 an ``estimated`` trade substitutes the simulated price for a fill that was
 never recorded, so it is reported beside the line, not on it.
 
+``/pnl-history/fleet`` adds ``trading_day``, the TAIFEX trading date the
+account book uses for that session (Friday's night is Monday), and, on a
+coordinator install, the account's own figures (``_overlay_portfolio_real``)::
+
+     "acct_pnl": 830, "acct_cumulative": 4100,   # net of the book's estimated cost
+     "acct_gross": 900, "acct_trips": 1, "acct_estimated": 0, "acct_missing": 0
+
+They use the book's rule (estimated trips count, a missing price does not), so
+the last point equals 實單帳本's 本交易日 and all-time net.
+
 A trade belongs to the trading day it EXITED in, by the dashboard's own
 boundary (``snapshot.trading_day_start``: the most recent night-session
 open, 15:00 TPE, on the TAIFEX calendar).
@@ -176,7 +186,21 @@ def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
     points = _cumulate(combined, current_session(now))
-    return _overlay_portfolio_real(now, base_dir, points, session_of)
+    points = _overlay_portfolio_real(now, base_dir, points, session_of)
+    for p in points:
+        p["trading_day"] = trading_day(p["session"])
+    return points
+
+
+def trading_day(session: str) -> str:
+    """A session label (its night-open date) → its TAIFEX trading date."""
+    from scripts.dashboard import real_trips
+    try:
+        d = date.fromisoformat(session)
+    except ValueError:
+        return session
+    return real_trips.taifex_trading_date(
+        datetime(d.year, d.month, d.day, 15, 0, tzinfo=snapshot.TZ_TPE))
 
 
 def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
@@ -186,7 +210,8 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
     ``sim_*`` stays the sleeve-session sum. Each closed trip with
     ``gross_pnl`` is bucketed by ``_SessionOf`` on ``exit_time`` so the
     x-axis matches ``sim_*`` (Friday night stays on Friday's label).
-    Estimated trips go on ``real_est_*`` only.
+    Estimated trips go on ``real_est_*`` only. ``acct_*`` is the same day by
+    the account book's own rule, net of its estimated cost.
     """
     try:
         from scripts.dashboard import real_book
@@ -195,15 +220,22 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
         return points
     if not book.get("available"):
         return points
-    per: dict[str, dict[str, int]] = {}
+    acct_keys = ("acct_pnl", "acct_gross", "acct_trips", "acct_estimated", "acct_missing")
+    per: dict[str, dict[str, float]] = {}
     for trip in book.get("trips") or []:
-        if trip.get("gross_pnl") is None:
-            continue
         session = session_of(trip.get("exit_time"))
         if session is None:
             continue
-        row = per.setdefault(session, {"real_pnl": 0, "real_est_pnl": 0})
+        row = per.setdefault(session, {"real_pnl": 0, "real_est_pnl": 0,
+                                       **dict.fromkeys(acct_keys, 0)})
+        if trip.get("gross_pnl") is None:
+            row["acct_missing"] += 1
+            continue
         pnl = int(trip["gross_pnl"])
+        row["acct_trips"] += 1
+        row["acct_gross"] += trip["gross_pnl"]
+        row["acct_pnl"] += trip.get("net_pnl") or 0
+        row["acct_estimated"] += 1 if trip.get("estimated") else 0
         row["real_est_pnl"] += pnl
         if not trip.get("estimated"):
             row["real_pnl"] += pnl
@@ -219,13 +251,16 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
             }
         by_session[session]["real_pnl"] = row["real_pnl"]
         by_session[session]["real_est_pnl"] = row["real_est_pnl"]
+        by_session[session].update({k: row[k] for k in acct_keys})
     for session, point in by_session.items():
         if session not in per:
             point["real_pnl"] = 0
             point["real_est_pnl"] = 0
+            point.update(dict.fromkeys(acct_keys, 0))
     rebuilt = []
     real = real_est = 0
     sim = 0
+    acct = 0.0
     for session in sorted(by_session):
         point = by_session[session]
         sim += int(point.get("sim_pnl") or 0)
@@ -234,6 +269,8 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
         point["sim_cumulative"] = sim
         point["real_cumulative"] = real
         point["real_est_cumulative"] = real_est
+        acct += point["acct_pnl"]
+        point["acct_cumulative"] = round(acct, 2)
         point["is_current"] = session == current
         rebuilt.append(point)
     return rebuilt
@@ -280,7 +317,7 @@ def market_days(now: datetime, file_list: list[tuple[str, str]], since: str) -> 
         _, _, o, h, lo, c = days[label]
         base = days.get(session_of.previous(label) or "")
         change = c - base[5] if base else None
-        out.append({"session": label, "open": o, "high": h, "low": lo, "close": c,
+        out.append({"session": label, "trading_day": trading_day(label), "open": o, "high": h, "low": lo, "close": c,
                     "change": change,
                     "change_pct": round(change * 100 / base[5], 2) if change is not None and base[5] else None,
                     "is_current": label == current})
