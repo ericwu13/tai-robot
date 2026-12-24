@@ -146,8 +146,9 @@ def validate_code(source: str) -> list[str]:
                         errors.append(
                             f"Unsupported indicator: '{name}' is not available. "
                             f"Available: {', '.join(sorted(AVAILABLE_INDICATORS))}. "
-                            f"Please create an issue at https://github.com/ericwu13/tai-robot/issues "
-                            f"to request support for '{name}'."
+                            f"Please send the strategy source to the "
+                            f"administrator/maintainer to request support "
+                            f"for '{name}'."
                         )
 
     # 3. Check for forbidden built-in calls

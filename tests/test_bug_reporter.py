@@ -1,4 +1,4 @@
-"""Tests for bug_reporter — debug zip creation and GitHub issue URL building."""
+"""Tests for bug_reporter — debug zip creation and admin submission instructions."""
 
 from __future__ import annotations
 
@@ -108,13 +108,22 @@ class TestBuildBugReport:
             app_version="2.4.1",
             now=datetime(2026, 3, 25, 13, 30, 0),
         )
-        assert "github.com/ericwu13/tai-robot/issues/new" in report.issue_url
-        assert "title=" in report.issue_url
-        assert "body=" in report.issue_url
+        blob = " ".join([
+            report.issue_url or "",
+            getattr(report, "submit_instructions", "") or "",
+            report.title or "",
+        ])
+        assert "ericwu13/tai-robot/issues/new" not in blob
+        assert "github.com/ericwu13/tai-robot/issues" not in blob
         assert "TrendFollower" in report.title
+        instructions = getattr(report, "submit_instructions", "") or report.issue_url
+        lowered = instructions.lower()
+        assert "administrator" in lowered or "maintainer" in lowered
+        assert "zip" in lowered
+        assert os.path.basename(report.zip_path) in instructions
 
     def test_url_not_too_long(self, bot_dir):
-        """URL should stay under browser limits (no log dump)."""
+        """Instructions should stay compact (no log dump)."""
         report = build_bug_report(
             bot_dir=bot_dir,
             strategy="A" * 200,  # long strategy name
@@ -124,7 +133,9 @@ class TestBuildBugReport:
             app_version="2.4.1",
             now=datetime(2026, 3, 25, 13, 30, 0),
         )
-        assert len(report.issue_url) < 8000
+        instructions = getattr(report, "submit_instructions", "") or report.issue_url
+        assert len(instructions) < 8000
+        assert "ericwu13/tai-robot/issues/new" not in (report.issue_url or "")
 
     def test_custom_repo(self, bot_dir):
         report = build_bug_report(
@@ -136,7 +147,12 @@ class TestBuildBugReport:
             repo="myuser/myrepo",
             now=datetime(2026, 3, 25, 13, 30, 0),
         )
-        assert "myuser/myrepo" in report.issue_url
+        blob = " ".join([
+            report.issue_url or "",
+            getattr(report, "submit_instructions", "") or "",
+        ])
+        assert "issues/new" not in blob
+        assert "myuser/myrepo/issues" not in blob
 
     def test_zip_timestamp(self, bot_dir):
         now = datetime(2026, 3, 25, 14, 5, 30)

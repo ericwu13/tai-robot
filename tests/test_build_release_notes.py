@@ -120,7 +120,7 @@ def _stub_flow(monkeypatch, *, sha="abc123def0", dirty=False):
         state["package"] += 1
         return "dist/x.zip"
 
-    def create(zip_path, sha_path, got_sha, notes_file):
+    def create(zip_path, sha_path, got_sha, notes_file, **_kwargs):
         state["release"] += 1
         state["notes"] = notes_file
         state["create_args"] = (zip_path, sha_path, got_sha)
@@ -242,6 +242,7 @@ def test_load_release_notes_reads_github_release_only(monkeypatch):
     assert text == "Published bilingual notes from GitHub."
     assert calls == [[
         "gh", "release", "view", f"v{build_release.VERSION}",
+        "--repo", "ericwu13/tai-robot-releases",
         "--json", "body", "-q", ".body",
     ]]
 
