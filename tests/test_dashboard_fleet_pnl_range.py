@@ -634,9 +634,12 @@ def _hero(bots, book=None, **app) -> dict:
     methods = "".join(f"  {n}({_method_sig(n)}) {{{_method_body(n)}}},\n"
                       for n in ("leadBook", "fleetIssues", "renderHero"))
     prog = (
-        _fns("isRealMode", "guardChips", "fleetPnlHasReal", "drops") + states +
+        _fns("isRealMode", "guardChips", "bookAgeMin", "fleetPnlHasReal", "drops") + states +
         "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
-        "function el(tag, props, ...kids) { return { text: kids.map(text).join(''), props }; }\n"
+        "const BOOK_QUIET_MIN = 60;\n"
+        # Hover text counts as said: it is where the detail went.
+        "function el(tag, props, ...kids) { const tip = (props && props.title) || '';\n"
+        "  return { text: kids.map(text).join('') + (tip ? `[${tip}]` : ''), props }; }\n"
         "function t(k, p) { return k + (p ? '(' + Object.values(p).join(',') + ')' : ''); }\n"
         "const ACTION = {}; function mapLabel(tab, k) { return k; }\n"
         "function money(v) { return { text: v == null ? '—' : String(v) }; }\n"
@@ -646,7 +649,7 @@ def _hero(bots, book=None, **app) -> dict:
         "  parentNode: { classList: { toggle() {} } },\n"
         "  replaceChildren(...k) { this.text = k.map(text).join('|'); } }); }\n"
         "const [bots, book, app] = JSON.parse(process.argv[process.argv.length - 1]);\n"
-        "const App = { fleet: { bots }, book, fleetPnl: null, fleetPnlBook: '', bookFailed: false, ...app,\n"
+        "const App = { fleet: { bots, now: '2026-12-24 09:02:00', market: { session: 'DAY' } }, book, fleetPnl: null, fleetPnlBook: '', bookFailed: false, ...app,\n"
         + methods + "};\nApp.renderHero();\n"
         "console.log(JSON.stringify(Object.fromEntries(Object.entries(nodes).map(([k, n]) =>\n"
         "  [k, n.hidden ? null : n.text]))));\n"
@@ -656,7 +659,7 @@ def _hero(bots, book=None, **app) -> dict:
 
 def test_lead_figure_marks_what_it_leaves_out():
     got = _hero([_bot()], _BOOK)
-    assert "hero.today_net|1400|" in got["h-today"] and "hero.gross 1470" in got["h-today"]
+    assert "hero.today_net|1400[" in got["h-today"] and "hero.gross 1470" in got["h-today"]
     assert "rb.excluded" not in got["h-today"] and "hero.open_part" not in got["h-today"]
     # A closed trip with no price: unknown, not zero.
     today = dict(_BOOK["today"], net_pnl=0, gross_pnl=0, trades=0, wins=0, missing=1)
@@ -692,12 +695,16 @@ def test_strip_says_when_the_position_is_paper_or_old():
     html = _html()
     assert " open" not in html[html.index('id="rb-box"') - 40:html.index('id="rb-box"') + 40]
     got = _hero([_bot()], _BOOK)
-    assert "hero.paper_book" not in got["h-net"] and "rb.guard_ok" in got["h-guard"]
-    assert "12-24 09:00" in got["h-guard"]
+    assert "hero.paper_book" not in got["h-net"]
+    assert got["h-guard"] is None            # running normally says nothing
+    old = _hero([_bot()], dict(_BOOK, updated_at="2026-12-24 07:50:00"))["h-guard"]
+    assert "rb.guard_ok" in old and "12-24 07:50" in old
+    assert "acct.updated" in _hero([_bot()], dict(_BOOK, updated_at=""))["h-guard"]
     assert "hero.paper_book" in _hero([_bot()], dict(_BOOK, execution_mode="paper"))["h-net"]
     assert "issue.book_old(12-24 09:00)" in _hero([_bot()], _BOOK, bookFailed=True)["alerts"]
     got = _hero([_bot()], dict(_BOOK, guard={"halted": True, "reason": "why"}))
-    assert "rb.guard_halted" in got["h-guard"] and "rb.guard_haltedwhy" in got["alerts"].replace(" ", "")
+    assert "rb.guard_halted" in got["h-guard"] and "rb.guard_haltedwhy" in got["alerts"].replace("[why]", "").replace(" ", "")
+    assert "hero.all_ok" not in got["h-bots"]     # a stopped account is not "all healthy"
     got = _hero([_bot()], dict(_BOOK, guard={"paused": True, "fill_pending": True}, pending_target_net=-1))
     assert all(k in got["h-guard"] for k in ("rb.guard_paused", "rb.fill_pending", "rb.pending(-1)"))
     assert _hero([_bot()])["h-guard"] is None
@@ -743,3 +750,26 @@ def test_water_level_is_a_real_ratio_and_moves_only_when_the_figure_does():
     assert same == full                       # an unchanged refresh starts no animation
     assert over[0] == "water up moving" and over[1] == "1"
     assert "dry" in unknown[0] and "moving" not in unknown[0]   # unknown is not zero
+
+
+def test_on_paper_the_table_is_simulated_and_adds_up_to_the_chart():
+    """207,460 in the table against 415,310 on the chart: the paper section
+    left out the simulated record of the bots that send real orders."""
+    bots = [_bot("R", pnl_total=207850, pnl_today=-5, real={"trades": 3, "pnl_total": 90000}),
+            _bot("P", mode="paper", pnl_total=207460, pnl_today=7)]
+    methods = "".join(f"  {n}({_method_sig(n)}) {{{_method_body(n)}}},\n" for n in ("leadBook", "renderFleet"))
+    prog = (
+        _fns("isRealMode", "maybeReal", "fleetPnlHasReal") +
+        "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
+        "const el = (tag, props, ...kids) => ({ text: kids.map(text).join('|') });\n"
+        "const td = (label, kid) => ({ text: text(kid) }), t = (k) => k, money = (v) => ({ text: String(v) });\n"
+        "let rows = []; const $ = () => ({ tBodies: [{ replaceChildren(...k) { rows = k.map(text); } }] });\n"
+        "const [bots, book] = JSON.parse(process.argv[process.argv.length - 1]);\n"
+        "const App = { fleet: { bots }, book, fleetPnl: null, visibleBots: () => bots, renderHero() {},\n"
+        "  fleetRow: (b) => 'row ' + b.id,\n" + methods + "};\n"
+        "const out = {}; for (const v of ['', 'sim']) { App.fleetPnlBook = v; App.renderFleet(); out[v || 'real'] = rows; }\n"
+        "console.log(JSON.stringify(out));\n")
+    got = _node(prog, [bots, {"available": True, "period": {"net_pnl": 1}}])
+    assert "207850" not in got["real"][0] and "90000" not in got["real"][0]   # the account nets them
+    assert "207850" in got["sim"][0] and "207460" in got["sim"][2]
+    assert "207460" in got["real"][2]

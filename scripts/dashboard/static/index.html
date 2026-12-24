@@ -53,8 +53,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
 @media (max-width: 760px) { header { position: static; margin: 10px 12px 0; border-radius: 28px; } }
 @media (prefers-reduced-transparency: reduce) { header { background: var(--solid); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 h1 { font-size: 18px; margin: 0; font-weight: 700; }
-.host { color: var(--muted); font-size: 13px; }
-.runtime { color: var(--muted); font-size: 12px; line-height: 1.35; }
+footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 10px; max-width: 1400px; margin: 0 auto; padding: 0 24px 14px; color: var(--muted); font-size: 11px; }
 .runtime.drift { color: var(--warn); font-weight: 700; }
 .spacer { flex: 1; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px;
@@ -70,6 +69,8 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .tile .k { color: var(--muted); font-size: 13px; }
+.tile .sub { margin-top: 2px; font-size: 13px; } .tile .held { display: none; } .tile .note { color: var(--warn); }
+.simonly tr:not(.grp) > :nth-child(7), .simonly tr:not(.grp) > :nth-child(9) { display: none; }
 .tile .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 /* Main page: one ruled statement, no cards. Normal is quiet; only trouble
    gets a filled chip or the alert rows on top. */
@@ -114,7 +115,7 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .drop.up { --c: var(--up-rgb); } .drop.down { --c: var(--down-rgb); } .drop.bad { --c: var(--bad-rgb); }
 .drop.empty { background: var(--well); }
 /* A tube of liquid: win rate, the news gauge, the W2 moves. */
-.tube { display: block; width: 74px; height: 5px; margin: 5px 0 4px auto; border-radius: 99px; overflow: hidden; background: var(--well); }
+.tube { display: block; width: 56px; height: 5px; border-radius: 99px; overflow: hidden; background: var(--well); }
 .tube i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, rgba(var(--pool-rgb),.35), rgba(var(--pool-rgb),.75)); }
 .sheet .seg button { padding: 3px 13px; font-size: 13px; }
 .sheet .seg button:disabled { opacity: .5; cursor: not-allowed; }
@@ -127,7 +128,9 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 .lead-fig .k { margin-top: 14px; font-size: 14px; font-weight: 600; }
 .lead-fig .v { font: 600 52px/1.05 var(--num); letter-spacing: -.01em; margin: 2px 0 6px; }
 .lead-fig .s { font-size: 13px; color: var(--muted); display: grid; gap: 1px; }
-.fp-sum { margin-top: auto; padding-top: 14px; font-size: 13px; color: var(--muted); display: grid; gap: 1px; min-height: 104px; align-content: end; }
+#h-guard:not([hidden]) { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 13px; color: var(--muted); margin-top: 2px; }
+.win { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.fp-sum { margin-top: auto; padding-top: 14px; font-size: 13px; color: var(--muted); display: grid; gap: 1px; min-height: 84px; align-content: end; }
 .fp-sum .big { font: 600 24px/1.2 var(--num); }
 .note { color: var(--warn); }
 .pnl-opts { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: center; }
@@ -138,11 +141,9 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 #f-pnl { border-radius: 0 0 16px 16px; }
 #f-pnl-day { height: 138px; }
 #f-pnl { height: 116px; }
-.strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 0; }
-@media (max-width: 1000px) { .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; }
 .strip.events { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 .strip.events > div { padding: 12px 20px 14px; }
-.vessel:has(> [hidden]) { display: none; }
 .strip dt { font-size: 13px; color: var(--muted); }
 .strip dd { margin: 0; }
 .strip .v { font: 600 22px/1.35 var(--num); }
@@ -154,7 +155,7 @@ main { padding: 16px; max-width: 1400px; margin: 0 auto; }
 @media (min-width: 761px) {
   .sheet #fleet { border-collapse: separate; border-spacing: 0 4px; }
   .sheet #fleet th { border: 0; padding: 4px 22px 0; }
-  .sheet #fleet td { padding: 8px 22px; border: 0; }
+  .sheet #fleet td { padding: 9px 22px; border: 0; }
   .sheet #fleet tr:not(.sect) td:first-child { border-radius: 18px 0 0 18px; } .sheet #fleet tr:not(.sect) td:last-child { border-radius: 0 18px 18px 0; }
   .sheet #fleet tbody tr:not(.sect):hover { background: none; }
   .sheet #fleet tbody tr:not(.sect):hover td { background: var(--thumb); }
@@ -336,12 +337,12 @@ pre.log .P3 { color: var(--muted); }
 .sheet .cm { padding-left: 0; padding-right: 0; } .sheet .cv, .sheet .cday, .sheet .ctable { padding-left: 0; padding-right: 0; }
 .sheet .cm + .cm { border-top: 0; }
 #w2-body { display: grid; gap: 6px; }
-#w2-body .trow { grid-template-columns: minmax(118px, 1.1fr) 60px minmax(80px, 1.6fr) 142px; }
+#w2-body .trow { grid-template-columns: minmax(118px, 1.1fr) 60px minmax(80px, 1.8fr) auto; }
+#w2-body .qline:empty, #w2-body .th:empty { display: none; }
 #w2-body .trow .th { white-space: normal; overflow-wrap: anywhere; }
 .w2-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 4px 40px; }
 .trend-panel { margin-bottom: 16px; }
 .trend-sym { font-size: 12px; font-weight: 400; margin-left: 8px; }
-#c-trend-note { padding: 4px 0 8px; font-size: 12px; }
 /* 外資籌碼走勢: a one-line verdict, then one titled chart per question. */
 .cv { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 14px 2px; font-size: 15px; }
 .cv .k { color: var(--muted); font-size: 13px; }
@@ -378,9 +379,6 @@ pre.log .P3 { color: var(--muted); }
 .drv a { color: var(--text); font-weight: 600; text-decoration: none; }
 .drv a:hover { text-decoration: underline; color: var(--ok); }
 .drv .why { grid-column: 2; }
-.wbar { display: inline-block; width: 40px; height: 5px; border-radius: 3px; background: var(--off-bg);
-  vertical-align: middle; position: relative; overflow: hidden; }
-.wbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--muted); }
 .reason { display: block; color: var(--text); opacity: .8; font-size: 12px; white-space: normal; }
 .new-badge { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px;
   font-weight: 700; color: var(--on-fill); background: var(--ok); vertical-align: 1px; }
@@ -395,8 +393,7 @@ pre.log .P3 { color: var(--muted); }
   #n-votes td { display: block; border: 0; padding: 0; }
   #n-votes td.vote { grid-column: 2; grid-row: 1; }
   #n-votes td.basis { grid-column: 1 / -1; }
-  #n-votes td.versus, #n-votes td.when { font-size: 13px; color: var(--muted); }
-  #n-votes td.when { text-align: right; }
+  #n-votes td.when { font-size: 13px; color: var(--muted); }
   .w2-rows { grid-template-columns: minmax(0, 1fr); }
   #w2-body .trow { grid-template-columns: minmax(0, 1fr) auto auto; }
 }
@@ -486,6 +483,7 @@ details.pnl[open] > summary::before { content: "▾"; }
 
 /* Phone: the fleet table becomes one card per bot, no sideways scroll. */
 @media (max-width: 760px) {
+  #d-tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   main { padding: 12px 16px; }
   main { padding: 12px; }
   .sheet { gap: 12px; }
@@ -495,12 +493,12 @@ details.pnl[open] > summary::before { content: "▾"; }
   .lead-fig .v { font-size: 44px; }
   .fp-sum { min-height: 0; margin-top: 0; padding-top: 10px; }
   .strip { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .strip:not(.events) > :last-child { grid-column: 1 / -1; }
   .sheet .toolbar { margin: 4px 8px 8px; }
-  header .host, header .runtime:not(.drift) { display: none; }
   #fleet thead { display: none; }
   #fleet, #fleet tbody { display: block; }
   #fleet tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; padding: 12px 16px; margin-bottom: 8px; border-radius: 20px; border: 0; background: var(--g-in); }
-  .tube { margin-left: 0; }
+  .win { justify-content: flex-start; }
   #fleet td { display: block; border: 0; padding: 0; text-align: left !important; white-space: normal; }
   #fleet td::before { content: attr(data-label); display: block; color: var(--muted); font: 12px/1.4 "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif; }
   #fleet td.first { grid-column: 1 / -1; }
@@ -529,7 +527,6 @@ details.pnl[open] > summary::before { content: "▾"; }
   .trunc { max-width: none; }
   .chart { height: 300px; }
   .scroll.wide { overflow-x: auto; }
-  .runtime { flex: 1 1 100%; }
 }
 </style>
 </head>
@@ -539,9 +536,8 @@ details.pnl[open] > summary::before { content: "▾"; }
   <span class="seg nav" id="nav">
     <button data-view="" class="on" data-i18n="nav.bots"></button><button data-view="news" data-i18n="nav.news"></button><button data-view="workflows" data-i18n="nav.workflows"></button>
   </span>
-  <span class="host" id="host"></span>
-  <span class="runtime" id="runtime" hidden></span>
   <span class="chip s-off" id="market" data-i18n="header.loading"></span>
+  <span class="chip s-warn" id="drift" hidden data-i18n="header.drift"></span>
   <span class="spacer"></span>
   <span class="seg" id="lang-switch"><button type="button" data-lang="en" data-i18n="lang.en"></button><button type="button" data-lang="zh" data-i18n="lang.zh"></button></span>
   <span class="updated" id="updated"></span>
@@ -583,12 +579,10 @@ details.pnl[open] > summary::before { content: "▾"; }
     <dl class="strip">
       <div class="vessel" data-i18n-title="water.acct"><div class="water dry" id="w-acct"></div><div id="acct-box"><dt data-i18n="acct.title"></dt><dd id="acct-head"></dd></div></div>
       <div class="vessel"><div id="h-net"></div></div>
-      <div class="vessel"><div id="h-guard"></div></div>
-      <div class="vessel"><div id="h-bots"></div></div>
+      <div class="vessel"><div id="h-bots"></div><div class="s" id="h-guard"></div></div>
     </dl>
     <div class="pane">
     <div class="toolbar">
-      <span class="legend" data-i18n="fleet.hint"></span>
       <label><input type="checkbox" id="real-only"> <span data-i18n="fleet.real_only"></span>
         <span class="sub" id="real-only-hidden"></span></label>
       <label><input type="checkbox" id="show-retired"> <span data-i18n="fleet.show_retired"></span></label>
@@ -664,10 +658,10 @@ details.pnl[open] > summary::before { content: "▾"; }
     <div class="lead">
       <div class="lead-fig vessel"><div class="in" id="n-bias"></div></div>
       <div class="lead-plot" id="n-pulse">
-        <div class="vt-h"><span id="n-votes-h"></span><span class="sub" data-i18n="nt.used_by"></span></div>
+        <div class="vt-h"><span id="n-votes-h"></span></div>
         <table id="n-votes">
           <thead><tr>
-            <th data-i18n="th.source"></th><th data-i18n="nt.basis"></th><th data-i18n="nt.vote"></th><th data-i18n="nt.versus" data-i18n-title="mb.ctx_hint"></th><th data-i18n="nt.checked"></th>
+            <th data-i18n="th.source"></th><th data-i18n="nt.basis"></th><th data-i18n="nt.vote"></th><th data-i18n="nt.checked"></th>
           </tr></thead>
           <tbody></tbody>
         </table>
@@ -711,7 +705,7 @@ details.pnl[open] > summary::before { content: "▾"; }
       </details>
     </div>
     <div class="sec">
-      <div class="sec-h"><h3 data-i18n="w2.title"></h3><span class="sub" data-i18n="w2.note"></span></div>
+      <div class="sec-h"><h3 data-i18n="w2.title" data-i18n-title="w2.note"></h3></div>
       <div id="w2-body"></div>
     </div>
     <div class="sec" id="c-panel">
@@ -720,9 +714,8 @@ details.pnl[open] > summary::before { content: "▾"; }
       <div class="cv" id="c-verdict"></div>
       <div id="c-body"></div>
       <div class="cday" id="c-day"></div>
-      <details class="ctable"><summary data-i18n="chips.table_sum"></summary>
+      <details class="ctable"><summary id="c-trend-note" data-i18n="chips.table_sum"></summary>
         <div class="scroll-x"><table class="mini" id="c-table"></table></div></details>
-      <div class="sub muted" id="c-trend-note"></div>
     </div>
   </section>
 
@@ -758,7 +751,7 @@ details.pnl[open] > summary::before { content: "▾"; }
     </div>
     <div class="tiles" id="d-tiles"></div>
     <div class="panel" id="d-regime" hidden style="margin-bottom:16px">
-      <div class="section-title"><span data-i18n="detail.regime"></span><span class="legend" id="d-regime-note"></span></div>
+      <div class="section-title"><span data-i18n="detail.regime" data-i18n-title="rg.note"></span></div>
       <div class="regime-body" id="d-regime-body"></div>
     </div>
     <div class="panel">
@@ -769,18 +762,17 @@ details.pnl[open] > summary::before { content: "▾"; }
           <button data-iv="900" data-i18n="iv.15"></button><button data-iv="1800" data-i18n="iv.30"></button>
           <button data-iv="3600" data-i18n="iv.60"></button>
         </span>
-        <span class="legend" data-i18n="detail.legend"></span>
-        <span class="legend" id="d-band-legend" hidden><span data-i18n="detail.band"></span><span class="rg up" data-i18n="regime.up"></span> <span class="rg down" data-i18n="regime.down"></span> <span class="rg range" data-i18n="regime.range"></span> <span class="rg trans" data-i18n="regime.trans"></span></span>
+        <span class="legend" data-i18n="detail.legend" data-i18n-title="detail.legend_title"></span>
+        <span class="legend" id="d-band-legend" hidden><span data-i18n="detail.band"></span> <span class="rg up" data-i18n="regime.up"></span> <span class="rg down" data-i18n="regime.down"></span> <span class="rg range" data-i18n="regime.range"></span> <span class="rg trans" data-i18n="regime.trans"></span></span>
         <span class="legend" id="d-loading" hidden data-i18n="detail.loading"></span>
       </div>
       <div class="chart" id="d-chart"></div>
       <div class="empty" id="d-chart-empty" hidden data-i18n="detail.no_bars"></div>
     </div>
     <div class="panel" style="margin-top:16px">
-      <div class="section-title"><span data-i18n="detail.pnl_title"></span>
+      <div class="section-title"><span data-i18n="detail.pnl_title" data-i18n-title="detail.pnl_hint"></span>
         <span class="pnl-legend" id="d-pnl-legend"></span>
-        <label class="pnl-opt" data-i18n-title="pnl.mkt_title_bot"><input type="checkbox" id="d-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label>
-        <span class="legend" data-i18n="detail.pnl_hint"></span></div>
+        <label class="pnl-opt" data-i18n-title="pnl.mkt_title_bot"><input type="checkbox" id="d-pnl-mkt" checked> <span data-i18n="pnl.overlay"></span></label></div>
       <div class="chart pnl-chart" id="d-pnl"></div>
       <div class="empty" id="d-pnl-empty" hidden data-i18n="pnl.empty"></div>
     </div>
@@ -804,14 +796,15 @@ details.pnl[open] > summary::before { content: "▾"; }
           <th data-i18n="th.bar_t"></th><th data-i18n="th.action"></th><th data-i18n="th.side"></th><th class="num" data-i18n="th.price"></th><th data-i18n="th.reason"></th>
         </tr></thead><tbody></tbody></table></div>
         <div class="scroll" data-pane="log" hidden>
-          <div class="section-title"><span class="sub" id="d-logfile"></span>
-            <span class="legend" data-i18n="log.redacted"></span></div>
+          <div class="section-title"><span class="sub" id="d-logfile" data-i18n-title="log.redacted"></span>
+</div>
           <pre class="log" id="d-log"></pre>
         </div>
       </div>
     </div>
   </section>
 </main>
+<footer><span id="host"></span><span class="runtime" id="runtime"></span></footer>
 <dialog id="dlg"><form method="dialog" class="dlg" id="dlg-form">
   <h3 id="dlg-title"></h3>
   <div id="dlg-body"></div>
@@ -882,7 +875,7 @@ const I18N = {
     "acct.updated": "更新 {p0}",
     "acct.stale": "資料過舊",
     "acct.unavailable": "無法取得",
-    "rb.title": "實單帳本（券商帳戶）",
+    "rb.title": "實單帳本",
     "rb.mode": "帳本模式",
     "rb.net_now": "帳戶淨部位",
     "rb.avg": "均價",
@@ -1025,8 +1018,7 @@ const I18N = {
     "th.real_pnl": "實單損益",
     "tile.real_pnl": "實單累計損益",
     "col.day_real": "本交易日實單",
-    "tile.slip": "滑價（實單−模擬）",
-    "tile.real_note": "實單備註",
+    "tile.slip": "滑價",
     "trade.est": " 估",
     "trade.unreliable": "不可靠",
     "trade.no_price": "無成交價",
@@ -1062,10 +1054,8 @@ const I18N = {
     "chips.diverge": "期現背離",
     "chips.hedge_tail": "多半是避險",
     "chips.fut_in": "只有期貨流入",
-    "chips.spot_quiet": "現貨沒跟",
     "chips.fut_out": "只有期貨流出",
     "chips.eq_in": "只有現貨買超",
-    "chips.fut_quiet": "期貨沒跟",
     "chips.eq_out": "只有現貨賣超",
     "chips.quiet": "沒有明顯進出",
     "chips.inflow": "流入",
@@ -1095,9 +1085,9 @@ const I18N = {
     "toast.sent": "已送出",
     "toast.failed": "操作失敗",
     "toast.offline": "無法連線到監控伺服器",
-    "header.host_prefix": "主機：",
     "header.dashboard": "儀表板 {p0}",
-    "header.started": "啟動 {p0}",
+    "header.started": "{p0} 啟動",
+    "header.drift": "版本不一致",
     "header.portfolio": "投組 {p0}",
     "header.capital_api": "群益API {p0}",
     "mkt.degraded": "休市判斷不可用（假日曆異常）",
@@ -1120,35 +1110,35 @@ const I18N = {
     "col.bot": "機器人",
     "col.unreal": "未實現",
     "col.win": "勝率",
-    "col.heartbeat": "心跳",
     "fleet.read_fail": "資料讀取失敗",
-    "nt.advisory": "風險和背景只供參考，不影響下單",
+    "nt.advisory": "只供參考，不影響下單",
     "nt.used_by": "啟用新聞的盤勢機器人會在分類時採用",
     "nt.basis": "依據",
     "nt.vote": "投票",
     "nt.versus": "與趨勢背景",
-    "nt.checked": "最後檢查",
+    "nt.checked": "檢查",
     "nt.sec_news": "新聞情緒",
     "nt.ghost": "對照價格動能",
     "nt.ghost_title": "灰虛線是把價格變動套進同一條衰減公式。情緒線貼著它走，代表新聞只是在描述已經發生的漲跌",
     "nt.more": "顯示更多",
-    "nt.list": "全部新聞 {p0} 則：偏多 {p1}，偏空 {p2}，中性 {p3}，最後評分 {p4}",
+    "nt.list": "全部新聞（{p0}）",
+    "nt.list_title": "偏多 {p1}，偏空 {p2}，中性 {p3}，最後評分 {p4}",
     "nt.held": "新聞抑制中，暫停進場：{p0}",
     "nt.stopped": "{p0} 停了，最後檢查 {p1}",
     "nt.w2_quotes": "W2 報價停了，最後更新 {p0}",
     "nt.fetch_fail": "{p0} 抓不到資料，連續 {p1} 次",
     "nt.calendar": "事件行事曆讀不到，重大事件前可能不會暫停",
-    "nt.w2_basis": "漲 {p0} 檔，跌 {p1} 檔，需 {p2} 檔同向",
-    "nt.w4_basis": "外資期貨單日",
+    "nt.w2_basis": "漲 {p0} 跌 {p1}，需 {p2} 檔同向",
+    "nt.w4_basis": "外資期貨",
     "nt.not_scored": "今晚還沒評分",
     "nt.gap": "還差 {p0} 才投票",
     "nt.degraded": "有 {p0} 個新聞來源抓不到",
     "nt.no_state": "找不到狀態檔，無法確認是否在跑",
     "nt.impact": "影響{p0}",
-    "nt.closed": "另外 {p0} 檔目前沒有新報價",
-    "nt.px": "{p0}，30 分 K",
+    "nt.closed": "另外 {p0} 檔無新報價",
+    "nt.px": "{p0}",
     "nt.senti": "情緒",
-    "nt.band": "灰帶（±{p0}）以內不投票",
+    "nt.band": "灰帶不投票",
     "nt.clipped": "，超出畫面上緣或下緣",
     "filter.all": "全部",
     "news.missing_log": "找不到新聞紀錄的位置：請確認 settings.yaml 的 news 區段，或以 --news-log 指定",
@@ -1173,17 +1163,17 @@ const I18N = {
     "mb.trend.down": "偏空",
     "mb.trend.mixed": "分歧",
     "mb.trend.unknown": "資料不足",
-    "mb.trend_line": "價 {p0}，MA20 {p1}，MA60 {p2}（距 MA60 {p3}%）",
-    "mb.trend_line20": "價 {p0}，MA20 {p1}（距 MA20 {p2}%）",
+    "mb.trend_line": "價 {p0}，MA20 {p1}，MA60 {p2}",
+    "mb.trend_line20": "價 {p0}，MA20 {p1}",
+    "mb.from_ma": "距 {p0} {p1}%",
     "mb.trend_hint": "描述過去數週的位置，不是短線預測",
-    "mb.ma20_only": "只有 {p0} 個連續交易日：MA60 需 60 個，暫以 MA20 判斷",
-    "mb.need_days": "需要至少 20 個連續交易日（現有 {p0}）",
+    "mb.ma20_only": "資料 {p0} 天，暫用 MA20",
+    "mb.need_days": "資料不足 20 天（{p0}）",
     "mb.risk": "波動風險",
     "mb.risk.high": "偏高",
     "mb.risk.normal": "正常",
     "mb.risk.unknown": "未知",
-    "mb.risk_hint": "影響部位大小，不決定方向",
-    "mb.risk_hint_high": "多空兩邊都宜縮小部位",
+    "mb.risk_hint_high": "多空都宜縮小部位",
     "mb.r.atr": "ATR 為近 20 日平均的 {p0} 倍",
     "mb.r.wide_day": "{p0} 振幅為 ATR 的 {p1} 倍",
     "mb.r.event_now": "本盤事件：{p0}",
@@ -1191,8 +1181,7 @@ const I18N = {
     "mb.r.w2_fire": "W2 跨市場警報 {p0} 分鐘前",
     "mb.r.w2_fire_what": "W2 跨市場警報 {p0} 分鐘前：{p1}",
     "mb.atr_now": "ATR 比 {p0}",
-    "mb.atr_need": "ATR 比需要 35 個完整交易日",
-    "mb.ctx_hint": "權重 0，只看是否與背景同向",
+    "mb.atr_need": "資料不足 35 天",
     "mb.agree": "同向",
     "mb.disagree": "反向",
     "mb.no_side": "背景未定",
@@ -1246,8 +1235,8 @@ const I18N = {
     "wf.no_runs_title": "舊版橋接不記錄每次執行",
     "wf.host": "主機",
     "drv.empty": "今晚尚無偏多或偏空的新聞",
-    "drv.up": "今晚推多的新聞",
-    "drv.down": "今晚壓空的新聞",
+    "drv.up": "推多",
+    "drv.down": "壓空",
     "news.no_runs": "尚無評分紀錄",
     "news.no_symbol": "無價格資料",
     "chips.no_rows": "尚無 W4 逐日紀錄",
@@ -1258,17 +1247,16 @@ const I18N = {
     "chips.src_state": "狀態檔",
     "chips.src_log": "日誌回補",
     "chips.src_web": "官網回補",
-    "chips.q_px": "台指：漲還是跌？",
-    "chips.u_px": "日盤 K 線・點",
-    "chips.q_fut": "外資期貨：進場還是出場？",
-    "chips.u_fut": "每日未平倉變化（ΔOI）・口",
-    "chips.q_eq": "外資現貨：買超還是賣超？",
-    "chips.u_eq": "每日買賣超・億元",
+    "chips.q_px": "台指",
+    "chips.u_px": "日盤",
+    "chips.q_fut": "外資期貨",
+    "chips.u_fut": "每日 ΔOI，口",
+    "chips.q_eq": "外資現貨",
+    "chips.u_eq": "每日買賣超，億元",
     "chips.ma5": "5日均",
-    "chips.key_vote": "W4 投多／空",
-    "chips.key_hedge": "避險（期現背離，不投）",
+    "chips.key_vote": "投票",
+    "chips.key_hedge": "避險不投",
     "chips.key_settle": "結算日",
-    "chips.key_ma": "實線＝近 5 日平均",
     "th.tx_close": "台指收",
     "th.doi_lots": "ΔOI（口）",
     "th.ma5_lots": "5日均（口）",
@@ -1284,8 +1272,6 @@ const I18N = {
     "chips.day_prefix": "當日 ",
     "chips.no_w4_day": "這天沒有 W4 紀錄",
     "chips.settle_note": "結算日：到期契約退出，ΔOI 會機械性跳動",
-    "tile.last": "最新價",
-    "tile.trades_win": "交易數 / 勝率",
     "dec.empty": "尚無決策紀錄",
     "log.file_prefix": "檔案：",
     "log.last_open": "（最後 ",
@@ -1298,7 +1284,6 @@ const I18N = {
     "rg.confirm": "確認進度",
     "rg.switch": "多空切換",
     "rg.keeps": "目前部位照常交易",
-    "rg.can_switch": "可切換",
     "rg.latest": "最近判斷",
     "rg.manual_prefix": "手動指定：",
     "feat.atr": "ATR 比 ",
@@ -1309,7 +1294,6 @@ const I18N = {
     "feat.news": "新聞 ",
     "feat.on": "啟用",
     "feat.off": "未啟用",
-    "rg.flags_ok": "監控檢查：無異常",
     "rg.no": "否",
     "th.eff": "有效盤勢",
     "th.raw": "原始",
@@ -1322,8 +1306,6 @@ const I18N = {
     "rg.no_rows": "尚無紀錄",
     "rg.note": "與每日監控相同的檢查規則",
     "pnl.filtering": "篩選中",
-    "pnl.since_title": "自本次部署起：只含這次部署的 session.json，重新部署後從零開始",
-    "pnl.since": "自本次部署起",
     "pnl.sim": "模擬 ",
     "pnl.day_open": "（該交易日 ",
     "pnl.real_title": "只計入進出場皆有實際成交價的交易（real）",
@@ -1331,8 +1313,8 @@ const I18N = {
     "pnl.est_title": "含估算＝缺一邊成交價時以模擬價代替（實單累計磚的算法）",
     "pnl.est": "含估算 ",
     "pnl.excluded_title": "估算、不可信、缺成交價的實單交易不畫在實單線上",
-    "pnl.no_real": "無可確認成交價的實單",
     "pnl.mkt_title": "左軸 K 棒：每交易日一根，夜盤 15:00 開盤到隔日日盤 13:45 收盤，與損益同一個交易日。漲跌＝收盤對前一交易日收盤；前一交易日沒有報價時不顯示",
+    "pnl.no_real": "無可確認成交價的實單",
     "pnl.chg_na": "漲跌 —",
     "pnl.intraday": "（盤中）",
     "mark.long": "多 ",
@@ -1347,7 +1329,7 @@ const I18N = {
     "wd.5": "五",
     "wd.6": "六",
     "regime.pause_title": "翻轉次數過多，暫停切換多空方向：目前部位照常交易，轉為盤整（空手）仍會套用。還鎖定 {p0} 夜。",
-    "pos.size": "{p0} {p1} 口 @ {p2}",
+    "pos.size": "{p0} {p1} 口 @ {p2}",
     "req.checking": "切換{p0}：檢查帳戶持倉中…",
     "req.no_reply": "切換{p0}：機器人未回覆檢查結果",
     "req.switched": "已切換為{p0}",
@@ -1398,26 +1380,26 @@ const I18N = {
     "pulse.momentum": "近 {p0} 輪 ",
     "w2.fetch_fail": "抓取失敗 {p0} 檔",
     "w2.age": "，報價 {p0}",
-    "w2.th_fresh": "警報 ±{p0}，投票 ±{p1}",
-    "w4.net": "淨未平倉（{p0}）",
+    "w4.net": "淨未平倉",
     "wf.host_foreign": "資料主機：{p0}（不是本機）",
     "wf.fail_n": "（失敗 {p0}）",
     "drv.weight": "剩餘權重 {p0}%",
-    "drv.meta": " {p0}，{p1}，原始 {p2}",
-    "chips.window": "近 {p0} 日累計（到 {p1}）",
+    "drv.meta": "{p0} {p1}",
+    "drv.raw": "原始分數 {p0}",
+    "chips.window": "近 {p0} 日",
     "chips.trend_note": "{p0} 個交易日（{p1}）・{p2} 根日 K（{p3}）・{p4} 起",
-    "chips.key_band_fut": "灰帶＝±{p0} 口內，太弱不投票",
-    "chips.key_strong": "虛線＝±{p0} 口，強訊號",
-    "chips.key_band_eq": "灰帶＝±{p0} 億內，不算確認",
-    "detail.tf": "・{p0} 分 K 策略",
-    "rg.next": "下一盤計畫{p0}",
-    "rg.streak": "連續 {p0} 夜・最近原始判斷：{p1}",
+    "chips.key_band_fut": "±{p0} 內不投票",
+    "chips.key_strong": "±{p0} 強訊號",
+    "chips.key_band_eq": "±{p0} 內不算確認",
+    "detail.tf": "，{p0} 分 K",
+    "rg.next": "下一盤",
+    "rg.streak": "連續 {p0} 夜",
+    "rg.raw": "最近原始判斷：",
     "rg.lock_left": "還鎖定 {p0} 夜（至第 {p1} 夜，目前第 {p2} 夜）",
     "pnl.day": "{p0} 交易日",
-    "pnl.cum_to": "累計至 {p0}",
     "pnl.day_n": "，{p0} 筆）",
     "pnl.excluded": "未計入實單線：估算 {p0}・不可信 {p1}・缺價 {p2}",
-    "pnl.close": "收 {p0} ",
+    "pnl.close": "{p0} ",
     "app.title": "機器人監控",
     "nav.bots": "機器人",
     "nav.news": "新聞訊號",
@@ -1435,12 +1417,12 @@ const I18N = {
     "hero.today_net": "實單本交易日淨損益",
     "hero.today_gross": "實單本交易日損益",
     "hero.today_sim": "模擬本交易日損益",
-    "hero.sim_note": "所有機器人的模擬成交加總，不是真錢",
+    "hero.sim_note": "全部機器人加總，不是真錢",
     "hero.record": "{p0} 勝 {p1} 負",
     "hero.none_closed": "本交易日還沒有平倉",
     "hero.gross": "扣成本前",
     "hero.cost_title": "估計成本每口來回 {p0}，不是券商實際手續費與稅",
-    "hero.open_part": "部位還沒全平，已平掉的部分尚未計入",
+    "hero.open_part": "部位未平，部分損益未計入",
     "hero.est_out": "另有 {p0} 筆缺實際成交價，未計入",
     "hero.unreal_title": "實單機器人持倉的未實現損益合計",
     "hero.paper_book": "模擬帳本，不是券商部位",
@@ -1452,44 +1434,44 @@ const I18N = {
     "water.lead": "水位是這個交易日的損益，和近期最大的一天相比",
     "water.acct": "水位是可用餘額佔帳戶權益的比例",
     "issue.book_old": "帳本讀取失敗，部位和損益停在 {p0}",
-    "rb.all_time": "全期累計",
+    "rb.all_time": "全期淨損益（估）",
     "rb.record": "{p0} 筆，{p1} 勝 {p2} 負",
     "col.day_any": "本交易日",
-    "col.cum_title": "實單機器人是實際成交，未扣手續費及期交稅；下面小字是模擬",
+    "col.cum_title": "實單機器人是實際成交，未扣手續費及期交稅；切到「模擬」時全部顯示模擬",
     "fleet.sect_real": "實單 {p0} 個",
     "fleet.sect_paper": "模擬 {p0} 個",
     "fleet.n_trades": "{p0} 筆",
-    "fp.day_net": "每日淨損益（已扣估計成本，每口來回 {p0}）",
+    "fp.day_net": "每日淨損益",
     "fp.day_gross": "每日損益（未扣手續費及期交稅）",
-    "fp.day_sim": "每日損益（模擬，自本次部署起）",
+    "fp.day_sim": "每日模擬損益",
+    "fp.day_sim_title": "自本次部署起，未扣費用",
     "fp.cum": "累計",
     "fp.custom": "目前畫面",
     "fp.days": "賺 {p0} 天，賠 {p1} 天",
     "fp.from_peak": "離最高點",
     "fp.at_peak": "累計在最高點",
-    "fleet.show_retired": "顯示已停用的機器人",
-    "fleet.real_only": "只看實單機器人",
+    "fleet.show_retired": "含已停用",
+    "fleet.real_only": "只看實單",
     "fleet.paper_hidden": "（已隱藏 {p0} 個模擬）",
-    "fleet.hint": "紅色是賺，綠色是賠",
     "col.status": "狀態",
     "col.day_title": "自最近一次夜盤開盤（15:00）起",
     "w2.title": "W2 跨市場報價",
     "w2.note": "漲跌幅對前收。實線是警報門檻，點線是投票門檻",
     "chips.title": "外資籌碼",
     "th.price": "價格",
-    "chips.table_sum": "逐日數字（表格）",
+    "chips.table_sum": "逐日數字",
     "news.f_bull_strong": "強烈偏多（≥ +0.7）",
     "news.f_bull": "偏多（> 0）",
     "news.f_flat": "中性（0）",
     "news.f_bear": "偏空（< 0）",
     "news.f_bear_strong": "強烈偏空（≤ −0.7）",
     "news.show_neutral": "顯示中性",
-    "news.list_note": "W3 RSS 新聞評分（Gemini）。分數＝方向 × 信心，紅＝偏多、綠＝偏空。依評分輪次分組；盤別＝該則新聞投票的目標夜盤。",
+    "news.list_note": "紅偏多、綠偏空；依評分輪次分組",
     "th.news": "新聞",
     "wf.h24_title": "近 24 小時的執行次數（失敗次數）",
     "wf.result": "最後結果",
     "wf.note": "資料來源：橋接目錄的 runs/<W>.jsonl（新版橋接每次執行都會記錄），沒有時改讀各橋接自己的狀態檔。 停滯＝錯過排程；W2 只在 08:00–05:00 執行。僅供顯示，不影響投票。",
-    "detail.back": "← 返回總覽",
+    "detail.back": "← 總覽",
     "ctrl.gui": "GUI 機器人，請在程式中操作",
     "ctrl.stop": "停止機器人",
     "detail.regime": "盤勢切換",
@@ -1499,14 +1481,15 @@ const I18N = {
     "iv.15": "15分",
     "iv.30": "30分",
     "iv.60": "60分",
-    "detail.legend": "▲ 進場　▼ 出場（時間為台北時間）　往左拖曳載入更早的 K 線",
-    "detail.band": "底部色帶＝盤勢：",
+    "detail.legend": "▲ 進場　▼ 出場",
+    "detail.legend_title": "時間為台北時間；往左拖曳載入更早的 K 線",
+    "detail.band": "盤勢",
     "detail.loading": "載入中…",
     "detail.no_bars": "沒有 K 線資料",
-    "detail.pnl_title": "損益走勢（每交易日累計）",
+    "detail.pnl_title": "損益走勢",
     "pnl.mkt_title_bot": "左軸：此機器人商品每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
-    "detail.pnl_hint": "點選任一點只看該交易日的交易",
-    "detail.equity": "累計已實現損益",
+    "detail.pnl_hint": "自本次部署起，每交易日累計；點選任一點只看該交易日的交易",
+    "detail.equity": "逐筆累計（模擬）",
     "tab.trades": "交易紀錄",
     "tab.decisions": "決策紀錄",
     "tab.log": "日誌",
@@ -1539,7 +1522,7 @@ const I18N = {
     "acct.updated": "Updated {p0}",
     "acct.stale": "Stale",
     "acct.unavailable": "Unavailable",
-    "rb.title": "Real broker book (account)",
+    "rb.title": "Real account book",
     "rb.mode": "Book mode",
     "rb.net_now": "Account net",
     "rb.avg": "Avg",
@@ -1680,10 +1663,9 @@ const I18N = {
     "real.no_trusted": "No trusted price",
     "real.fees": "Before fees and futures transaction tax",
     "th.real_pnl": "Real P&L",
-    "tile.real_pnl": "Real P&L, cumulative (before fees & tax)",
+    "tile.real_pnl": "Real P&L, cumulative",
     "col.day_real": "Trading day, real",
-    "tile.slip": "Slippage (real − sim)",
-    "tile.real_note": "Real-order note",
+    "tile.slip": "Slippage",
     "trade.est": " est.",
     "trade.unreliable": "Unreliable",
     "trade.no_price": "No fill price",
@@ -1719,10 +1701,8 @@ const I18N = {
     "chips.diverge": "Futures and cash diverge",
     "chips.hedge_tail": "Usually a hedge",
     "chips.fut_in": "Futures inflow only",
-    "chips.spot_quiet": "Cash did not follow",
     "chips.fut_out": "Futures outflow only",
     "chips.eq_in": "Cash net-buy only",
-    "chips.fut_quiet": "Futures did not follow",
     "chips.eq_out": "Cash net-sell only",
     "chips.quiet": "No clear flow",
     "chips.inflow": "Inflow",
@@ -1752,9 +1732,9 @@ const I18N = {
     "toast.sent": "Sent",
     "toast.failed": "The action failed",
     "toast.offline": "Can't reach the monitor",
-    "header.host_prefix": "Host: ",
     "header.dashboard": "Dashboard {p0}",
     "header.started": "started {p0}",
+    "header.drift": "Versions differ",
     "header.portfolio": "Portfolio {p0}",
     "header.capital_api": "Capital API {p0}",
     "mkt.degraded": "Session clock unavailable (holiday calendar error)",
@@ -1777,35 +1757,35 @@ const I18N = {
     "col.bot": "Bot",
     "col.unreal": "Unrealized",
     "col.win": "Win rate",
-    "col.heartbeat": "Heartbeat",
     "fleet.read_fail": "Could not read bot data",
-    "nt.advisory": "Risk and backdrop are advisory, they place no orders",
+    "nt.advisory": "Advisory, places no orders",
     "nt.used_by": "Regime bots with news enabled use these at classification",
     "nt.basis": "Based on",
     "nt.vote": "Vote",
     "nt.versus": "Versus backdrop",
-    "nt.checked": "Last check",
+    "nt.checked": "Checked",
     "nt.sec_news": "News sentiment",
     "nt.ghost": "Compare with price momentum",
     "nt.ghost_title": "The grey dashed line puts price changes through the same decay. If sentiment hugs it, the news only describes a move that already happened",
     "nt.more": "Show more",
-    "nt.list": "All {p0} articles: {p1} bullish, {p2} bearish, {p3} neutral, last scored {p4}",
+    "nt.list": "All news ({p0})",
+    "nt.list_title": "{p1} bullish, {p2} bearish, {p3} neutral, last scored {p4}",
     "nt.held": "News is holding back entries: {p0}",
     "nt.stopped": "{p0} has stopped, last check {p1}",
     "nt.w2_quotes": "W2 quotes have stopped, last update {p0}",
     "nt.fetch_fail": "{p0} cannot fetch its data, {p1} times in a row",
     "nt.calendar": "The event calendar cannot be read; bots may not pause before a major event",
-    "nt.w2_basis": "{p0} up, {p1} down, {p2} needed the same way",
-    "nt.w4_basis": "Foreign futures, one day",
+    "nt.w2_basis": "{p0} up, {p1} down, needs {p2}",
+    "nt.w4_basis": "Foreign futures",
     "nt.not_scored": "Not scored yet tonight",
     "nt.gap": "{p0} short of a vote",
     "nt.degraded": "{p0} news feeds could not be fetched",
     "nt.no_state": "No state file, so it cannot be confirmed as running",
     "nt.impact": "{p0} impact",
     "nt.closed": "{p0} more without a new quote",
-    "nt.px": "{p0}, 30-minute candles",
+    "nt.px": "{p0}",
     "nt.senti": "Sentiment",
-    "nt.band": "No vote inside the grey band (±{p0})",
+    "nt.band": "no vote in the grey band",
     "nt.clipped": ", beyond the edge of the chart",
     "filter.all": "All",
     "news.missing_log": "News log path not found: check the news section of settings.yaml, or pass --news-log",
@@ -1830,17 +1810,17 @@ const I18N = {
     "mb.trend.down": "Bearish",
     "mb.trend.mixed": "Mixed",
     "mb.trend.unknown": "Not enough data",
-    "mb.trend_line": "Price {p0}, MA20 {p1}, MA60 {p2} ({p3}% from MA60)",
-    "mb.trend_line20": "Price {p0}, MA20 {p1} ({p2}% from MA20)",
+    "mb.trend_line": "Price {p0}, MA20 {p1}, MA60 {p2}",
+    "mb.trend_line20": "Price {p0}, MA20 {p1}",
+    "mb.from_ma": "vs {p0} {p1}%",
     "mb.trend_hint": "Where the market has been over weeks, not a short-term forecast",
-    "mb.ma20_only": "Only {p0} unbroken trading days: MA60 needs 60, so MA20 is used for now",
-    "mb.need_days": "Needs at least 20 unbroken trading days (have {p0})",
+    "mb.ma20_only": "{p0} days of data, using MA20",
+    "mb.need_days": "Under 20 days of data ({p0})",
     "mb.risk": "Volatility risk",
     "mb.risk.high": "High",
     "mb.risk.normal": "Normal",
     "mb.risk.unknown": "Unknown",
-    "mb.risk_hint": "Affects size, not direction",
-    "mb.risk_hint_high": "Smaller size is prudent on both sides",
+    "mb.risk_hint_high": "Size down on either side",
     "mb.r.atr": "ATR is {p0}x its 20-day average",
     "mb.r.wide_day": "{p0} range was {p1}x ATR",
     "mb.r.event_now": "Event this session: {p0}",
@@ -1848,8 +1828,7 @@ const I18N = {
     "mb.r.w2_fire": "W2 cross-market alert {p0} min ago",
     "mb.r.w2_fire_what": "W2 cross-market alert {p0} min ago: {p1}",
     "mb.atr_now": "ATR ratio {p0}",
-    "mb.atr_need": "ATR ratio needs 35 complete trading days",
-    "mb.ctx_hint": "Weight 0: only whether each agrees with the backdrop",
+    "mb.atr_need": "Under 35 days of data",
     "mb.agree": "Agrees",
     "mb.disagree": "Disagrees",
     "mb.no_side": "No backdrop",
@@ -1903,8 +1882,8 @@ const I18N = {
     "wf.no_runs_title": "The older bridge does not record each run",
     "wf.host": "Host",
     "drv.empty": "No bullish or bearish articles tonight yet",
-    "drv.up": "Pushing up tonight",
-    "drv.down": "Pushing down tonight",
+    "drv.up": "Pushing up",
+    "drv.down": "Pushing down",
     "news.no_runs": "No scoring history yet",
     "news.no_symbol": "no price data",
     "chips.no_rows": "No W4 day-by-day history yet",
@@ -1915,17 +1894,16 @@ const I18N = {
     "chips.src_state": "state file",
     "chips.src_log": "log backfill",
     "chips.src_web": "official backfill",
-    "chips.q_px": "TX: up or down?",
-    "chips.u_px": "Day-session candles · points",
-    "chips.q_fut": "Foreign futures: in or out?",
-    "chips.u_fut": "Daily OI change (ΔOI) · lots",
-    "chips.q_eq": "Foreign cash: net buy or net sell?",
-    "chips.u_eq": "Daily net buy/sell · NT$100m",
+    "chips.q_px": "TX",
+    "chips.u_px": "Day session",
+    "chips.q_fut": "Foreign futures",
+    "chips.u_fut": "Daily ΔOI, lots",
+    "chips.q_eq": "Foreign cash",
+    "chips.u_eq": "Daily net, NT$100m",
     "chips.ma5": "5-day avg",
-    "chips.key_vote": "W4 vote long/short",
-    "chips.key_hedge": "Hedge (futures vs cash diverge, no vote)",
-    "chips.key_settle": "Settlement day",
-    "chips.key_ma": "Solid = 5-day average",
+    "chips.key_vote": "Vote",
+    "chips.key_hedge": "Hedge, no vote",
+    "chips.key_settle": "Settlement",
     "th.tx_close": "TX close",
     "th.doi_lots": "ΔOI (lots)",
     "th.ma5_lots": "5-day avg (lots)",
@@ -1941,8 +1919,6 @@ const I18N = {
     "chips.day_prefix": "Day ",
     "chips.no_w4_day": "No W4 record for this day",
     "chips.settle_note": "Settlement day: expiring contracts drop out, so ΔOI jumps mechanically",
-    "tile.last": "Last price",
-    "tile.trades_win": "Trades / win rate",
     "dec.empty": "No decisions yet",
     "log.file_prefix": "File: ",
     "log.last_open": " (last ",
@@ -1955,7 +1931,6 @@ const I18N = {
     "rg.confirm": "Confirmation",
     "rg.switch": "Long/short switch",
     "rg.keeps": "The open position keeps trading",
-    "rg.can_switch": "Switches allowed",
     "rg.latest": "Latest read",
     "rg.manual_prefix": "Manual: ",
     "feat.atr": "ATR ratio ",
@@ -1966,7 +1941,6 @@ const I18N = {
     "feat.news": "News ",
     "feat.on": "On",
     "feat.off": "Off",
-    "rg.flags_ok": "Monitor checks: nothing unusual",
     "rg.no": "No",
     "th.eff": "Effective regime",
     "th.raw": "Raw",
@@ -1979,8 +1953,6 @@ const I18N = {
     "rg.no_rows": "No records yet",
     "rg.note": "Same checks as the daily monitor",
     "pnl.filtering": "Filtered",
-    "pnl.since_title": "Since this deploy: only this deploy's session.json; a redeploy starts from zero",
-    "pnl.since": "Since this deploy",
     "pnl.sim": "Sim ",
     "pnl.day_open": "(that trading day ",
     "pnl.real_title": "Only trades with an actual fill price on both sides (real)",
@@ -1988,8 +1960,8 @@ const I18N = {
     "pnl.est_title": "Incl. estimated = when one side has no fill price, the sim price stands in (the real-cumulative tile's rule)",
     "pnl.est": "Incl. estimated ",
     "pnl.excluded_title": "Estimated, untrusted, and missing-price real trades are not drawn on the real line",
-    "pnl.no_real": "No real fill with a confirmable price",
     "pnl.mkt_title": "Left-axis candles: one per trading day, night open 15:00 through the next day-session close 13:45, the same trading day as P&L. Change = close versus the previous trading day's close; hidden when that close is missing",
+    "pnl.no_real": "No real fill with a confirmable price",
     "pnl.chg_na": "Change —",
     "pnl.intraday": "(session open)",
     "mark.long": "Long ",
@@ -2004,7 +1976,7 @@ const I18N = {
     "wd.5": "Fri",
     "wd.6": "Sat",
     "regime.pause_title": "Too many flips, so long/short switches are paused: the open position keeps trading, and a move to range (flat) still applies. Locked for {p0} more nights.",
-    "pos.size": "{p0} {p1} lot(s) @ {p2}",
+    "pos.size": "{p0} {p1} lot(s) @ {p2}",
     "req.checking": "Switching to {p0}: checking account positions…",
     "req.no_reply": "Switching to {p0}: the bot did not answer the check",
     "req.switched": "Switched to {p0}",
@@ -2055,26 +2027,26 @@ const I18N = {
     "pulse.momentum": "Last {p0} rounds ",
     "w2.fetch_fail": "Fetch failed for {p0} symbols",
     "w2.age": ", quote {p0}",
-    "w2.th_fresh": "Alert ±{p0}, vote ±{p1}",
-    "w4.net": "Net OI ({p0})",
+    "w4.net": "Net OI",
     "wf.host_foreign": "Data host: {p0} (not this machine)",
     "wf.fail_n": " (failed {p0})",
     "drv.weight": "Weight remaining {p0}%",
-    "drv.meta": " {p0}, {p1}, raw {p2}",
-    "chips.window": "Last {p0} days (through {p1})",
+    "drv.meta": "{p0} {p1}",
+    "drv.raw": "Raw score {p0}",
+    "chips.window": "Last {p0} days",
     "chips.trend_note": "{p0} trading days ({p1}) · {p2} daily candles ({p3}) · since {p4}",
-    "chips.key_band_fut": "Grey band = within ±{p0} lots, too weak to vote",
-    "chips.key_strong": "Dashed = ±{p0} lots, strong signal",
-    "chips.key_band_eq": "Grey band = within ±{p0} ×100m, not a confirmation",
-    "detail.tf": " · {p0}-min strategy",
-    "rg.next": "Plan for the next session{p0}",
-    "rg.streak": "{p0} nights in a row · latest raw read: {p1}",
+    "chips.key_band_fut": "No vote within ±{p0}",
+    "chips.key_strong": "±{p0} strong",
+    "chips.key_band_eq": "Within ±{p0}: not confirmed",
+    "detail.tf": ", {p0} min",
+    "rg.next": "Next session",
+    "rg.streak": "{p0} nights in a row",
+    "rg.raw": "Latest raw read: ",
     "rg.lock_left": "Locked for {p0} more nights (until night {p1}, now night {p2})",
     "pnl.day": "{p0} trading day",
-    "pnl.cum_to": "Cumulative to {p0}",
     "pnl.day_n": ", {p0})",
     "pnl.excluded": "Not on the real line: estimated {p0} · untrusted {p1} · no price {p2}",
-    "pnl.close": "Close {p0} ",
+    "pnl.close": "{p0} ",
     "app.title": "Bot monitor",
     "nav.bots": "Bots",
     "nav.news": "News signals",
@@ -2092,12 +2064,12 @@ const I18N = {
     "hero.today_net": "Real net P&L, trading day",
     "hero.today_gross": "Real P&L, trading day",
     "hero.today_sim": "Paper P&L, trading day",
-    "hero.sim_note": "Every bot's simulated fills added up, not real money",
+    "hero.sim_note": "All bots added up, not real money",
     "hero.record": "{p0} won, {p1} lost",
     "hero.none_closed": "Nothing closed yet this trading day",
     "hero.gross": "Before costs",
     "hero.cost_title": "Estimated cost of {p0} per lot round trip, not the broker's actual fees and tax",
-    "hero.open_part": "Position still open; parts already closed are not counted yet",
+    "hero.open_part": "Position still open, part not counted",
     "hero.est_out": "{p0} more without an actual fill price, not counted",
     "hero.unreal_title": "Unrealized P&L of the real-order bots' open positions, summed",
     "hero.paper_book": "Paper book, not a broker position",
@@ -2109,44 +2081,44 @@ const I18N = {
     "water.lead": "Water level: this trading day's P&L against the biggest recent day",
     "water.acct": "Water level: available margin as a share of equity",
     "issue.book_old": "Account book could not be read; position and P&L are from {p0}",
-    "rb.all_time": "All-time",
+    "rb.all_time": "All-time net (est.)",
     "rb.record": "{p0} trades, {p1} won, {p2} lost",
     "col.day_any": "Trading day",
-    "col.cum_title": "Real-order bots: actual fills before fees and tax; the small line is simulated",
+    "col.cum_title": "Real-order bots: actual fills before fees and tax; on Paper every row is simulated",
     "fleet.sect_real": "Real, {p0} bots",
     "fleet.sect_paper": "Paper, {p0} bots",
     "fleet.n_trades": "{p0} trades",
-    "fp.day_net": "Net P&L per day (after an estimated {p0} per lot round trip)",
+    "fp.day_net": "Net P&L per day",
     "fp.day_gross": "P&L per day (before fees and tax)",
-    "fp.day_sim": "P&L per day (paper, since this deploy)",
+    "fp.day_sim": "Paper P&L per day",
+    "fp.day_sim_title": "Since this deploy, before costs",
     "fp.cum": "Total",
     "fp.custom": "Current view",
     "fp.days": "{p0} up days, {p1} down days",
     "fp.from_peak": "Below peak",
     "fp.at_peak": "Total is at its peak",
-    "fleet.show_retired": "Show retired bots",
-    "fleet.real_only": "Real-order bots only",
+    "fleet.show_retired": "Include retired",
+    "fleet.real_only": "Real only",
     "fleet.paper_hidden": "({p0} paper hidden)",
-    "fleet.hint": "Red is profit, green is loss",
     "col.status": "Status",
     "col.day_title": "Since the latest night-session open (15:00)",
     "w2.title": "W2 cross-market quotes",
     "w2.note": "Move versus the previous close. Solid line is the alert threshold, dotted the vote threshold",
     "chips.title": "Foreign positioning",
     "th.price": "Price",
-    "chips.table_sum": "Day-by-day numbers (table)",
+    "chips.table_sum": "Day by day",
     "news.f_bull_strong": "Strongly bullish (≥ +0.7)",
     "news.f_bull": "Bullish (> 0)",
     "news.f_flat": "Neutral (0)",
     "news.f_bear": "Bearish (< 0)",
     "news.f_bear_strong": "Strongly bearish (≤ −0.7)",
     "news.show_neutral": "Show neutral",
-    "news.list_note": "W3 RSS scores (Gemini). Score = direction × confidence, red = bullish, green = bearish. Grouped by scoring round; session = the night session that article votes for.",
+    "news.list_note": "Red bullish, green bearish; grouped by scoring round",
     "th.news": "Headline",
     "wf.h24_title": "Runs in the last 24 hours (failures)",
     "wf.result": "Last result",
     "wf.note": "Source: the bridge directory's runs/<W>.jsonl (a current bridge records every run); otherwise each bridge's own state file. Stale = a missed schedule; W2 runs only from 08:00 to 05:00. Display only; it does not affect votes.",
-    "detail.back": "← Back to fleet",
+    "detail.back": "← Fleet",
     "ctrl.gui": "GUI bot — operate it in the program",
     "ctrl.stop": "Stop bot",
     "detail.regime": "Regime switching",
@@ -2156,14 +2128,15 @@ const I18N = {
     "iv.15": "15m",
     "iv.30": "30m",
     "iv.60": "60m",
-    "detail.legend": "▲ entry　▼ exit (Taipei time)　drag left for earlier candles",
-    "detail.band": "Band along the bottom = regime:",
+    "detail.legend": "▲ entry　▼ exit",
+    "detail.legend_title": "Taipei time; drag left for earlier candles",
+    "detail.band": "Regime",
     "detail.loading": "Loading…",
     "detail.no_bars": "No candle data",
-    "detail.pnl_title": "P&L (cumulative by trading day)",
+    "detail.pnl_title": "P&L",
     "pnl.mkt_title_bot": "Left axis: one candle of this bot's product per trading day (night open through the next day-session close, the same trading day as P&L)",
-    "detail.pnl_hint": "Select a point to list only that trading day's trades",
-    "detail.equity": "Cumulative realized P&L",
+    "detail.pnl_hint": "Since this deploy, cumulative by trading day; select a point to list only that day's trades",
+    "detail.equity": "By trade, cumulative (sim)",
     "tab.trades": "Trades",
     "tab.decisions": "Decisions",
     "tab.log": "Log",
@@ -2426,6 +2399,11 @@ function staleBadge(b) {
 }
 // 損益 is the broker's simulated P&L, so the row shows the simulated price it
 // came from; a confirmed real fill that differs is shown underneath.
+// This year's trades drop the year.
+function tradeAt(dt, fleet) {
+  const at = String(dt || "").slice(0, 16), year = String((fleet && fleet.now) || "").slice(0, 4);
+  return year && at.startsWith(year + "-") ? at.slice(5) : at;
+}
 function priceCell(sim, real) {
   if (!real || real === sim) return fmtInt(sim);
   return el("span", null, fmtInt(sim), el("div", { class: "sub" }, t("price.real_prefix") + fmtInt(real)));
@@ -2481,23 +2459,24 @@ function realDayCell(r) {
   return el("span", { title: t("real.day_title", {p0: r.trades_today_real}) },
     money(r.pnl_today_real));
 }
-function realTiles(r) {
-  if (!r) return [];
-  const excluded = r.unreliable + r.missing;
-  const parts = [];
-  if (r.unreliable) parts.push(t("real.bad_price", {p0: r.unreliable, p1: r.trusted_from}));
-  if (r.missing) parts.push(t("real.missing_n", {p0: r.missing}));
-  const note = excluded ? t("real.excluded_note", {p0: parts.join(t("sep.list"))}) : t("real.fees");
-  if (!r.trades) return [tile(t("th.real_pnl"), el("div", null, el("span", { class: "muted" }, t("real.no_trusted")), el("div", { class: "sub" }, note)))];
+// The money a bot is making now leads: real for a bot on real orders, simulated
+// otherwise. The other record sits under it, and fills that cannot be trusted
+// are always said.
+function pnlTiles(b) {
+  const r = b.real, real = !!r && maybeReal(b.trading_mode), counted = !!r && r.trades > 0;
+  const untrusted = !r ? "" : [r.unreliable ? t("real.bad_price", {p0: r.unreliable, p1: r.trusted_from}) : "",
+    r.missing ? t("real.missing_n", {p0: r.missing}) : ""].filter(Boolean).join(t("sep.list"));
+  const note = untrusted ? el("div", { class: "note" }, t("real.excluded_note", {p0: untrusted})) : null;
+  const sim = (v) => [t("pnl.sim"), money(v)], live = (v) => counted ? [t("pnl.real"), money(v)] : [];
+  const realSum = () => el("span", { title: t("real.count_tail", {p0: r.trades, p1: r.estimated ? t("real.est_n", {p0: r.estimated}) : ""}) + "\n" + t("real.fees") },
+    money(r.pnl_total));
+  if (!real) return [tile(t("col.day"), money(b.pnl_today), counted && r.trades_today ? live(r.pnl_today) : null),
+    tile(t("tile.sim_pnl"), money(b.pnl_total), r ? [...live(r.pnl_total), note] : null)];
   return [
-    tile(t("tile.real_pnl"), el("div", null, money(r.pnl_total),
-      el("div", { class: "sub" }, t("real.count_tail", {p0: r.trades, p1: r.estimated ? t("real.est_n", {p0: r.estimated}) : ""})))),
-    tile(t("col.day_real"), el("div", null, money(r.pnl_today),
-      el("div", { class: "sub" }, t("real.n_fills", {p0: r.trades_today})))),
-    tile(t("tile.slip"), el("div", null, money(r.slippage_total),
-      el("div", { class: "sub" }, t("real.slip_sub", {p0: r.sim_pnl_same_trades > 0 ? "+" : "", p1: fmtInt(r.sim_pnl_same_trades)})))),
-    tile(t("tile.real_note"), el("div", { class: "sub" }, t("real.fees") + (excluded ? "；" + note : ""))),
-  ];
+    tile(t("col.day_real"), counted ? el("span", { title: t("real.n_fills", {p0: r.trades_today}) }, money(r.pnl_today)) : "—", sim(b.pnl_today)),
+    tile(t("tile.real_pnl"), counted ? realSum() : el("span", { class: "muted" }, t("real.no_trusted")), [...sim(b.pnl_total), note]),
+    counted ? tile(t("tile.slip"), el("span", { title: t("real.slip_sub", {p0: r.sim_pnl_same_trades > 0 ? "+" : "", p1: fmtInt(r.sim_pnl_same_trades)}) }, money(r.slippage_total))) : null,
+  ].filter(Boolean);
 }
 function tradeRealCell(row) {
   switch (row.real_status) {
@@ -2623,8 +2602,8 @@ function fmtSigned(v) { return v === null || v === undefined ? "—" : (v > 0 ? 
 const CHIPS_VERDICT = {
   agree_in: ["chips.agree_in", "bias.bull", "up"], agree_out: ["chips.agree_out", "bias.bear", "down"],
   diverge: ["chips.diverge", "chips.hedge_tail", "warn"],
-  fut_in: ["chips.fut_in", "chips.spot_quiet", "none"], fut_out: ["chips.fut_out", "chips.spot_quiet", "none"],
-  eq_in: ["chips.eq_in", "chips.fut_quiet", "none"], eq_out: ["chips.eq_out", "chips.fut_quiet", "none"],
+  fut_in: ["chips.fut_in", "", "none"], fut_out: ["chips.fut_out", "", "none"],
+  eq_in: ["chips.eq_in", "", "none"], eq_out: ["chips.eq_out", "", "none"],
   quiet: ["chips.quiet", "", "none"],
 };
 // NT$ → signed 億 (one decimal under 100 億).
@@ -2803,9 +2782,20 @@ function readFleetPnlRange() {
 }
 function signed(v) { return el("span", { class: v > 0 ? "up" : v < 0 ? "down" : "muted" }, (v > 0 ? "+" : "") + fmtInt(v || 0)); }
 
-function tile(k, v) { return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v)); }
+function tile(k, v, sub) {
+  return el("div", { class: "tile" }, el("div", { class: "k" }, k), el("div", { class: "v" }, v),
+    sub ? el("div", { class: "sub" }, ...[].concat(sub)) : null);
+}
 // Everything that says whether the account may trade: the guard, an order
 // waiting for its fill, a working target.
+// Minutes the account book is behind the page's clock; Infinity when unreadable.
+// It is written as bars close, so it may rest for an hour, and between sessions.
+const BOOK_QUIET_MIN = 60;
+function bookAgeMin(book, now) {
+  const at = (v) => Date.parse(String(v || "").replace(" ", "T"));
+  const age = (at(now) - at(book.updated_at)) / 60000;
+  return Number.isFinite(age) ? age : Infinity;
+}
 function guardChips(b) {
   const g = b.guard || {};
   return [
@@ -3171,7 +3161,6 @@ const App = {
 
   renderHeader() {
     const f = this.fleet;
-    $("host").textContent = f.host ? t("header.host_prefix") + f.host : "";
     const m = f.market, mk = $("market");
     if (m.degraded) { mk.className = "chip s-warn"; mk.textContent = t("mkt.degraded"); }
     else if (m.session === "DAY") { mk.className = "chip s-ok"; mk.textContent = t("mkt.day", {p0: m.closes_at}); }
@@ -3180,7 +3169,6 @@ const App = {
     const rt = $("runtime");
     const text = runtimeHeaderText(f, this.book);
     rt.textContent = text;
-    rt.hidden = !text;
     const dash = f && f.dashboard, book = this.book;
     const drift = !!(dash && book && book.available === true
       && typeof dash.version === "string" && dash.version
@@ -3188,13 +3176,16 @@ const App = {
       && (dash.version !== book.app_version
           || (dash.commit && book.git_commit && dash.commit !== book.git_commit)));
     rt.classList.toggle("drift", drift);
+    $("host").textContent = f.host || "";
+    $("drift").hidden = !drift;
+    $("drift").title = text;
   },
 
   renderUpdated() {
     const u = $("updated");
     if (!this.lastOk) { u.textContent = ""; return; }
     const s = (Date.now() - this.lastOk) / 1000;
-    u.textContent = t("header.updated", {p0: this.fleet.now.slice(11), p1: ago(s)});
+    u.textContent = s > 30 ? t("header.updated", {p0: this.fleet.now.slice(11), p1: ago(s)}) : ago(s);
     u.classList.toggle("stale", s > 30);
   },
 
@@ -3232,9 +3223,9 @@ const App = {
   tradeRow(row) {
     return el("tr", null,
       el("td", { class: row.side === "LONG" ? "up" : "down" }, mapLabel(SIDE, row.side) || row.side),
-      el("td", null, row.entry_dt.slice(0, 16)),
+      el("td", { title: row.entry_dt }, tradeAt(row.entry_dt, this.fleet)),
       el("td", { class: "num" }, priceCell(row.entry_price, row.real_entry_price)),
-      el("td", null, row.exit_dt.slice(0, 16)),
+      el("td", { title: row.exit_dt }, tradeAt(row.exit_dt, this.fleet)),
       el("td", { class: "num" }, row.exit_price ? priceCell(row.exit_price, row.real_exit_price) : "—"),
       el("td", { class: "num" }, money(row.pnl)),
       el("td", { class: "num" }, tradeRealCell(row)),
@@ -3266,7 +3257,7 @@ const App = {
     const sub = r && r.trades_today_real
       ? el("span", { class: "sub" }, t("trades.real_prefix"), money(r.pnl_today_real),
           t("trades.n_paren", {p0: r.trades_today_real}))
-      : el("span", { class: "sub" }, t("trades.no_real"));
+      : r ? el("span", { class: "sub" }, t("trades.no_real")) : null;
     return [head(t("trades.today_n", {p0: n}), sub), ...today.map(row),
       head(t("trades.older")), ...older.map(row)];
   },
@@ -3339,9 +3330,10 @@ const App = {
     } else if (book) {
       const d = book.today || {};
       // A closed trip without a price is unknown, not zero.
-      lead(t("hero.today_net"), money(!d.trades && d.missing ? null : d.net_pnl || 0),
-        line(d.trades ? t("hero.record", {p0: d.wins || 0, p1: d.losses || 0}) : t("hero.none_closed")),
-        d.trades ? el("span", { title: t("hero.cost_title", {p0: book.cost_per_rt_twd}) }, t("hero.gross") + " ", money(d.gross_pnl || 0)) : null,
+      lead(t("hero.today_net"), el("span", { title: d.trades ? [t("hero.record", {p0: d.wins || 0, p1: d.losses || 0}),
+        t("hero.gross") + " " + fmtInt(d.gross_pnl || 0), t("hero.cost_title", {p0: book.cost_per_rt_twd})].join("\n") : "" },
+        money(!d.trades && d.missing ? null : d.net_pnl || 0)),
+        d.trades ? null : line(t("hero.none_closed")),
         book.broker_loss_current ? el("span", null, t("rb.loss") + " ", money(book.broker_loss_today)) : null,
         book.open_episode ? line(t("hero.open_part"), "note") : null,
         d.missing ? line(t("rb.excluded", {p0: d.missing}), "note") : null,
@@ -3361,15 +3353,20 @@ const App = {
     $("h-guard").hidden = !book;
     if (book) {
       const net = book.net_qty;
-      cell("h-net", t("rb.net_now"), el("span", { class: net > 0 ? "up" : net < 0 ? "down" : "" }, signedLots(net)),
+      cell("h-net", t("rb.net_now"), el("span", { class: net > 0 ? "up" : net < 0 ? "down" : "", title: net && book.avg_entry ? t("rb.avg") + " " + fmtInt(book.avg_entry) : "" }, signedLots(net)),
         isRealMode(book.execution_mode) ? null : el("span", { class: "note" }, t("hero.paper_book")),
-        net && book.avg_entry ? line(t("rb.avg") + " " + fmtInt(book.avg_entry)) : null, unreal,
+        unreal,
         net ? drops(Math.min(12, Math.abs(net)), () => net > 0 ? "up" : "down") : null);
       const g = book.guard || {};
       $("h-guard").parentNode.classList.toggle("alarm", !!(g.halted || g.paused));
       const [guard, ...waiting] = guardChips(book);
-      cell("h-guard", t("hero.orders"), guard, ...waiting,
-        line(t("acct.updated", {p0: (book.updated_at || "—").slice(5, 16)}), this.bookFailed ? "note" : ""));
+      // The book's own clock shows only once it is behind while the market is open.
+      const open = !!(this.fleet.market && this.fleet.market.session);
+      const behind = this.bookFailed || (open && bookAgeMin(book, this.fleet.now) > BOOK_QUIET_MIN);
+      const calm = !g.halted && !g.paused && !waiting.length && !behind;
+      $("h-guard").hidden = calm;                  // nothing to say while it runs normally
+      $("h-guard").replaceChildren(...[line(t("hero.orders")), guard, ...waiting,
+        behind ? line(t("acct.updated", {p0: (book.updated_at || "—").slice(5, 16)}), this.bookFailed ? "note" : "") : null].filter(Boolean));
     } else {
       cell("h-net", t("tile.holding"), String(bots.filter((b) => b.position).length), unreal);
     }
@@ -3380,7 +3377,7 @@ const App = {
     cell("h-bots", t("hero.bots"), `${live} / ${bots.length}`,
       stopped ? line(t("hero.stopped", {p0: stopped})) : null,
       bad ? line(t("hero.need_look", {p0: bad}), "note")
-        : !stopped && bots.length && live === bots.length ? line(t("hero.all_ok")) : null,
+        : !issues.length && !stopped && bots.length && live === bots.length ? line(t("hero.all_ok")) : null,
       bots.length <= 24 ? drops(bots.length, (i) => bots[i].state === "STOPPED" ? "empty"
         : ["RUNNING", "LAGGING"].includes(bots[i].state) ? "" : "bad", bots.map((b) => b.bot_name)) : null);
     const box = $("alerts");
@@ -3407,15 +3404,15 @@ const App = {
         held.length ? td(t("col.unreal"), money(total(held, (b) => b.position.unrealized)), "num") : el("td", { class: "none" }),
         day == null ? el("td", { class: "none" }) : td(t("col.day_any"), day, "num"), cum == null ? el("td", { class: "none" }) : td(t("fp.cum"), cum, "num"), el("td", { class: "none" }));
     };
-    const bookReal = this.book && this.book.available && this.book.period;
+    const bookReal = this.book && this.book.available && this.book.period, sim = this.leadBook() === "sim";
+    const simTotals = (rows) => [money(total(rows, (b) => b.pnl_today || 0)), money(total(rows, (b) => b.pnl_total || 0))];
     body.replaceChildren(
       // The account nets its sleeves against each other, so with a book the real
       // rows do not add up to the account: its total is the chart's, not a sum here.
-      ...(real.length ? [section(t("fleet.sect_real", {p0: real.length}), real, null,
-        bookReal ? null : money(real.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0))),
+      ...(real.length ? [section(t("fleet.sect_real", {p0: real.length}), real, ...(sim ? simTotals(real) : [null,
+        bookReal ? null : money(real.reduce((a, b) => a + ((b.real && b.real.pnl_total) || 0), 0))])),
         ...real.map((b) => this.fleetRow(b))] : []),
-      ...(paper.length ? [section(t("fleet.sect_paper", {p0: paper.length}), paper,
-        money(total(paper, (b) => b.pnl_today || 0)), money(total(paper, (b) => b.pnl_total || 0))),
+      ...(paper.length ? [section(t("fleet.sect_paper", {p0: paper.length}), paper, ...simTotals(paper)),
         ...paper.map((b) => this.fleetRow(b))] : []));
   },
 
@@ -3424,16 +3421,17 @@ const App = {
   fleetRow(b) {
     const hb = b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s)
       : (b.state === "STOPPED" ? t("hb.last_prefix") + ago(b.last_activity_age_s) : "—");
-    const rg = b.regime, real = maybeReal(b.trading_mode), r = b.real;
-    const sim = (v) => el("div", { class: "sub" }, t("pnl.sim"), money(v));
+    const rg = b.regime, r = b.real;
+    // Real money while the page shows real money; on 模擬 every row is simulated,
+    // so the two sections add up to the chart's total.
+    const real = maybeReal(b.trading_mode) && this.leadBook() === "real";
     const name = el("div", null,
       b.state === "RUNNING" ? el("span", { class: "dot-ok", role: "img", "aria-label": t("state.running"), title: t("state.running") + " " + hb }) : null,
-      el("a", { class: "name", href: "#bot=" + encodeURIComponent(b.id) }, b.bot_name), " ",
+      el("a", { class: "name", href: "#bot=" + encodeURIComponent(b.id), title: `${b.symbol} ${b.strategy || "—"}` }, b.bot_name), " ",
       b.state === "RUNNING" ? null : el("span", null, chip(b.state), " ", el("span", { class: "sub" }, hb)),
       modeBadge(b.trading_mode), staleBadge(b), lossBadge(b.loss), lossText(b.loss), pendingChip(b.pending),
       b.error ? el("span", { class: "alert", title: b.error }, " " + t("fleet.read_fail")) : null,
       b.inflight_call ? el("span", { class: "sub" }, t("hb.wait", {p0: b.inflight_call})) : null,
-      el("div", { class: "sub trunc", title: b.strategy }, `${b.symbol} ${b.strategy || "—"}`),
       rg ? el("div", { class: "rg-line" }, t("fleet.regime"), rgChip(rg.effective),
         mapLabel(LEG, rg.active_leg) || t("pos.flat"), rg.pause ? el("span", { title: pauseInfo(rg.pause).title }, t("regime.lock")) : null,
         rg.news_suppressed ? el("span", { class: "pend" }, t("fleet.news_on")) : null) : null);
@@ -3441,11 +3439,10 @@ const App = {
       td("", name, "first"),
       td(t("col.position"), b.position ? positionText(b.position) : el("span", { class: "muted" }, t("pos.flat")), "pos"),
       td(t("col.unreal"), b.position ? money(b.position.unrealized) : "", "num unreal"),
-      td(t("col.day_any"), real ? el("div", null, realDayCell(r), b.pnl_today ? sim(b.pnl_today) : null) : money(b.pnl_today), "num"),
-      td(t("fp.cum"), real ? el("div", null, realCell(r), sim(b.pnl_total)) : money(b.pnl_total), "num"),
-      td(t("col.win"), el("div", null, b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%",
-        b.win_rate === null ? null : el("span", { class: "tube", "aria-hidden": "true" }, el("i", { style: `width:${Math.round(b.win_rate * 100)}%` })),
-        el("div", { class: "sub" }, t("fleet.n_trades", {p0: fmtInt(b.trades)}))), "num"),
+      td(t("col.day_any"), real ? realDayCell(r) : money(b.pnl_today), "num"),
+      td(t("fp.cum"), real ? realCell(r) : money(b.pnl_total), "num"),
+      td(t("col.win"), el("div", { class: "win", title: t("fleet.n_trades", {p0: fmtInt(b.trades)}) }, b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%",
+        b.win_rate === null ? null : el("span", { class: "tube", "aria-hidden": "true" }, el("i", { style: `width:${Math.round(b.win_rate * 100)}%` }))), "num"),
     );
   },
 
@@ -3468,8 +3465,7 @@ const App = {
     const kids = [
       el("div", { class: "v" }, fmtInt(view.equity)),
       el("div", { class: "s" }, el("span", null, t("acct.available") + " ", el("b", null, fmtInt(view.available))),
-        view.status === "stale" ? el("span", { class: "note" }, t("acct.stale") + " " + when.slice(5, 16))
-          : el("span", null, t("acct.updated", {p0: when.slice(5, 16)}))),
+        view.status === "stale" ? el("span", { class: "note" }, t("acct.stale") + " " + when.slice(5, 16)) : null),
     ];
     box.replaceChildren(...kids);
   },
@@ -3503,11 +3499,9 @@ const App = {
     const all = b.period || {};
     head.replaceChildren(...[
       modeBadge(b.execution_mode),
-      el("span", null, t("rb.all_time") + " ",
-        el("span", { class: "sub" }, t("rb.gross_tag") + " "), money(all.gross_pnl),
-        " ", el("span", { class: "sub" }, t("rb.net_tag") + " "), money(all.net_pnl)),
-      el("span", { class: "sub" }, t("rb.record", {p0: all.trades || 0, p1: all.wins || 0, p2: all.losses || 0})),
-      b.updated_at ? el("span", { class: "sub" }, t("rb.updated", {p0: b.updated_at.slice(5, 16)})) : null,
+      el("span", { title: [t("rb.gross_tag") + " " + fmtInt(all.gross_pnl || 0), t("rb.record", {p0: all.trades || 0, p1: all.wins || 0, p2: all.losses || 0}),
+        b.updated_at ? t("rb.updated", {p0: b.updated_at.slice(5, 16)}) : ""].filter(Boolean).join("\n") },
+        el("span", { class: "sub" }, t("rb.all_time") + " "), money(all.net_pnl)),
     ].filter(Boolean));
     const notes = [t("rb.history_note")];
     if (b.open_episode) notes.push(t("rb.open_episode"));
@@ -3688,8 +3682,8 @@ const App = {
     this.fillSelect($("n-source"), n.sources.map((s) => [s.name, t("news.src_n", {p0: s.name, p1: s.count})]));
     const sm = n.summary || {};
     const latest = n.latest;
-    $("n-list-h").textContent = t("nt.list", {p0: n.matched === n.total ? fmtInt(n.total) : `${fmtInt(n.matched)} / ${fmtInt(n.total)}`,
-      p1: fmtInt(sm.bullish || 0), p2: fmtInt(sm.bearish || 0), p3: fmtInt(sm.neutral || 0),
+    $("n-list-h").textContent = t("nt.list", {p0: n.matched === n.total ? fmtInt(n.total) : `${fmtInt(n.matched)} / ${fmtInt(n.total)}`});
+    $("n-list-h").title = t("nt.list_title", {p1: fmtInt(sm.bullish || 0), p2: fmtInt(sm.bearish || 0), p3: fmtInt(sm.neutral || 0),
       p4: latest ? ago(isoAgo(latest.scored_at)) : "—"});
     $("n-more").hidden = true;
     const body = $("n-table").tBodies[0];
@@ -3764,20 +3758,20 @@ const App = {
       (f.tally && f.tally.active > 0) || f.price_state === "mixed" ? line(t("mb.fused.tally", { p0: f.tally.up, p1: f.tally.down })) : null,
       line(t("mb.fused.price_ref", { p0: t(trend(f.price_state)[1]) })),
       f.event ? line(t(f.event.when === "now" ? "mb.r.event_now" : "mb.r.event_next", { p0: f.event.name }), "note") : null,
-      line(t("mb.fused.hint"))] : [];
-    if (tr.basis === "ma60") lines.push(line(t("mb.trend_line", {p0: num(tr.close), p1: num(tr.ma20), p2: num(tr.ma60), p3: pct(tr.dist_pct)})));
-    else if (tr.basis === "ma20") lines.push(line(t("mb.trend_line20", {p0: num(tr.close), p1: num(tr.ma20), p2: pct(tr.dist_pct)})), line(t("mb.ma20_only", {p0: tr.days})));
+      el("span", { title: t("mb.fused.hint") }, t("nt.advisory"))] : [];
+    const from = (ma, full) => el("span", { title: full }, t("mb.from_ma", {p0: ma, p1: pct(tr.dist_pct)}));
+    if (tr.basis === "ma60") lines.push(from("MA60", t("mb.trend_line", {p0: num(tr.close), p1: num(tr.ma20), p2: num(tr.ma60)})));
+    else if (tr.basis === "ma20") lines.push(from("MA20", t("mb.trend_line20", {p0: num(tr.close), p1: num(tr.ma20)})), line(t("mb.ma20_only", {p0: tr.days})));
     else lines.push(line(t("mb.need_days", {p0: tr.days || 0})));
-    if (!f) lines.push(line(t("mb.trend_hint")));
     // True of these reads only: the votes beside them do reach the regime bots.
-    if (!f) lines.push(el("span", { title: t("mb.note") }, t("nt.advisory")));
+    if (!f) lines.push(el("span", { title: t("mb.trend_hint") + "\n" + t("mb.note") }, t("nt.advisory")));
 
     box.replaceChildren(
-      el("div", { class: "k" }, t("mb.risk")),
+      el("div", { class: "k", title: rk.atr_ratio != null ? t("mb.atr_now", {p0: rk.atr_ratio}) : "" }, t("mb.risk")),
       el("div", { class: "word" + (rk.level === "high" ? " warnline" : "") }, t(risk)),
       el("div", { class: "s" }, ...reasons,
-        rk.atr_ratio !== null && rk.atr_ratio !== undefined ? line(t("mb.atr_now", {p0: rk.atr_ratio})) : line(t("mb.atr_need")),
-        line(t(rk.level === "high" ? "mb.risk_hint_high" : "mb.risk_hint"))),
+        rk.atr_ratio !== null && rk.atr_ratio !== undefined ? null : line(t("mb.atr_need")),
+        rk.level === "high" ? line(t("mb.risk_hint_high")) : null),
       el("div", { class: "second" },
         el("div", { class: "k", title: t("mb.span", {p0: b.symbol, p1: b.first_day, p2: b.last_day, p3: tr.days || 0}) + (b.in_progress ? t("mb.in_progress") : "") },
           f ? t("mb.fused") : t("mb.trend")),
@@ -3832,11 +3826,11 @@ const App = {
   voteRow(v, p) {
     const w = p.w3 || {}, w2 = p.w2 || {}, w4 = p.w4 || {}, T = p.threshold;
     const note = (text) => el("span", { class: "note" }, text), sub = (text) => el("span", { class: "sub" }, text);
-    const basis = [];
+    const basis = [], more = [];      // more = hover text
     if (v.source === "W2") {
       const q = w2.quorum;
       if (w2.known && q) basis.push(t("nt.w2_basis", {p0: (q.up || []).length, p1: (q.down || []).length, p2: q.min_symbols}));
-      if (w2.last_fired) basis.push(sub(t("w2.fired_prefix") + `${tpeShort(w2.last_fired.at)} ${w2.last_fired.labels.join(t("sep.list"))}`));
+      if (w2.last_fired) more.push(t("w2.fired_prefix") + `${tpeShort(w2.last_fired.at)} ${w2.last_fired.labels.join(t("sep.list"))}`);
       if (w2.idle) basis.push(sub(t("w2.idle")));
     } else if (v.source === "W3") {
       if (!w.known) basis.push(note(t("pulse.no_file")));
@@ -3844,15 +3838,15 @@ const App = {
         basis.push(el("span", null, signedSpan(w.session_net), " ", t("pulse.threshold", {p0: T})), this.thresholdBar(w.session_net, T, w.session_peak));
         if (!w.current) basis.push(sub(t("nt.not_scored")));
         else if (!w.direction) basis.push(sub(t("nt.gap", {p0: Math.max(0, w.to_threshold).toFixed(2)})));
-        if (w.recent_runs && w.recent_runs.length) basis.push(sub(t("pulse.momentum", {p0: w.recent_runs.length}) + signedText(w.momentum)));
+        if (w.recent_runs && w.recent_runs.length) more.push(t("pulse.momentum", {p0: w.recent_runs.length}) + signedText(w.momentum));
         if (w.eroding) basis.push(note(t("pulse.erode", {p0: signedText(w.session_peak)})));
-        if ((w.partial || []).length) basis.push(sub(t("pulse.partial", {p0: w.partial.length})));
+        if ((w.partial || []).length) more.push(t("pulse.partial", {p0: w.partial.length}));
       }
       if (p.vote_hold) basis.push(note(t("pulse.hold")));
       if (v.degraded) basis.push(note(t("nt.degraded", {p0: v.feeds_failed || 1})));
     } else if (v.source === "W4") {
       const d = (w4.days || [])[0];
-      if (d) basis.push(el("span", null, t("nt.w4_basis"), " ", signedInt(d.delta_oi), " ", t("chips.unit_lot")), sub(d.reason_zh));
+      if (d) basis.push(el("span", null, t("nt.w4_basis"), " ", signedInt(d.delta_oi), " ", t("chips.unit_lot")), v.vote ? null : sub(d.reason_zh)), more.push(d.reason_zh);
       else basis.push(sub(!w4.configured ? t("w4.not_set") : w4.known ? t("w4.no_days") : t("w4.no_file")));
       if (d && !d.final) basis.push(note(t("w4.retry")));
     }
@@ -3860,14 +3854,16 @@ const App = {
     if (!v.known) basis.push(note(t("nt.no_state")));
     const cx = ((p.bias || {}).context || {}).votes || [], c = cx.find((x) => x.source === v.source);
     const dir = { "trending-up": ["up", "bias.bull"], "trending-down": ["down", "bias.bear"] }[v.vote];
-    return el("tr", null,
+    if (dir && c) more.push(t("nt.versus") + " " + (c.agrees == null ? t("mb.no_side") : t(c.agrees ? "mb.agree" : "mb.disagree")));
+    const at = v.last_check || "", now = (this.fleet && this.fleet.now) || "";
+    return el("tr", { title: more.filter(Boolean).join("\n") },
       el("td", { class: "src" }, mapLabel(W_LABEL, v.source) || v.source),
       el("td", { class: "basis" }, ...basis),
       // A vote the classification will drop is not painted as a live one.
       el("td", { class: "vote" }, dir ? el("span", { class: v.will_count === false ? "muted" : dir[0] }, t(dir[1]))
         : el("span", { class: "muted" }, v.vote_expired ? t("pulse.expired") : t("vote.none"))),
-      el("td", { class: "versus" }, !dir || !c ? "" : c.agrees == null ? t("mb.no_side") : t(c.agrees ? "mb.agree" : "mb.disagree")),
-      el("td", { class: "when" }, v.last_check ? el("span", { class: v.stale || v.failing ? "note" : "" }, v.last_check.slice(5)) : "—"));
+      el("td", { class: "when" }, at ? el("span", { class: v.stale || v.failing ? "note" : "", title: at },
+        at.slice(0, 10) === now.slice(0, 10) ? at.slice(11, 16) : at.slice(5, 16)) : "—"));
   },
 
   renderPulse() {
@@ -3876,7 +3872,7 @@ const App = {
     this.renderBias(p && p.bias);
     if (!p || !p.available) {
       alert.hidden = true;
-      rows.replaceChildren(el("tr", null, el("td", { colspan: "5", class: "empty" }, p ? t("pulse.no_settings") : t("pulse.unavailable"))));
+      rows.replaceChildren(el("tr", null, el("td", { colspan: "4", class: "empty" }, p ? t("pulse.no_settings") : t("pulse.unavailable"))));
       for (const id of ["n-votes-h", "n-events", "n-drivers", "w4-now"]) $(id).replaceChildren();
       return;
     }
@@ -3885,10 +3881,11 @@ const App = {
     alert.replaceChildren(...issues.map((i) => el("li", null, el("b", null, i.what),
       i.why ? el("span", { class: "why" }, "  " + i.why) : null)));
 
-    $("n-votes-h").textContent = p.tonight ? t("pulse.votes_for", {p0: sessionKey(p.tonight)}) : t("pulse.votes");
+    $("n-votes-h").textContent = t("pulse.votes");
+    $("n-votes-h").title = [p.tonight ? t("pulse.votes_for", {p0: sessionKey(p.tonight)}) : "", t("nt.used_by")].filter(Boolean).join("\n");
     const votes = p.votes || [];
     rows.replaceChildren(...(votes.length ? votes.map((v) => this.voteRow(v, p))
-      : [el("tr", null, el("td", { colspan: "5", class: "empty" }, t("pulse.no_vote_settings")))]));
+      : [el("tr", null, el("td", { colspan: "4", class: "empty" }, t("pulse.no_vote_settings")))]));
 
     const ev = p.events || {}, evs = ev.items || [];
     $("n-events").replaceChildren(...(evs.length ? evs.map((e) => el("div", null,
@@ -3915,8 +3912,8 @@ const App = {
     }
     const css = (n) => this.css(n);
     const head = el("div", { class: "qline" },
-      el("span", null, t("w2.updated_prefix"), el("b", { class: w.stale ? "note" : "" }, w.age_s !== null ? ago(w.age_s) : "—"),
-        w.idle ? " " + t("w2.idle") : ""),
+      w.stale || w.age_s === null ? el("span", null, t("w2.updated_prefix"), el("b", { class: "note" }, w.age_s !== null ? ago(w.age_s) : "—")) : null,
+      w.idle ? el("span", null, t("w2.idle")) : null,
       w.fetch_failed ? el("span", { class: "note" }, t("w2.fetch_fail", {p0: w.fetch_failed})) : null);
     const row = (r) => el("div", { class: "trow" + (r.fresh ? "" : " stale"),
       title: `${r.symbol} ${r.price !== null ? t("w2.px_prefix") + r.price.toLocaleString("zh-TW", { maximumFractionDigits: 2 }) + t("w2.prev_prefix") + r.prev_close.toLocaleString("zh-TW", { maximumFractionDigits: 2 }) : t("w2.no_px")}` +
@@ -3926,7 +3923,7 @@ const App = {
       el("span", { class: "pct " + (r.fresh && r.pct > 0 ? "up" : r.fresh && r.pct < 0 ? "down" : "muted") },
         r.pct === null ? "—" : (r.pct > 0 ? "+" : "") + r.pct.toFixed(2) + "%"),
       pctBar(r, css),
-      el("span", { class: "th" }, r.fresh ? t("w2.th_fresh", {p0: Math.abs(r.up), p1: Math.abs(r.vote_up)}) : r.stale_label));
+      el("span", { class: "th" }, r.fresh ? "" : r.stale_label));
     // No new quote (a closed market) says nothing right now: folded. A failed
     // fetch or a doubtful previous close is trouble and stays out.
     const all = (w.groups || []).flatMap((g) => g.rows);
@@ -3943,7 +3940,7 @@ const App = {
   // table on top, every day's numbers in the table under the charts.
   renderChips(c) {
     const L = c.latest || {};
-    $("w4-now").replaceChildren(...(L.net_oi == null ? [] : [t("w4.net", {p0: (L.date || "—").slice(5)}) + " " + fmtInt(Math.round(L.net_oi)) + " " + t("chips.unit_lot")]));
+    $("w4-now").replaceChildren(...(L.net_oi == null ? [] : [t("w4.net") + " " + fmtInt(Math.round(L.net_oi)) + " " + t("chips.unit_lot")]));
   },
 
   // ── 工作流程 ──
@@ -4005,15 +4002,12 @@ const App = {
 
   renderDrivers() {
     const d = (this.pulse || {}).drivers || {};
-    const item = (x) => el("div", { class: "drv" },
+    const item = (x) => el("div", { class: "drv", title: [x.reason, t("drv.raw", {p0: signedText(x.score)}),
+      t("drv.weight", {p0: Math.round(x.weight * 100)})].filter(Boolean).join("\n") },
       el("span", null, signedSpan(x.contribution)),
       el("span", null, /^https?:\/\//i.test(x.link || "")
         ? el("a", { href: x.link, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title),
-      el("span", { class: "sub why" },
-        el("span", { class: "wbar", title: t("drv.weight", {p0: Math.round(x.weight * 100)}) },
-          (() => { const i = el("i"); i.style.width = Math.round(x.weight * 100) + "%"; return i; })()),
-        t("drv.meta", {p0: x.source, p1: tpeShort(x.scored_at), p2: signedText(x.score)})),
-      x.reason ? el("span", { class: "reason why" }, x.reason) : null);
+      el("span", { class: "sub why" }, t("drv.meta", {p0: x.source, p1: tpeShort(x.scored_at).slice(-5)})));
     const up = d.up || [], down = d.down || [];
     if (!up.length && !down.length) {
       $("n-drivers").replaceChildren(el("div", { class: "empty" }, t("drv.empty")));
@@ -4116,9 +4110,9 @@ const App = {
     if (at === null) { $("n-px-h").textContent = ""; $("n-se-h").textContent = t("news.no_runs"); return; }
     const bar = bars.find((b) => b.time === at), step = A.steps.find((x) => x.time === at) || {};
     const when = new Date(at * 1000).toISOString().slice(5, 16).replace("T", " ");
-    $("n-px-h").replaceChildren(t("nt.px", {p0: tr.symbol || t("news.no_symbol")}) + " ", el("b", null, bar ? fmtInt(Math.round(bar.close)) : "—"), " ", when);
+    $("n-px-h").replaceChildren(t("nt.px", {p0: tr.symbol || t("news.no_symbol")}) + " ", el("b", null, bar ? fmtInt(Math.round(bar.close)) : "—"), time ? " " + when : "");
     $("n-se-h").replaceChildren(t("nt.senti") + " ", step.value == null ? "—" : signedSpan(step.value), " ",
-      t("nt.band", {p0: this.pulse.threshold}), step.value != null && Math.abs(step.value) > this.newsCap() ? " " + t("nt.clipped") : "");
+      el("span", { title: t("pulse.threshold", {p0: this.pulse.threshold}) }, t("nt.band")), step.value != null && Math.abs(step.value) > this.newsCap() ? " " + t("nt.clipped") : "");
   },
 
   // 外資籌碼走勢 vs 台指: W4's daily foreign flow history (small: one row per
@@ -4153,7 +4147,7 @@ const App = {
     const T = c.thresholds || {};
     const [label, tail, cls] = CHIPS_VERDICT[s.verdict] || ["chips.unknown", "", "none"];
     box.replaceChildren(...[
-      el("span", { class: "k" }, t("chips.window", {p0: s.flow_days, p1: s.date.slice(5).replace("-", "/")})),
+      el("span", { class: "k", title: s.date }, t("chips.window", {p0: s.flow_days})),
       el("span", null, t("chips.fut_prefix"), chipsAmount(s.flow, s.flow_avg, T.hysteresis, "fut")),
       el("span", null, t("chips.eq_prefix"), chipsAmount(s.equity_flow, s.equity_avg, T.equity_ntd, "eq")),
       el("span", { class: "arrow" }, "→"),
@@ -4170,7 +4164,7 @@ const App = {
     this.renderChipsHover(null);
     const days = c.days || [], price = c.price || [];
     const src = Object.entries(c.sources || {}).map(([k, n]) => `${{ live: t("chips.src_live"), state: t("chips.src_state"), log: t("chips.src_log"), backfill: t("chips.src_web") }[k] || k} ${n}`).join(t("sep.list"));
-    $("c-trend-note").textContent = days.length
+    $("c-trend-note").title = days.length
       ? t("chips.trend_note", {p0: days.length, p1: src, p2: price.length, p3: c.symbol || t("news.no_symbol"), p4: days[0].date})
       : t("chips.no_rows");
   },
@@ -4341,11 +4335,9 @@ const App = {
       kinds.has("settle") && [g("■", muted), t("chips.key_settle")],
       kinds.has("pending") && [g("●", muted), t("w4.retry")],
       [sw(this.rgba(muted, 0.25)), t("chips.key_band_fut", {p0: fmtInt(T.hysteresis)})],
-      [ln(muted, true), t("chips.key_strong", {p0: fmtInt(T.strong)})],
-      [ln(ink), t("chips.key_ma")]]);
+      [ln(muted, true), t("chips.key_strong", {p0: fmtInt(T.strong)})]]);
     this.chipsKey("c-eq-key", [
-      [sw(this.rgba(muted, 0.25)), t("chips.key_band_eq", {p0: fmtInt(T.equity_ntd / 1e8)})],
-      [ln(ink), t("chips.key_ma")]]);
+      [sw(this.rgba(muted, 0.25)), t("chips.key_band_eq", {p0: fmtInt(T.equity_ntd / 1e8)})]]);
     this.chipsFit(A.charts, ix.times.length);
   },
 
@@ -4497,7 +4489,9 @@ const App = {
   renderDetail() {
     const d = this.detail, b = d.bot;
     $("d-name").textContent = t("detail.name", {p0: b.bot_name, p1: b.symbol});
-    $("d-state").replaceChildren(chip(b.state));
+    const beat = b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s) : "—";
+    $("d-state").title = beat;
+    $("d-state").replaceChildren(chip(b.state), b.state === "RUNNING" ? "" : el("span", { class: "sub" }, " " + beat));
     $("d-strategy").textContent = b.strategy + (b.interval_s ? t("detail.tf", {p0: b.interval_s / 60}) : "");
     $("d-mode").replaceChildren(modeBadge(b.trading_mode), staleBadge(b) || "");
     $("d-pending").replaceChildren(pendingChip(b.pending) || "", requestChip(b.pending, b.trading_mode) || "");
@@ -4517,14 +4511,9 @@ const App = {
     $("btn-auto").hidden = b.trading_mode === "auto" || !b.supports_mode_request;
     $("btn-auto").disabled = !headless || busy || !!b.position;
     $("d-tiles").replaceChildren(
-      tile(t("col.position"), positionText(b.position)),
-      tile(t("tile.last"), b.last_price ? fmtInt(b.last_price) : "—"),
-      tile(t("col.unreal"), money(b.position ? b.position.unrealized : null)),
-      tile(t("col.day"), money(b.pnl_today)),
-      tile(t("tile.sim_pnl"), money(b.pnl_total)),
-      tile(t("tile.trades_win"), `${fmtInt(b.trades)} / ${b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%"}`),
-      tile(t("col.heartbeat"), b.heartbeat_age_s !== null ? ago(b.heartbeat_age_s) : "—"),
-      ...realTiles(b.real),
+      tile(t("col.position"), positionText(b.position), b.position ? [t("col.unreal") + " ", money(b.position.unrealized)] : null),
+      ...pnlTiles(b),
+      tile(t("col.win"), b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%", t("fleet.n_trades", {p0: fmtInt(b.trades)})),
     );
     this.renderRegime(d.regime);
     // Open on the bot's own timeframe when the selector offers it.
@@ -4533,6 +4522,7 @@ const App = {
     this.drawEquity();
 
     $("d-trades").tBodies[0].replaceChildren(...this.tradeListRows(d));
+    $("d-trades").classList.toggle("simonly", !b.real && !maybeReal(b.trading_mode));
 
     $("d-decisions").tBodies[0].replaceChildren(...(d.decisions.length ? d.decisions.map((r) => el("tr", null,
       el("td", null, r.bar_dt),
@@ -4556,19 +4546,18 @@ const App = {
     const legStrategy = r.active_leg === "long" ? r.long_strategy : r.active_leg === "short" ? r.short_strategy : "";
     const sub = (text) => el("div", { class: "sub" }, text);
     const tiles = el("div", { class: "tiles" },
-      tile(t("rg.now"), el("div", null, rgChip(r.effective), r.since ? sub(t("brk.since_prefix") + r.since) : null)),
+      tile(t("rg.now"), el("div", null, rgChip(r.effective), r.since ? sub(t("brk.since_prefix") + r.since.slice(5)) : null)),
       tile(t("rg.active"), el("div", null, mapLabel(LEG, r.active_leg) || t("pos.flat"), legStrategy ? sub(legStrategy) : null)),
-      tile(t("rg.next", {p0: n.date ? t("rg.next_extra", {p0: n.date}) : ""}), el("div", null,
+      tile(t("rg.next"), el("div", { title: n.date ? t("rg.next_extra", {p0: n.date}) : "" },
         mapLabel(RG_ACTION, n.action) || n.action || "—", n.strategy ? sub(n.strategy) : null,
         sub(n.executed ? t("rg.applied_prefix") + (n.executed_at ? " " + n.executed_at.slice(0, 16) : "") : t("rg.not_applied")))),
       tile(t("rg.confirm"), el("div", null, rgChip(r.pending_label || r.raw),
-        sub(t("rg.streak", {p0: r.pending_count, p1: regimeName(r.raw, "—")})))),
-      tile(t("rg.switch"), r.pause
-        ? el("div", { title: pauseInfo(r.pause).title }, t("regime.lock"),
+        el("div", { class: "sub", title: t("rg.raw") + regimeName(r.raw, "—") }, t("rg.streak", {p0: r.pending_count})))),
+      r.pause ? tile(t("rg.switch"),
+        el("div", { title: pauseInfo(r.pause).title }, t("regime.lock"),
             sub(t("rg.lock_left", {p0: pauseInfo(r.pause).left, p1: r.pause.until_session, p2: r.pause.session_count})),
-            sub(t("rg.keeps")))
-        : t("rg.can_switch")),
-      tile(t("rg.latest"), el("div", null, sessionKey(r.last_assessed),
+            sub(t("rg.keeps")))) : null,
+      tile(t("rg.latest"), el("div", null, sessionKey(r.last_assessed).replace(/^\d{4}-/, ""),
         r.manual_override && r.manual_override !== "auto" ? sub(t("rg.manual_prefix") + r.manual_override) : null)),
     );
     const f = r.features || {};
@@ -4586,7 +4575,7 @@ const App = {
     const flags = r.flags && r.flags.length
       ? el("div", { class: "flags" }, ...r.flags.map((x) => el("div", { class: "flag" },
           el("span", { class: "sev " + x.sev }, x.sev), el("span", null, x.text))))
-      : el("div", { class: "sub" }, t("rg.flags_ok"));
+      : null;
     const rows = (r.history || []).map((h) => el("tr", null,
       el("td", null, h.date), el("td", null, mapLabel(SLOT, h.session) || h.session),
       el("td", null, h.effective_regime ? rgChip(h.effective_regime) : "—"),
@@ -4602,8 +4591,7 @@ const App = {
       el("thead", null, el("tr", null, ...[t("th.date"), t("th.session"), t("th.eff"), t("th.raw"), t("th.conf"), t("th.decision"), t("th.strat"), t("th.applied"), t("th.votes")]
         .map((h) => el("th", null, h)), el("th", { class: "num" }, t("th.pnl")), el("th", { class: "num" }, t("th.ntrades")))),
       el("tbody", null, ...(rows.length ? rows : [el("tr", null, el("td", { colspan: "11", class: "empty" }, t("rg.no_rows")))]))));
-    $("d-regime-note").textContent = t("rg.note");
-    $("d-regime-body").replaceChildren(tiles, feat, flags, votesBlock(r.vote_status, r.news_enabled), table);
+    $("d-regime-body").replaceChildren(...[tiles, feat, flags, votesBlock(r.vote_status, r.news_enabled), table].filter(Boolean));
   },
 
   css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); },
@@ -4765,7 +4753,7 @@ const App = {
     // inBar keeps the dot on the line; the margin the library would reserve
     // for it is capped by the series' autoscaleInfoProvider (makePnlChart).
     if (cur) marks.push({ time: cur.session, position: "inBar", shape: "circle", size: 0.6,
-      color: this.css(box.day ? "--text" : "--ok"), text: box.day ? "" : t("col.day") });
+      color: this.css(box.day ? "--text" : "--ok"), text: "" });
     if (selected && points.some((p) => p.session === selected)) marks.push({ time: selected,
       position: "inBar", shape: "square", size: 0.6, color: this.css("--warn"), text: t("pnl.filtering") });
     marks.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
@@ -4789,8 +4777,7 @@ const App = {
     const p = (key && pts.find((x) => x.session === key)) || pts[pts.length - 1];
     const excluded = pts.reduce((a, x) => a + x.estimated + x.unreliable + x.missing, 0);
     const kids = [
-      el("span", { class: key ? "hover" : "" }, key ? t("pnl.day", {p0: p.session}) : t("pnl.cum_to", {p0: p.session})),
-      el("span", { title: t("pnl.since_title") }, t("pnl.since")),
+      key ? el("span", { class: "hover" }, t("pnl.day", {p0: p.session})) : null,
       el("span", null, el("span", { class: "sw sim" }), t("pnl.sim"), signed(p.sim_cumulative),
         key ? el("span", null, t("pnl.day_open"), signed(p.sim_pnl), t("pnl.day_n", {p0: p.trades})) : null),
     ];
@@ -4798,22 +4785,20 @@ const App = {
       kids.push(el("span", { title: t("pnl.real_title") },
         el("span", { class: "sw real" }), t("pnl.real"), signed(p.real_cumulative),
         key ? el("span", null, t("pnl.day_open"), signed(p.real_pnl), t("pnl.day_n", {p0: p.real})) : null));
-      kids.push(el("span", { title: t("pnl.est_title") },
+      if (p.real_est_cumulative !== p.real_cumulative) kids.push(el("span", { title: t("pnl.est_title") },
         t("pnl.est"), signed(p.real_est_cumulative)));
       if (excluded) kids.push(el("span", { title: t("pnl.excluded_title") },
         t("pnl.excluded", {p0: pts.reduce((a, x) => a + x.estimated, 0), p1: pts.reduce((a, x) => a + x.unreliable, 0), p2: pts.reduce((a, x) => a + x.missing, 0)})));
-    } else {
-      kids.push(el("span", null, t("pnl.no_real")));
     }
     if (box.mk) {
       const m = box.mk.days.find((d) => d.session === p.session);
       const pct = m && m.change_pct != null ? t("pnl.pct", {p0: (m.change_pct > 0 ? "+" : "") + m.change_pct.toFixed(2)}) : "";
       kids.push(el("span", { title: t("pnl.mkt_title") },
         el("span", { class: "sw mkt" }), `${box.mk.symbol} `,
-        m ? el("span", null, t("pnl.close", {p0: fmtInt(m.close)}), m.change == null ? t("pnl.chg_na") : signed(m.change), pct,
-          m.is_current ? t("pnl.intraday") : "") : t("w2.no_px")));
+        m ? el("span", null, t("pnl.close", {p0: fmtInt(m.close)}), m.change == null ? t("pnl.chg_na") : signed(m.change), key ? pct : "",
+          key && m.is_current ? t("pnl.intraday") : "") : t("w2.no_px")));
     }
-    $(box.legendId).replaceChildren(...kids);
+    $(box.legendId).replaceChildren(...kids.filter(Boolean));
   },
 
   // Beside the chart: the visible window, or the hovered day.
@@ -4835,8 +4820,7 @@ const App = {
     } else {
       const s = fleetPnlStats(seen, keys.day), off = fleetPnlFromPeak(pts, keys.cum);
       kids.push(el("span", null, this.fleetPnlCustom ? t("fp.custom") : t(FLEET_PNL_RANGE_LABEL[this.fleetPnlRange])),
-        el("span", { class: "big" }, money(s.total)),
-        el("span", null, t("fp.days", {p0: s.wins, p1: s.losses})),
+        el("span", { class: "big", title: t("fp.days", {p0: s.wins, p1: s.losses}) }, money(s.total)),
         off < 0 ? el("span", null, t("fp.from_peak") + " ", money(off)) : el("span", null, t("fp.at_peak")));
     }
     if (real) {
@@ -4851,8 +4835,9 @@ const App = {
     const now = last.is_current ? last[keys.day] || 0 : 0;
     setWater("w-lead", now && most ? 0.86 * Math.abs(now) / most : null, now > 0 ? "up" : "down");
     $("f-pnl-cum-h").replaceChildren(t("fp.cum") + " ", money(pts[pts.length - 1][keys.cum] || 0));
-    $("f-pnl-day-h").textContent = !real ? t("fp.day_sim") : keys.net
-      ? t("fp.day_net", {p0: (book && book.cost_per_rt_twd) || "—"}) : t("fp.day_gross");
+    const head = $("f-pnl-day-h");
+    head.textContent = !real ? t("fp.day_sim") : keys.net ? t("fp.day_net") : t("fp.day_gross");
+    head.title = !real ? t("fp.day_sim_title") : keys.net ? t("hero.cost_title", {p0: (book && book.cost_per_rt_twd) || "—"}) : "";
   },
 
   async refreshPnl() {
@@ -5235,7 +5220,7 @@ const App = {
     for (const btn of $("f-pnl-book").children) btn.addEventListener("click", () => {
       this.fleetPnlBook = btn.dataset.book;
       this.syncLeadBook(this.leadBook());
-      if (this.fleet) this.renderHero();
+      if (this.fleet) this.renderFleet();
       this.drawFleetPnl();
     });
     try { $("rb-box").open = localStorage.getItem("bookOpen") === "1"; } catch (e) {}

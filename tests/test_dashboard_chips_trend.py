@@ -132,10 +132,10 @@ def test_page_has_words_for_every_verdict():
         "agree_in": ("期現同向流入", "偏多"),
         "agree_out": ("期現同向流出", "偏空"),
         "diverge": ("期現背離", "多半是避險"),
-        "fut_in": ("只有期貨流入", "現貨沒跟"),
-        "fut_out": ("只有期貨流出", "現貨沒跟"),
-        "eq_in": ("只有現貨買超", "期貨沒跟"),
-        "eq_out": ("只有現貨賣超", "期貨沒跟"),
+        "fut_in": ("只有期貨流入", ""),
+        "fut_out": ("只有期貨流出", ""),
+        "eq_in": ("只有現貨買超", ""),
+        "eq_out": ("只有現貨賣超", ""),
         "quiet": ("沒有明顯進出", ""),
     }
     for key, (label, tail) in words.items():

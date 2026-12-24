@@ -220,7 +220,7 @@ for (const c of cases) {{
   self.book = c.book;
   self.renderHeader();
   out.push({{
-    host: nodes.host.textContent,
+    host: nodes.host.textContent, drift: !nodes.drift.hidden,
     runtime: (nodes.runtime && nodes.runtime.textContent) || "",
     html: (nodes.runtime && nodes.runtime.innerHTML) || "",
   }});
@@ -307,6 +307,11 @@ def test_header_renders_runtime_with_and_without_commit_and_portfolio():
     assert "<script>" in xss["runtime"]
     # textContent assignment: innerHTML in the mock stays empty unless set.
     assert xss["html"] == ""
+    # Host and versions are the page footer; a mismatch is also said on top.
+    footer = html[html.index("<footer>"):html.index("</footer>")]
+    assert 'id="host"' in footer and 'id="runtime"' in footer
+    assert zh_plain["host"] == "STEVEN" and not zh_plain["drift"]
+    assert en_full["drift"] and not empty["drift"] and empty["host"] == ""
 
 
 # ── 群益 API version beside the tai-robot versions (#489) ──

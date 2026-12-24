@@ -259,9 +259,9 @@ def test_today_real_column_is_wired_into_the_fleet_row():
     from tests.test_dashboard_i18n import i18n_tables
     zh, _en = i18n_tables(html)
     assert zh["col.day_real"] == "本交易日實單", "fleet header lost the column's zh label"
-    # A real bot's 本交易日 cell leads with its real fills; paper has only sim.
-    assert ('td(t("col.day_any"), real ? el("div", null, realDayCell(r), '
-            'b.pnl_today ? sim(b.pnl_today) : null) : money(b.pnl_today), "num")') in html
+    # Real money while the page shows real money, simulated on 模擬.
+    assert 'td(t("col.day_any"), real ? realDayCell(r) : money(b.pnl_today), "num")' in html
+    assert 'const real = maybeReal(b.trading_mode) && this.leadBook() === "real";' in html
     assert "pnl_today_real" in html and "trades_today_real" in html
 
 
@@ -342,3 +342,27 @@ def test_day_grouping_boundary_is_the_night_open():
     ])
     assert out["today"] == ["2026-11-02 15:00", "2026-11-03 04:58"]
     assert out["older"] == ["2026-11-02 14:59"]
+
+
+def test_one_bot_leads_with_the_money_it_makes_now():
+    """Real first for a bot on real orders, simulated first on paper; the other
+    record stays below, and fills left out of the total are always named."""
+    from tests.test_dashboard_fleet_pnl_range import _fns, _node
+    prog = (
+        _fns("isRealMode", "maybeReal", "pnlTiles") +
+        "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
+        "const el = (tag, props, ...kids) => ({ text: kids.map(text).join('') });\n"
+        "const t = (k, p) => k + (p ? '(' + Object.values(p).join(',') + ')' : ''), fmtInt = String;\n"
+        "const money = (v) => ({ text: String(v) });\n"
+        "const tile = (k, v, sub) => [k, text(v), [].concat(sub || []).map(text).join('')];\n"
+        "console.log(JSON.stringify(JSON.parse(process.argv[process.argv.length - 1]).map(pnlTiles)));\n")
+    real = {"trades": 3, "trades_today": 1, "pnl_today": -7, "pnl_total": 90, "estimated": 0, "unreliable": 0,
+            "missing": 0, "slippage_total": -5, "sim_pnl_same_trades": 95, "trusted_from": "2026-07-26"}
+    bot = {"pnl_today": 11, "pnl_total": 220, "trading_mode": "auto", "real": real}
+    on, paper, was, bad = _node(prog, [bot, dict(bot, trading_mode="paper", real=None), dict(bot, trading_mode="paper"),
+                                       dict(bot, real=dict(real, trades=0, unreliable=2))])
+    assert on[0] == ["col.day_real", "-7", "pnl.sim11"] and on[1] == ["tile.real_pnl", "90", "pnl.sim220"]
+    assert on[2][:2] == ["tile.slip", "-5"]
+    assert paper == [["col.day", "11", ""], ["tile.sim_pnl", "220", ""]]
+    assert was[1] == ["tile.sim_pnl", "220", "pnl.real90"]
+    assert bad[0][1] == "—" and bad[1][1] == "real.no_trusted" and "real.bad_price(2" in bad[1][2] and len(bad) == 2

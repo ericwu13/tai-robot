@@ -398,9 +398,13 @@ def _legend_point(**over) -> dict:
 
 def test_pnl_legend_says_cumulative_is_since_this_deploy():
     """The 累計 label is this deploy's session.json, not the bot's whole life."""
+    from tests.test_dashboard_i18n import i18n_tables, page_html
+    html = page_html()
+    assert 'data-i18n="detail.pnl_title" data-i18n-title="detail.pnl_hint"' in html
+    assert i18n_tables(html)[0]["detail.pnl_hint"].startswith("自本次部署起")
+    # The estimate is named only when it differs from the real line.
     got = _pnl_legend([_legend_point(real=1, real_cumulative=1000, real_est_cumulative=1000)])
-    shown = got["text"] + " " + " ".join(got["titles"])
-    assert "自本次部署起" in shown
+    assert "含估算" not in got["text"]
 
 
 @pytest.mark.parametrize("counts, solid_line, phrase", [
@@ -408,14 +412,14 @@ def test_pnl_legend_says_cumulative_is_since_this_deploy():
     ({"estimated": 1, "real_est_cumulative": 80}, False, "含估算"),
     ({"unreliable": 1}, False, "未計入實單線"),
     ({"missing": 1}, False, "未計入實單線"),
-    ({}, False, "無可確認成交價的實單"),
+    ({}, False, "模擬 "),
 ])
 def test_pnl_legend_keys_on_any_real_fill_not_only_trusted_prices(counts, solid_line, phrase):
     """Estimated / unreliable / missing fills are real orders with no trusted price.
 
     The solid line stays gated on ``real > 0``. The legend keys on
     real + estimated + unreliable + missing, and a bot with none of those
-    says so as unconfirmable fills rather than 「無實單交易」.
+    shows its simulated line only.
     """
     got = _pnl_legend([_legend_point(**counts)])
     assert (got["realPoints"] > 0) is solid_line
@@ -423,6 +427,8 @@ def test_pnl_legend_keys_on_any_real_fill_not_only_trusted_prices(counts, solid_
     assert phrase in got["text"]
     if not solid_line:
         assert "無實單交易" not in got["text"]
+    if not counts:
+        assert "實單" not in got["text"]
 
 
 # ── 台指期 overlay (/api/pnl-market) ───────────────────────────────────
@@ -547,9 +553,9 @@ def test_overlay_draws_every_market_day_and_carries_pnl_flat():
     assert [c["time"] for c in got["mkt"]] == ["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09"]
     assert got["leftAxis"] is True
     # The current-day marker moves to the quiet day the market says is current.
-    assert [m["time"] for m in got["markers"] if m["text"] == "本交易日"] == ["2026-11-09"]
+    assert [m["time"] for m in got["markers"] if m["shape"] == "circle"] == ["2026-11-09"]
     # Not hovering: the newest day; a missing previous close shows no change.
-    assert "TMF00" in got["text"] and "收 112" in got["text"] and "漲跌 —" in got["text"]
+    assert "TMF00" in got["text"] and "112" in got["text"] and "漲跌 —" in got["text"]
 
 
 def test_overlay_candle_colour_follows_the_change_not_the_open():
@@ -558,7 +564,7 @@ def test_overlay_candle_colour_follows_the_change_not_the_open():
     day = dict(MARKET["days"][2], open=110, close=117, change=-3, change_pct=-2.5)
     got = _pnl_legend([_legend_point(session="2026-11-06")], {"symbol": "TX00", "days": [day]})
     assert got["mkt"][0]["color"] == got["mkt"][0]["wickColor"] == "#00aa00/0.28"
-    assert "-3" in got["text"] and "-2.50%" in got["text"]
+    assert "-3" in got["text"]
     # No previous close: the day's own open→close decides.
     got = _pnl_legend([_legend_point(session="2026-11-06")],
                       {"symbol": "TX00", "days": [dict(day, change=None, change_pct=None)]})
