@@ -1,4 +1,4 @@
-"""Fleet trade list behind the 本交易日 tile (GET /api/trades).
+"""Fleet trade list of one trading day (GET /api/trades).
 
 One trading day, every bot, built from ``_trade_row`` and ``_SessionOf``.
 The sim total equals the sum of ``bot_summary`` ``pnl_today`` over the same

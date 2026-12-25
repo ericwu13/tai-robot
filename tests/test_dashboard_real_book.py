@@ -694,6 +694,11 @@ def test_paper_coordinator_orders_are_not_round_trips(tmp_path):
     assert got["trips"] == [] and got["orders"]
 
 
+def _day_names(html):
+    start = html.index("function sessionName(")
+    return html[start:html.index("function bdayKey(")]
+
+
 def test_header_render_never_emits_null_text():
     import shutil
     import subprocess
@@ -721,7 +726,7 @@ function modeBadge() { return "mode"; }
 function signedLots(n) { return String(n); }
 function fmtInt(v) { return String(v); }
 function signedText(v) { return String(v); }
-""" + helpers + r"""
+""" + _day_names(html) + helpers + r"""
 const App = {
   book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
           pending_target_net: null, broker_loss_current: true, broker_loss_today: 0,
@@ -949,6 +954,24 @@ def test_monday_today_includes_friday_night_and_monday_day_trips(tmp_path):
     assert got["today"]["trading_day"] == got["current_trading_day"]
     assert got["today"]["gross_pnl"] == 9370
     assert got["today"]["trades"] == 4
+    # Friday night and Monday's day session share a trading day, but the
+    # page leads with the session: Monday's alone.
+    assert (got["session"]["gross_pnl"], got["session"]["trades"]) == (4050, 2)
+    assert got["current_night"] == "2026-12-18" and got["days"][0]["night"] == "2026-12-18"
+
+
+def test_session_total_on_a_holiday_is_the_last_night(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("H1", 0, 1, 37936, "2026-12-24 09:01:00"), _order("H2", 1, 0, 38256, "2026-12-24 13:43:00"),
+        _order("H3", 0, 1, 38475, "2026-12-24 22:46:00"), _order("H4", 1, 0, 38542, "2026-12-24 23:46:00"),
+        _order("H5", 0, 1, 38396, "2026-12-25 01:46:00"), _order("H6", 1, 0, 38142, "2026-12-25 03:31:00"),
+    ], sessions=False)
+    got = real_book.real_book(_tpe("2026-12-25 10:19"), str(live))
+    assert (got["session"]["gross_pnl"], got["session"]["net_pnl"]) == (-1870, -2010)
+    assert got["today"]["net_pnl"] == -2010 and got["current_night"] == "2026-12-24"
+    # Same trading day, next session: the lead starts again from zero.
+    got = real_book.real_book(_tpe("2026-12-28 08:45"), str(live))
+    assert got["session"]["trades"] == 0 and got["today"]["net_pnl"] == -2010
 
 
 @pytest.mark.parametrize("when", [
@@ -989,7 +1012,8 @@ def test_page_round_trip_range_filter_defaults_and_i18n():
         assert f'value="{value}"' in box
     from tests.test_dashboard_i18n import i18n_tables
     zh, en = i18n_tables(html)
-    assert zh["rb.range_today"] == "今天" and en["rb.range_today"] == "Today"
+    assert "rb.range_today" not in zh      # named by its sessions, filled in at render
+    assert 'id="rb-range-today"' in box
     assert zh["rb.range_7d"] == "近 7 天" and en["rb.range_7d"] == "Last 7 days"
     assert zh["rb.range_30d"] == "近 30 天" and en["rb.range_30d"] == "Last 30 days"
     assert zh["rb.range_all"] == "全部" and en["rb.range_all"] == "All"
@@ -1068,7 +1092,7 @@ function signedLots(n) { return String(n); }
 function fmtInt(v) { return String(v); }
 function signedText(v) { return String(v); }
 function td() { return {}; }
-""" + helpers + r"""
+""" + _day_names(html) + helpers + r"""
 const App = {
   book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
           pending_target_net: null, broker_loss_current: false, broker_loss_today: 0,

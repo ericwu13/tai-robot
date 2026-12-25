@@ -186,20 +186,29 @@ def classify(trade: dict, point_value: int) -> dict:
     return out
 
 
-def summarize(trades: list[dict], point_value: int, day_start: datetime) -> dict | None:
-    """Per-bot totals, or None when the bot never placed a real order."""
+def summarize(trades: list[dict], point_value: int, day_start: datetime,
+              session_start: datetime | None = None) -> dict | None:
+    """Per-bot totals, or None when the bot never placed a real order.
+
+    ``*_today`` covers the trading day from ``day_start``; ``*_session``
+    the one session from ``session_start`` (default: the same window).
+    """
+    session_start = session_start or day_start
     rows = [(t, classify(t, point_value)) for t in trades]
     rows = [(t, c) for t, c in rows if c["status"]]
     if not rows:
         return None
     counted = [(t, c) for t, c in rows if c["status"] in COUNTED]
-    today = [(t, c) for t, c in counted
-             if (dt := _parse(t.get("exit_dt"))) is not None and dt >= day_start]
+    def since(start):
+        return [(t, c) for t, c in counted
+                if (dt := _parse(t.get("exit_dt"))) is not None and dt >= start]
+    today, session = since(day_start), since(session_start)
     # Today's figure is also published real-ONLY. "estimated" substitutes the
     # simulated price for the side that was never recorded, which is fine in a
     # running total but misreads as "what the account made today" on a day
     # whose handful of trades are mostly estimates.
     today_real = [(t, c) for t, c in today if c["status"] == "real"]
+    session_real = [(t, c) for t, c in session if c["status"] == "real"]
     return {
         "pnl_total": sum(c["real_pnl"] for _, c in counted),
         # Split of pnl_total for the 實單累計 sub-line. The tile keeps
@@ -212,6 +221,10 @@ def summarize(trades: list[dict], point_value: int, day_start: datetime) -> dict
         "pnl_today": sum(c["real_pnl"] for _, c in today),
         "pnl_today_real": sum(c["real_pnl"] for _, c in today_real),
         "trades_today_real": len(today_real),
+        "pnl_session": sum(c["real_pnl"] for _, c in session),
+        "trades_session": len(session),
+        "pnl_session_real": sum(c["real_pnl"] for _, c in session_real),
+        "trades_session_real": len(session_real),
         "sim_pnl_same_trades": sum(_int(t.get("pnl")) for t, _ in counted),
         "slippage_total": sum(c["slippage"] for _, c in counted),
         "trades": len(counted),

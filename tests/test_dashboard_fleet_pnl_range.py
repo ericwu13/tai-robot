@@ -600,7 +600,7 @@ def test_window_summary_and_real_detection():
         "const paper = { real: 0, real_pnl: 0, real_est_pnl: 0 };\n"
         "console.log(JSON.stringify({ all: s(null), last3: s({ from: 2.5, to: 5.5 }), none: s({ from: 2, to: 2 }),\n"
         "  peak: [peak(100, 900, 400), peak(100, 900), peak(-300), peak()],\n"
-        "  day: onTradingDay([{ session: '2026-12-18', trading_day: '2026-12-21' }, { session: 'x' }]).map((p) => p.session),\n"
+        "  day: onTradingDay([{ session: '2026-12-18', trading_day: '2026-12-21' }, { session: 'x' }]).map((p) => [p.session, p.night || '']),\n"
         "  paper: fleetPnlHasReal([paper]), book: fleetPnlHasReal([{ ...paper, real_pnl: -120 }]) }));\n"
     )
     got = _node(prog, pts)
@@ -608,7 +608,7 @@ def test_window_summary_and_real_detection():
     assert got["last3"] == [300, 2, 1]
     assert got["none"] == [0, 0, 0]
     assert got["peak"] == [-500, 0, -300, 0]       # an account that only lost is below its start
-    assert got["day"] == ["2026-12-21", "x"]
+    assert got["day"] == [["2026-12-21", "2026-12-18"], ["x", ""]]
     # The coordinator's round trips carry P&L without a per-sleeve real count.
     assert got["paper"] is False and got["book"] is True
 
@@ -618,13 +618,13 @@ def test_window_summary_and_real_detection():
 _BOOK = {"available": True, "execution_mode": "auto", "net_qty": 2, "avg_entry": 45000,
          "guard": {}, "pending_target_net": None, "updated_at": "2026-12-24 09:00:00",
          "cost_per_rt_twd": 70, "open_episode": False,
-         "today": {"net_pnl": 1400, "gross_pnl": 1470, "trades": 1, "wins": 1, "losses": 0,
+         "session": {"net_pnl": 1400, "gross_pnl": 1470, "trades": 1, "wins": 1, "losses": 0,
                    "missing": 0, "estimated": 0}}
 
 
 def _bot(name="A", mode="auto", state="RUNNING", **over):
     return {"id": name, "bot_name": name, "active": True, "trading_mode": mode, "state": state,
-            "pnl_today": -50, "position": None, "real": None, "loss": None, "error": "",
+            "pnl_session": -50, "pnl_today": -50, "trading_day_start": "2026-12-23 15:00", "position": None, "real": None, "loss": None, "error": "",
             "session_stale": False, "last_decision": None, **over}
 
 
@@ -634,7 +634,7 @@ def _hero(bots, book=None, **app) -> dict:
     methods = "".join(f"  {n}({_method_sig(n)}) {{{_method_body(n)}}},\n"
                       for n in ("leadBook", "fleetIssues", "renderHero"))
     prog = (
-        _fns("isRealMode", "guardChips", "bookAgeMin", "fleetPnlHasReal", "drops") + states +
+        _fns("isRealMode", "guardChips", "bookAgeMin", "fleetPnlHasReal", "drops", "sessionName", "shownSession") + states +
         "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
         "const BOOK_QUIET_MIN = 60;\n"
         # Hover text counts as said: it is where the detail went.
@@ -649,7 +649,7 @@ def _hero(bots, book=None, **app) -> dict:
         "  parentNode: { classList: { toggle() {} } },\n"
         "  replaceChildren(...k) { this.text = k.map(text).join('|'); } }); }\n"
         "const [bots, book, app] = JSON.parse(process.argv[process.argv.length - 1]);\n"
-        "const App = { fleet: { bots, now: '2026-12-24 09:02:00', market: { session: 'DAY' } }, book, fleetPnl: null, fleetPnlBook: '', bookFailed: false, ...app,\n"
+        "const App = { fleet: { bots, now: '2026-12-24 09:02:00', market: { session: 'DAY', shown: { date: '2026-12-24', slot: 'DAY' } } }, book, fleetPnl: null, fleetPnlBook: '', bookFailed: false, ...app,\n"
         + methods + "};\nApp.renderHero();\n"
         "console.log(JSON.stringify(Object.fromEntries(Object.entries(nodes).map(([k, n]) =>\n"
         "  [k, n.hidden ? null : n.text]))));\n"
@@ -659,23 +659,42 @@ def _hero(bots, book=None, **app) -> dict:
 
 def test_lead_figure_marks_what_it_leaves_out():
     got = _hero([_bot()], _BOOK)
-    assert "hero.today_net|1400[" in got["h-today"] and "hero.gross 1470" in got["h-today"]
+    assert "hero.today_net(sess.day(12/24))|1400[" in got["h-today"] and "hero.gross 1470" in got["h-today"]
     assert "rb.excluded" not in got["h-today"] and "hero.open_part" not in got["h-today"]
     # A closed trip with no price: unknown, not zero.
-    today = dict(_BOOK["today"], net_pnl=0, gross_pnl=0, trades=0, wins=0, missing=1)
-    got = _hero([_bot()], dict(_BOOK, today=today, open_episode=True))["h-today"]
+    today = dict(_BOOK["session"], net_pnl=0, gross_pnl=0, trades=0, wins=0, missing=1)
+    got = _hero([_bot()], dict(_BOOK, session=today, open_episode=True))["h-today"]
     assert "|—|" in got and "rb.excluded(1)" in got and "hero.open_part" in got
     # No book, today's only real trade estimated.
-    real = {"trades": 1, "trades_today": 1, "trades_today_real": 0, "pnl_today_real": 0, "pnl_today": -3000}
+    real = {"trades": 1, "trades_session": 1, "trades_session_real": 0, "pnl_session_real": 0, "pnl_today_real": 0}
     got = _hero([_bot(real=real)])["h-today"]
-    assert "hero.today_gross|—|" in got and "hero.est_out(1)" in got
+    assert "hero.today_gross(sess.day(12/24))|—|" in got and "hero.est_out(1)" in got
 
 
 def test_real_loss_stays_after_the_bot_is_switched_to_paper():
-    real = {"trades": 1, "trades_today": 1, "trades_today_real": 1, "pnl_today_real": -3100}
+    real = {"trades": 1, "trades_session": 1, "trades_session_real": 1, "pnl_session_real": -3100, "pnl_today_real": -3100}
     got = _hero([_bot(mode="paper", real=real)])["h-today"]
-    assert "hero.today_gross|-3100|" in got
-    assert "hero.today_sim|-50|" in _hero([_bot(mode="paper")])["h-today"]
+    assert "hero.today_gross(sess.day(12/24))|-3100|" in got
+    assert "hero.today_sim(sess.day(12/24))|-50|" in _hero([_bot(mode="paper")])["h-today"]
+
+
+def test_a_day_session_also_says_its_total_with_the_night_before():
+    """The chart's last bar holds both sessions, so the figure above it would
+    otherwise look wrong (+1,030 over a bar at -980)."""
+    got = _hero([_bot()], dict(_BOOK, today={"net_pnl": -980}))["h-today"]
+    assert "hero.with_night(sess.night(12/23))-980" in got
+    assert "hero.with_night" not in _hero([_bot()], dict(_BOOK, today={"net_pnl": 1400}))["h-today"]
+    assert "-7" in _hero([_bot(pnl_today=-7, mode="paper")])["h-today"]
+
+
+def test_a_day_is_labelled_by_its_sessions_and_never_ahead_of_time():
+    prog = (_fns("sessionName", "shownSession", "dayOpened", "dayName") +
+            "const t = (k, p) => k + (p ? '(' + Object.values(p).join(',') + ')' : '');\n"
+            "const day = (now) => dayName('2026-12-24', '2026-12-28', now);\n"
+            "console.log(JSON.stringify([day('2026-12-25 10:19:00'), day('2026-12-28 08:44:59'), day('2026-12-28 08:45:00'),\n"
+            "  dayName('', '2026-12-28', ''), dayName('', '', ''), shownSession({ market: { shown: null } }), shownSession(null)]));\n")
+    night, both = "sess.night(12/24)", "sess.both(sess.night(12/24),sess.day(12/28))"
+    assert _node(prog) == [night, night, both, "2026-12-28", "—", "sess.latest", "sess.latest"]
 
 
 def test_all_healthy_only_when_everything_is():
@@ -755,11 +774,11 @@ def test_water_level_is_a_real_ratio_and_moves_only_when_the_figure_does():
 def test_on_paper_the_table_is_simulated_and_adds_up_to_the_chart():
     """207,460 in the table against 415,310 on the chart: the paper section
     left out the simulated record of the bots that send real orders."""
-    bots = [_bot("R", pnl_total=207850, pnl_today=-5, real={"trades": 3, "pnl_total": 90000}),
-            _bot("P", mode="paper", pnl_total=207460, pnl_today=7)]
+    bots = [_bot("R", pnl_total=207850, pnl_session=-5, real={"trades": 3, "pnl_total": 90000}),
+            _bot("P", mode="paper", pnl_total=207460, pnl_session=7)]
     methods = "".join(f"  {n}({_method_sig(n)}) {{{_method_body(n)}}},\n" for n in ("leadBook", "renderFleet"))
     prog = (
-        _fns("isRealMode", "maybeReal", "fleetPnlHasReal") +
+        _fns("isRealMode", "maybeReal", "fleetPnlHasReal", "sessionName", "shownSession") +
         "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
         "const el = (tag, props, ...kids) => ({ text: kids.map(text).join('|') });\n"
         "const td = (label, kid) => ({ text: text(kid) }), t = (k) => k, money = (v) => ({ text: String(v) });\n"
