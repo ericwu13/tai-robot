@@ -93,6 +93,9 @@ DEFAULT_PORT = 8765
 CACHE_TTL_S = 3.0
 CACHE_MAX_KEYS = 64
 MAX_CONTROL_BODY = 4096
+# A longer body is refused, but still read up to here so the refusal arrives.
+MAX_DROPPED_BODY = 65536
+BODY_TIMEOUT_S = 5
 # A custom header turns any cross-site request into a CORS preflight, which
 # this server never answers (no OPTIONS handler) -- so a page on another
 # origin cannot drive the controls even through the viewer's own browser.
@@ -286,7 +289,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send(403, b"forbidden", "text/plain; charset=utf-8")
         return False
 
+    def _read_body(self) -> bytes | None:
+        """The request body, or None when it is missing, malformed, late or too long.
+
+        Called before any reply, refusals included: closing a socket with
+        unread bytes makes Windows reset it, and the client gets WinError
+        10053 instead of the answer.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        if not 0 < length <= MAX_DROPPED_BODY:
+            return None
+        self.connection.settimeout(BODY_TIMEOUT_S)
+        try:
+            raw = self.rfile.read(length)
+        except OSError:
+            return None
+        finally:
+            self.connection.settimeout(None)
+        return raw if length <= MAX_CONTROL_BODY else None
+
     def do_POST(self):  # noqa: N802 — http.server API
+        raw = self._read_body()
         if not self._allowed():
             return
         if urlparse(self.path).path != "/api/control" or not self.control_enabled:
@@ -311,15 +337,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 or not same_origin):
             reply(403, False, "forbidden", log="forbidden")
             return
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
-        if not 0 < length <= MAX_CONTROL_BODY:
+        if raw is None:
             reply(400, False, "bad request", log="bad request")
             return
         try:
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             body = None
         loss_limit = body.get("loss_limit") if isinstance(body, dict) else None
