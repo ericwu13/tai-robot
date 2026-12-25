@@ -806,7 +806,18 @@ def _bucket(rows: list[dict]) -> dict:
     }
 
 
+def _night_of(day: str) -> str:
+    """Open date of the night session that starts trading date ``day``."""
+    when = _parse_when(day + " 08:45")
+    if when is None:
+        return ""
+    start = snapshot.trading_day_start(when)
+    return start.strftime("%Y-%m-%d") if start.hour == 15 else ""
+
+
 def summarize_trips(trips: list[dict], now: datetime) -> dict:
+    """Totals per trading day, for the whole history, and for the one
+    session the page leads with (``snapshot.session_start``)."""
     today_key = taifex_trading_date(now)
     by_day: dict[str, list[dict]] = {}
     for row in trips:
@@ -817,12 +828,17 @@ def summarize_trips(trips: list[dict], now: datetime) -> dict:
         bucket = _bucket(by_day[key])
         bucket["trading_day"] = key
         bucket["today"] = key == today_key
+        bucket["night"] = _night_of(key)
         days.append(bucket)
     today_rows = by_day.get(today_key, [])
     today = _bucket(today_rows)
     today["trading_day"] = today_key
     period = _bucket(trips)
-    return {"today": today, "days": days, "period": period,
+    start = snapshot.session_start(now)
+    session = _bucket([r for r in trips if (at := _parse_when(r.get("exit_time"))) is not None
+                       and _as_tpe(at) >= start])
+    return {"today": today, "session": session, "current_night": _night_of(today_key),
+            "days": days, "period": period,
             "trading_day_key": today_key,
             "current_trading_day": today_key}
 

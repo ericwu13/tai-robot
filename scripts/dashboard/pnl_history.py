@@ -18,15 +18,15 @@ is ``real_pnl.classify``. ``real_cumulative`` counts ``real`` trades only:
 an ``estimated`` trade substitutes the simulated price for a fill that was
 never recorded, so it is reported beside the line, not on it.
 
-``/pnl-history/fleet`` adds ``trading_day``, the TAIFEX trading date the
-account book uses for that session (Friday's night is Monday), and, on a
-coordinator install, the account's own figures (``_overlay_portfolio_real``)::
+Every point has ``trading_day``, the TAIFEX trading date the account book
+uses for that session (Friday's night is Monday).
+``/pnl-history/fleet`` adds, on a coordinator install, the account's own figures (``_overlay_portfolio_real``)::
 
      "acct_pnl": 830, "acct_cumulative": 4100,   # net of the book's estimated cost
      "acct_gross": 900, "acct_trips": 1, "acct_estimated": 0, "acct_missing": 0
 
 They use the book's rule (estimated trips count, a missing price does not), so
-the last point equals 實單帳本's 本交易日 and all-time net.
+the last point equals 實單帳本's ``today`` and all-time net.
 
 A trade belongs to the trading day it EXITED in, by the dashboard's own
 boundary (``snapshot.trading_day_start``: the most recent night-session
@@ -142,7 +142,7 @@ def _bot_sessions(now: datetime, bot_dir: str, session_of, book=None) -> dict[st
     A coordinator sleeve whose session.json missed an exit (#432) lacks
     the trades its portfolio_state.json counts. Those go on the current
     session's simulated figures under the same rule as the fleet row's
-    本交易日 (``snapshot.book_catchup``); their real fills are unknown.
+    ``pnl_today`` (``snapshot.book_catchup``); their real fills are unknown.
     """
     trades = snapshot._session_trades(bot_dir)
     per = _per_session(trades, _point_value(bot_dir), session_of)
@@ -159,7 +159,13 @@ def _bot_sessions(now: datetime, bot_dir: str, session_of, book=None) -> dict[st
 
 def bot_history(now: datetime, bot_dir: str, session_of=None) -> list[dict]:
     session_of = session_of or _SessionOf()
-    return _cumulate(_bot_sessions(now, bot_dir, session_of), current_session(now))
+    return _dated(_cumulate(_bot_sessions(now, bot_dir, session_of), current_session(now)))
+
+
+def _dated(points: list[dict]) -> list[dict]:
+    for p in points:
+        p["trading_day"] = trading_day(p["session"])
+    return points
 
 
 def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False,
@@ -186,10 +192,7 @@ def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
     points = _cumulate(combined, current_session(now))
-    points = _overlay_portfolio_real(now, base_dir, points, session_of)
-    for p in points:
-        p["trading_day"] = trading_day(p["session"])
-    return points
+    return _dated(_overlay_portfolio_real(now, base_dir, points, session_of))
 
 
 def trading_day(session: str) -> str:

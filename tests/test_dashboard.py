@@ -309,55 +309,29 @@ def test_server_routes(live_server):
     assert json.loads(body)["bot"]["id"] == "TMF00_alpha"
 
 
-def test_trading_day_pnl_label_is_ben_jiaoyi_ri(live_server):
-    """pnl_today is the TAIFEX trading day (night session + day session).
+def test_figures_are_named_by_session_never_by_a_day_to_come(live_server):
+    """The page's current figures cover one session, named by the date it opened.
 
-    The zh-TW label is 本交易日. The calendar-day word 今日 must not
-    name that column, and there is no English "Today" label for it.
+    "This trading day" hid which sessions were in the number, and before a
+    holiday its official date is still to come. The calendar words 今日 / Today
+    stay banned too.
     """
     status, ctype, body = _get(live_server + "/")
     assert status == 200 and ctype.startswith("text/html")
     page = body.decode("utf-8")
-    # The label moved into the zh table. The column, its window title, the
-    # fleet/detail tiles and the real-order column still use that wording.
     from tests.test_dashboard_i18n import i18n_tables
     zh, en = i18n_tables(page)
-    assert zh["col.day"] == "本交易日"
-    assert en["col.day"] == "Trading day (sim)"
-    assert zh["col.day_title"] == "自最近一次夜盤開盤（15:00）起"
-    assert 'data-i18n-title="col.day_title"' in page
-    # Master counted every "本交易日" (14). The bare label is one key; the
-    # other hits are longer phrases or comments. Dropping any of them fails.
-    bare = page.count('data-i18n="col.day"') + page.count('t("col.day")')
-    real_col = (page.count('data-i18n="col.day_real"')
-                + page.count('t("col.day_real")'))
-    assert bare == 1          # detail tile
-    assert real_col == 1      # detail tile
-    # The main page: one column for real and paper, each row its own kind.
-    assert page.count('data-i18n="col.day_any"') == 1
-    assert page.count('t("real.day_title"') == 1
-    assert page.count('t("trades.today_n"') == 1
-    assert page.count('t("trades.no_real"') == 1
-    comments = page.count("本交易日 / 先前") + page.count("one 本交易日 header")
-    assert comments == 3
-    # Master's page.count("本交易日") == 14 included a copy of the phrase at
-    # each call site. #403 keeps each phrase once in the zh table, so the
-    # file now holds the substring 9 times (5 table values + these 3
-    # comments + sleeve.today_missing, #432) plus the three 實單帳本
-    # labels (rb.loss, rb.none_today, rb.less). This reads that count; the
-    # per-site checks above cover the call sites. Plus the main page's
-    # hero.today_net/_gross/_sim, hero.none_closed and col.day_any.
-    assert page.count("本交易日") == 17
-    assert all("本交易日" in zh[k] for k in ("hero.today_net", "hero.today_gross", "hero.today_sim",
-                                             "hero.none_closed", "col.day_any"))
-    assert all("本交易日" in zh[k] for k in ("rb.loss", "rb.none_today", "rb.less"))
-    assert zh["sleeve.today_missing"].endswith("未計入本交易日")
-    assert zh["col.day_real"] == "本交易日實單"
-    assert 't("col.day_real")' in page
-    assert "本交易日已實現" not in page
-    assert "今日" not in page
-    assert page.count("Today") == 1
-    assert '"rb.range_today": "Today"' in page
+    for word in ("本交易日", "今日", "Today"):
+        assert word not in page
+    # 交易日 is left only where trading days are counted.
+    assert {k for k, v in zh.items() if "交易日" in v} == {"nb.no_checks", "mb.span", "chips.trend_note"}
+    assert (zh["sess.day"], zh["sess.night"]) == ("{p0} 日盤", "{p0} 夜盤")
+    for key in ("hero.today_net", "hero.today_gross", "hero.today_sim", "col.day_real", "trades.today_n"):
+        assert "{p0}" in zh[key] and "{p0}" in en[key], key
+    # The broker's figure keeps its own window, so it is not named as this session's.
+    assert zh["rb.loss"] == "券商目前累計" and "虧損上限" in zh["rb.loss_title"]
+    hero = page[page.index("  renderHero() {"):page.index("  renderFleet() {")]
+    assert "broker_loss" not in hero
 
 
 @pytest.mark.parametrize("path", ["/api/bot?id=../TMF00_alpha", "/api/bot?id=",
@@ -517,6 +491,42 @@ def test_pnl_today_is_the_taifex_trading_day(tmp_path):
     s = snapshot.bot_summary(NOW, str(d), pid_alive_fn=_alive)
     assert (s["pnl_today"], s["trades_today"]) == (500, 2)
     assert s["trading_day_start"] == "2026-10-23 15:00"
+
+
+def test_pnl_session_is_monday_alone_not_friday_night(tmp_path):
+    trades = [_trade(700, "2026-12-18 16:30:00"),     # Fri night: same trading day
+              _trade(-200, "2026-12-21 09:50:00"),    # Mon day
+              _trade(1000, "2026-12-18 13:40:00")]    # Fri day
+    s = snapshot.bot_summary(datetime(2026, 12, 21, 10, 0, tzinfo=TZ_TPE),
+                             str(make_bot(tmp_path, trades=trades)), pid_alive_fn=_alive)
+    assert (s["pnl_today"], s["trades_today"]) == (500, 2)
+    assert (s["pnl_session"], s["trades_session"]) == (-200, 1)
+    assert s["session_start"] == "2026-12-21 08:45"
+
+
+@pytest.mark.parametrize("now, start, shown, opens", [
+    ("2026-12-24 07:00", "2026-12-23 15:00", ("2026-12-23", "NIGHT"), "2026-12-24 08:45"),
+    ("2026-12-24 08:45", "2026-12-24 08:45", ("2026-12-24", "DAY"), ""),
+    ("2026-12-24 14:30", "2026-12-24 08:45", ("2026-12-24", "DAY"), "2026-12-24 15:00"),
+    ("2026-12-25 02:00", "2026-12-24 15:00", ("2026-12-24", "NIGHT"), ""),     # past midnight
+    ("2026-12-25 10:19", "2026-12-24 15:00", ("2026-12-24", "NIGHT"), "2026-12-28 08:45"),   # holiday
+    ("2026-12-25 16:00", "2026-12-24 15:00", ("2026-12-24", "NIGHT"), "2026-12-28 08:45"),   # no night opens
+    ("2026-12-28 09:00", "2026-12-28 08:45", ("2026-12-28", "DAY"), ""),
+])
+def test_shown_session_is_the_open_one_or_the_last_closed(now, start, shown, opens):
+    at = datetime.strptime(now, "%Y-%m-%d %H:%M").replace(tzinfo=TZ_TPE)
+    assert snapshot.session_start(at).strftime("%Y-%m-%d %H:%M") == start
+    m = snapshot.market_state(at)
+    assert (m["shown"]["date"], m["shown"]["slot"]) == shown and m["next_open"] == opens
+
+
+def test_shown_session_without_a_calendar(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("calendar unavailable")
+    monkeypatch.setattr("src.regime.switch_logic.current_session", boom)
+    at = datetime(2026, 12, 24, 10, 0, tzinfo=TZ_TPE)
+    assert snapshot.session_start(at) == snapshot.trading_day_start(at)
+    assert snapshot.market_state(at)["shown"] is None and snapshot.market_state(at)["degraded"] is True
 
 
 def test_session_json_reopened_only_when_it_changes(tmp_path, monkeypatch):

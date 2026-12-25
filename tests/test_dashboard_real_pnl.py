@@ -252,17 +252,17 @@ def _index_html() -> str:
 
 def test_today_real_column_is_wired_into_the_fleet_row():
     html = _index_html()
-    # 今日 is banned as a label (test_trading_day_pnl_label_is_ben_jiaoyi_ri):
-    # the window is the TAIFEX trading day from the 15:00 night open, not a
-    # calendar day, so the column reuses the existing 本交易日 wording.
+    # 今日 is banned as a label: the window is one session, named by its open
+    # date (test_figures_are_named_by_session_never_by_a_day_to_come).
     assert "今日" not in html
     from tests.test_dashboard_i18n import i18n_tables
     zh, _en = i18n_tables(html)
-    assert zh["col.day_real"] == "本交易日實單", "fleet header lost the column's zh label"
+    assert zh["col.day_real"] == "{p0} 實單"
+    assert 'id="th-session"' in html and '$("th-session").textContent = label' in html
     # Real money while the page shows real money, simulated on 模擬.
-    assert 'td(t("col.day_any"), real ? realDayCell(r) : money(b.pnl_today), "num")' in html
+    assert 'td(shownSession(this.fleet), real ? realDayCell(r) : money(b.pnl_session), "num")' in html
     assert 'const real = maybeReal(b.trading_mode) && this.leadBook() === "real";' in html
-    assert "pnl_today_real" in html and "trades_today_real" in html
+    assert "pnl_session_real" in html and "trades_session_real" in html
 
 
 def test_empty_fleet_colspan_matches_the_header_count():
@@ -286,7 +286,7 @@ def test_trade_list_groups_today_separately():
     from tests.test_dashboard_i18n import i18n_tables
     zh, _en = i18n_tables(html)
     assert 'head(t("trades.today_n"' in html and 'head(t("trades.older"))' in html
-    assert zh["trades.today_n"].startswith("本交易日（") and zh["trades.older"] == "先前"
+    assert zh["trades.today_n"].startswith("{p0}（") and zh["trades.older"] == "先前"
     assert "tr.grp td" in html, "group header has no style"
 
 
@@ -295,7 +295,7 @@ def _group_trades_under_node(day_start, exit_dts):
 
     ``bot_detail`` only reverses the stored list, so the grouper must not
     assume the history is sorted by close time. Counting matches and then
-    slicing by that count put a 3-day-old trade under 本交易日 while the
+    slicing by that count put a 3-day-old trade in the first group while the
     header count still read correctly — caught on the rendered page, so
     the partition is pinned here.
     """
@@ -355,14 +355,14 @@ def test_one_bot_leads_with_the_money_it_makes_now():
         "const t = (k, p) => k + (p ? '(' + Object.values(p).join(',') + ')' : ''), fmtInt = String;\n"
         "const money = (v) => ({ text: String(v) });\n"
         "const tile = (k, v, sub) => [k, text(v), [].concat(sub || []).map(text).join('')];\n"
-        "console.log(JSON.stringify(JSON.parse(process.argv[process.argv.length - 1]).map(pnlTiles)));\n")
-    real = {"trades": 3, "trades_today": 1, "pnl_today": -7, "pnl_total": 90, "estimated": 0, "unreliable": 0,
+        "console.log(JSON.stringify(JSON.parse(process.argv[process.argv.length - 1]).map((b) => pnlTiles(b, 'S'))));\n")
+    real = {"trades": 3, "trades_session": 1, "pnl_session": -7, "pnl_total": 90, "estimated": 0, "unreliable": 0,
             "missing": 0, "slippage_total": -5, "sim_pnl_same_trades": 95, "trusted_from": "2026-07-26"}
-    bot = {"pnl_today": 11, "pnl_total": 220, "trading_mode": "auto", "real": real}
+    bot = {"pnl_session": 11, "pnl_total": 220, "trading_mode": "auto", "real": real}
     on, paper, was, bad = _node(prog, [bot, dict(bot, trading_mode="paper", real=None), dict(bot, trading_mode="paper"),
                                        dict(bot, real=dict(real, trades=0, unreliable=2))])
-    assert on[0] == ["col.day_real", "-7", "pnl.sim11"] and on[1] == ["tile.real_pnl", "90", "pnl.sim220"]
+    assert on[0] == ["col.day_real(S)", "-7", "pnl.sim11"] and on[1] == ["tile.real_pnl", "90", "pnl.sim220"]
     assert on[2][:2] == ["tile.slip", "-5"]
-    assert paper == [["col.day", "11", ""], ["tile.sim_pnl", "220", ""]]
+    assert paper == [["S", "11", ""], ["tile.sim_pnl", "220", ""]]
     assert was[1] == ["tile.sim_pnl", "220", "pnl.real90"]
     assert bad[0][1] == "—" and bad[1][1] == "real.no_trusted" and "real.bad_price(2" in bad[1][2] and len(bad) == 2
