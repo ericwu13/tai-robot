@@ -326,12 +326,10 @@ def test_figures_are_named_by_session_never_by_a_day_to_come(live_server):
     # 交易日 is left only where trading days are counted.
     assert {k for k, v in zh.items() if "交易日" in v} == {"nb.no_checks", "mb.span", "chips.trend_note"}
     assert (zh["sess.day"], zh["sess.night"]) == ("{p0} 日盤", "{p0} 夜盤")
-    for key in ("hero.today_net", "hero.today_gross", "hero.today_sim", "col.day_real", "trades.today_n"):
+    for key in ("hero.today_net", "hero.today_sim", "col.day_real", "trades.today_n"):
         assert "{p0}" in zh[key] and "{p0}" in en[key], key
-    # The broker's figure keeps its own window, so it is not named as this session's.
-    assert zh["rb.loss"] == "券商目前累計" and "虧損上限" in zh["rb.loss_title"]
-    hero = page[page.index("  renderHero() {"):page.index("  renderFleet() {")]
-    assert "broker_loss" not in hero
+    # The broker's figure is shown over the same sessions, never raw.
+    assert "broker_loss_today" not in page and "brokerLine(book.broker_period)" in page
 
 
 @pytest.mark.parametrize("path", ["/api/bot?id=../TMF00_alpha", "/api/bot?id=",
