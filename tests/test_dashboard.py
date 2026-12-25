@@ -347,6 +347,34 @@ def test_server_is_get_only(live_server):
     assert exc.value.code == 405
 
 
+def _post_headers_only(url, length):
+    """A raw POST whose body has not been sent yet."""
+    import socket
+    host, port = url.removeprefix("http://").split(":")
+    s = socket.create_connection((host, int(port)), timeout=10)
+    s.sendall(f"POST /api/control HTTP/1.0\r\nHost: {host}:{port}\r\n"
+              f"Content-Length: {length}\r\n\r\n".encode())
+    return s
+
+
+def test_a_refused_post_is_read_before_the_reply(live_server):
+    """Closing with the body unread makes Windows reset the connection, and the
+    client gets WinError 10053 instead of the refusal."""
+    with _post_headers_only(live_server, 4) as s:
+        s.settimeout(0.3)
+        with pytest.raises(TimeoutError):      # the body is still on its way
+            s.recv(1)
+        s.settimeout(10)
+        s.sendall(b"body")
+        assert s.recv(64).startswith(b"HTTP/1.0 405")
+
+
+def test_a_body_that_never_comes_does_not_hold_the_reply(live_server, monkeypatch):
+    monkeypatch.setattr(server, "BODY_TIMEOUT_S", 0.2)
+    with _post_headers_only(live_server, 4) as s:
+        assert s.recv(64).startswith(b"HTTP/1.0 405")
+
+
 def test_refuses_non_tailscale_bind(capsys):
     assert server.main(["--bind", "0.0.0.0"]) == 2
     assert "refusing" in capsys.readouterr().err
