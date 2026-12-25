@@ -235,6 +235,14 @@ def test_fleet_row_carries_the_today_real_fields(tmp_path):
     json.dumps(s["real"])                                     # serialisable for the page
 
 
+def test_real_session_leaves_out_the_night_before():
+    trades = [trade(real_entry=45000, real_exit=44900, exit_dt="2026-10-23 16:30:00", entry_dt="2026-10-23 15:30:00"),
+              trade(real_entry=45000, real_exit=44950, exit_dt="2026-10-26 09:30:00", entry_dt="2026-10-26 09:00:00")]
+    s = real_pnl.summarize(trades, PV, DAY_START, real_pnl._parse("2026-10-26 08:45:00"))
+    assert (s["pnl_today_real"], s["trades_today_real"]) == (1500 - 2 * COST, 2)
+    assert (s["pnl_session_real"], s["trades_session_real"]) == (500 - COST, 1)
+
+
 def test_bot_that_never_placed_a_real_order_has_no_real_block():
     assert real_pnl.summarize([trade(source="paper")], PV, DAY_START) is None
 

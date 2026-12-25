@@ -94,7 +94,8 @@ def test_bot_history_cumulates_sim_and_real_only(tmp_path):
         _trade("2026-11-06 09:30", 100, real="missing"),                # NOT on the real line
     ])
     pts = pnl_history.bot_history(NOW, str(d))
-    assert [p["session"] for p in pts] == ["2026-11-04", "2026-11-05"]
+    assert [(p["session"], p["trading_day"]) for p in pts] == [
+        ("2026-11-04", "2026-11-05"), ("2026-11-05", "2026-11-06")]
     first, second = pts
     assert (first["sim_pnl"], first["sim_cumulative"]) == (700, 700)
     assert (first["real_pnl"], first["real_cumulative"]) == (1000 - COST,) * 2
