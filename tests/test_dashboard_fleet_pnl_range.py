@@ -634,7 +634,7 @@ def _hero(bots, book=None, **app) -> dict:
     methods = "".join(f"  {n}({_method_sig(n)}) {{{_method_body(n)}}},\n"
                       for n in ("leadBook", "fleetIssues", "renderHero"))
     prog = (
-        _fns("isRealMode", "guardChips", "bookAgeMin", "fleetPnlHasReal", "drops", "sessionName", "shownSession") + states +
+        _fns("isRealMode", "guardChips", "bookAgeMin", "fleetPnlHasReal", "drops", "sessionName", "shownSession", "brokerLine") + states +
         "const text = (k) => (k == null ? '' : typeof k === 'object' ? k.text : String(k));\n"
         "const BOOK_QUIET_MIN = 60;\n"
         # Hover text counts as said: it is where the detail went.
@@ -668,13 +668,13 @@ def test_lead_figure_marks_what_it_leaves_out():
     # No book, today's only real trade estimated.
     real = {"trades": 1, "trades_session": 1, "trades_session_real": 0, "pnl_session_real": 0, "pnl_today_real": 0}
     got = _hero([_bot(real=real)])["h-today"]
-    assert "hero.today_gross(sess.day(12/24))|—|" in got and "hero.est_out(1)" in got
+    assert "hero.today_net(sess.day(12/24))|—|" in got and "hero.est_out(1)" in got
 
 
 def test_real_loss_stays_after_the_bot_is_switched_to_paper():
     real = {"trades": 1, "trades_session": 1, "trades_session_real": 1, "pnl_session_real": -3100, "pnl_today_real": -3100}
     got = _hero([_bot(mode="paper", real=real)])["h-today"]
-    assert "hero.today_gross(sess.day(12/24))|-3100|" in got
+    assert "hero.today_net(sess.day(12/24))|-3100|" in got
     assert "hero.today_sim(sess.day(12/24))|-50|" in _hero([_bot(mode="paper")])["h-today"]
 
 
@@ -685,6 +685,17 @@ def test_a_day_session_also_says_its_total_with_the_night_before():
     assert "hero.with_night(sess.night(12/23))-980" in got
     assert "hero.with_night" not in _hero([_bot()], dict(_BOOK, today={"net_pnl": 1400}))["h-today"]
     assert "-7" in _hero([_bot(pnl_today=-7, mode="paper")])["h-today"]
+
+
+def test_broker_figure_sits_under_the_lead_and_names_a_gap():
+    ok = {"value": -1962, "raw": 4230, "removed": 6192, "diff": 0, "open": False, "agrees": True}
+    got = _hero([_bot()], dict(_BOOK, broker_period=ok))["h-today"]
+    assert "rb.loss -1962 ✓[rb.loss_title(4230" in got.replace("+", "") and "rb.loss_cut" in got and "rb.loss_off" not in got
+    off = _hero([_bot()], dict(_BOOK, broker_period=dict(ok, value=-2808, diff=-846, agrees=False)))["h-today"]
+    assert "rb.loss -2808 rb.loss_off(-846)" in off and "✓" not in off
+    held = _hero([_bot()], dict(_BOOK, broker_period=dict(ok, open=True, agrees=None)))["h-today"]
+    assert "rb.loss_open" in held and "✓" not in held and "rb.loss_off" not in held
+    assert "rb.loss" not in _hero([_bot()], dict(_BOOK, broker_period=None))["h-today"]
 
 
 def test_a_day_is_labelled_by_its_sessions_and_never_ahead_of_time():

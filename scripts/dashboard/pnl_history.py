@@ -14,7 +14,7 @@ list, oldest session first, one point per session that closed a trade::
 Trades come from ``session.json`` (``broker.trades``) — the same closed
 trades every other P&L figure on the dashboard uses; ``decisions.csv`` is
 the signal/event log and carries no per-trade P&L. The real classification
-is ``real_pnl.classify``. ``real_cumulative`` counts ``real`` trades only:
+is ``real_pnl.classify``; real figures are net of fee and tax. ``real_cumulative`` counts ``real`` trades only:
 an ``estimated`` trade substitutes the simulated price for a fill that was
 never recorded, so it is reported beside the line, not on it.
 
@@ -22,7 +22,7 @@ Every point has ``trading_day``, the TAIFEX trading date the account book
 uses for that session (Friday's night is Monday).
 ``/pnl-history/fleet`` adds, on a coordinator install, the account's own figures (``_overlay_portfolio_real``)::
 
-     "acct_pnl": 830, "acct_cumulative": 4100,   # net of the book's estimated cost
+     "acct_pnl": 830, "acct_cumulative": 4100,   # net of fee and tax
      "acct_gross": 900, "acct_trips": 1, "acct_estimated": 0, "acct_missing": 0
 
 They use the book's rule (estimated trips count, a missing price does not), so
@@ -99,9 +99,9 @@ def _per_session(trades: list[dict], point_value: int, session_of) -> dict[str, 
         if status in ("real", "estimated", "unreliable", "missing"):
             row[status] += 1
         if status in real_pnl.COUNTED:
-            row["real_est_pnl"] += c["real_pnl"]
+            row["real_est_pnl"] += c["real_net"]
         if status == "real":
-            row["real_pnl"] += c["real_pnl"]
+            row["real_pnl"] += c["real_net"]
     return out
 
 
@@ -214,7 +214,7 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
     ``gross_pnl`` is bucketed by ``_SessionOf`` on ``exit_time`` so the
     x-axis matches ``sim_*`` (Friday night stays on Friday's label).
     Estimated trips go on ``real_est_*`` only. ``acct_*`` is the same day by
-    the account book's own rule, net of its estimated cost.
+    the account book's own rule. All of them are net of fee and tax.
     """
     try:
         from scripts.dashboard import real_book
@@ -234,7 +234,7 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
         if trip.get("gross_pnl") is None:
             row["acct_missing"] += 1
             continue
-        pnl = int(trip["gross_pnl"])
+        pnl = round(trip.get("net_pnl") or 0)
         row["acct_trips"] += 1
         row["acct_gross"] += trip["gross_pnl"]
         row["acct_pnl"] += trip.get("net_pnl") or 0

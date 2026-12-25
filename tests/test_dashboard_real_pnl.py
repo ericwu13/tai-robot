@@ -148,6 +148,19 @@ def test_fill_time_falls_back_to_the_trade_time():
     assert "before #92" in real_pnl.classify(t, PV)["reason"]
 
 
+COST = 48      # one TMF round trip near 45,000: 2 × (15 fee + 9 tax)
+
+
+def test_trade_cost_matches_what_the_broker_charged():
+    # 2026-12-25: 4,460 gross over these five trips, 4,230 on the account.
+    trips = [(37740, 37636), (37770, 38187), (37936, 38256), (38475, 38542), (38396, 38142)]
+    assert sum(real_pnl.trade_cost(10, a, b, 1) for a, b in trips) == 230
+    assert real_pnl.trade_cost(10, 45000, 44900, 2) == 2 * COST
+    assert real_pnl.trade_cost(50, 45000, 44900, 1) == 175            # no observed fee: configured
+    assert real_pnl.trade_cost(50, 45000, 44900, 1, default=70) == 70
+    assert real_pnl.trade_cost(1, 45000, 44900, 1) == 0
+
+
 def test_summary_totals_today_and_exclusions():
     trades = [
         trade(real_entry=45000, real_exit=44950, exit_dt="2026-10-20 13:43:00"),   # +500
@@ -162,11 +175,11 @@ def test_summary_totals_today_and_exclusions():
         trade(source="paper"),                                                     # not real
     ]
     s = real_pnl.summarize(trades, PV, DAY_START)
-    assert s["pnl_total"] == 500 + 1000 + 1000
-    assert (s["pnl_today"], s["trades_today"]) == (2000, 2)
+    assert s["pnl_total"] == 500 + 1000 + 1000 - 3 * COST
+    assert (s["pnl_today"], s["trades_today"]) == (2000 - 2 * COST, 2)
     assert (s["trades"], s["estimated"], s["unreliable"], s["missing"]) == (3, 1, 2, 1)
     assert s["sim_pnl_same_trades"] == 3 * 1000
-    assert s["slippage_total"] == s["pnl_total"] - s["sim_pnl_same_trades"]
+    assert s["slippage_total"] == s["pnl_total"] + 3 * COST - s["sim_pnl_same_trades"]     # prices only
 
 
 def test_today_real_excludes_the_estimated_trade_that_pnl_today_counts():
@@ -184,8 +197,8 @@ def test_today_real_excludes_the_estimated_trade_that_pnl_today_counts():
               entry_dt="2026-10-26 09:40:00"),                        # estimated, today
     ]
     s = real_pnl.summarize(trades, PV, DAY_START)
-    assert (s["pnl_today"], s["trades_today"]) == (2000, 2)
-    assert (s["pnl_today_real"], s["trades_today_real"]) == (1000, 1)
+    assert (s["pnl_today"], s["trades_today"]) == (2000 - 2 * COST, 2)
+    assert (s["pnl_today_real"], s["trades_today_real"]) == (1000 - COST, 1)
 
 
 @pytest.mark.parametrize("exit_dt, counted", [
@@ -198,7 +211,7 @@ def test_today_window_starts_at_the_night_open(exit_dt, counted):
         [trade(real_entry=45000, real_exit=44900, exit_dt=exit_dt,
                entry_dt="2026-10-23 09:00:00")], PV, DAY_START)
     assert s["trades_today_real"] == (1 if counted else 0)
-    assert s["pnl_today_real"] == (1000 if counted else 0)
+    assert s["pnl_today_real"] == (1000 - COST if counted else 0)
 
 
 def test_today_real_is_zero_when_only_untrusted_trades_closed_today():
@@ -222,6 +235,14 @@ def test_fleet_row_carries_the_today_real_fields(tmp_path):
     json.dumps(s["real"])                                     # serialisable for the page
 
 
+def test_real_session_leaves_out_the_night_before():
+    trades = [trade(real_entry=45000, real_exit=44900, exit_dt="2026-10-23 16:30:00", entry_dt="2026-10-23 15:30:00"),
+              trade(real_entry=45000, real_exit=44950, exit_dt="2026-10-26 09:30:00", entry_dt="2026-10-26 09:00:00")]
+    s = real_pnl.summarize(trades, PV, DAY_START, real_pnl._parse("2026-10-26 08:45:00"))
+    assert (s["pnl_today_real"], s["trades_today_real"]) == (1500 - 2 * COST, 2)
+    assert (s["pnl_session_real"], s["trades_session_real"]) == (500 - COST, 1)
+
+
 def test_bot_that_never_placed_a_real_order_has_no_real_block():
     assert real_pnl.summarize([trade(source="paper")], PV, DAY_START) is None
 
@@ -231,7 +252,7 @@ def test_fleet_and_detail_carry_real_pnl(tmp_path):
               trade(real_entry=45000, real_exit=200, exit_dt="2026-10-20 13:43:00")]
     d = make_bot(tmp_path, trades=trades)
     s = snapshot.bot_summary(NOW, str(d), pid_alive_fn=_alive)
-    assert s["real"]["pnl_total"] == 500 and s["real"]["unreliable"] == 1
+    assert s["real"]["pnl_total"] == 500 - COST and s["real"]["unreliable"] == 1
     rows = snapshot.bot_detail(NOW, str(d), pid_alive_fn=_alive)["trades"]
     assert sorted(r["real_status"] for r in rows) == ["real", "unreliable"]
     json.dumps(rows)                                          # serialisable for the page

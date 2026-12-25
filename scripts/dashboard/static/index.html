@@ -891,8 +891,12 @@ const I18N = {
     "rb.guard_halted": "已停止自動下單",
     "rb.fill_pending": "等待成交確認",
     "rb.pending": "委託中：目標 {p0}",
-    "rb.loss": "券商目前累計",
-    "rb.loss_title": "券商回報的帳戶損益，虧損上限看這個數字。何時歸零由券商決定，可能包含前幾盤，不一定等於這一盤的損益",
+    "rb.loss": "券商",
+    "rb.loss_title": "券商目前回報 {p0}（虧損上限看這個數字）",
+    "rb.loss_cut": "其中 {p0} 是前一天的，券商還沒歸零，這裡已扣掉",
+    "rb.loss_open": "含未平倉損益",
+    "rb.loss_off": "和上面差 {p0}",
+    "rb.loss_ok": "和帳上相符",
     "rb.updated": "帳本更新 {p0}",
     "rb.side": "買賣",
     "rb.buy": "買進",
@@ -920,7 +924,7 @@ const I18N = {
     "rb.no_log": "找不到 net_orders.jsonl，無法列出委託",
     "rb.more": "顯示較早的 {p0} 筆",
     "rb.less": "收起較早的",
-    "rb.legend": "主表每列是一筆已平倉的帳戶來回（從空手到再空手，或反手平掉前一段）。未平倉的段落不列，其部分平倉損益等整段結束才計入。毛額＝（出場−進場）×方向×口數×點值；淨額再扣設定的估計成本，不是券商實際手續費與稅。缺價不估價、不計入合計。",
+    "rb.legend": "主表每列是一筆已平倉的帳戶來回（從空手到再空手，或反手平掉前一段）。未平倉的段落不列，其部分平倉損益等整段結束才計入。毛額＝（出場−進場）×方向×口數×點值；淨額再扣手續費與期交稅。缺價不估價、不計入合計。",
     "rb.ambiguous": "找到多個 portfolio_state.json，無法判斷哪個是實單帳本",
     "rb.entry_time": "進場時間",
     "rb.entry_px": "進場價",
@@ -928,7 +932,7 @@ const I18N = {
     "rb.exit_px": "出場價",
     "rb.trip_side": "方向",
     "rb.gross": "毛損益",
-    "rb.net_est": "淨損益（估成本）",
+    "rb.net_est": "淨損益",
     "rb.result": "勝負",
     "rb.strategy": "策略",
     "rb.win": "勝",
@@ -945,9 +949,9 @@ const I18N = {
     "rb.range_30d": "近 30 天",
     "rb.range_all": "全部",
     "rb.range_sum": "所選區間（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
-    "rb.range_net": "所選區間淨額（估成本 {p0}／口） {p1}",
+    "rb.range_net": "所選區間淨額 {p0}",
     "rb.period": "全期累計（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
-    "rb.period_net": "全期累計淨額（估成本 {p0}／口） {p1}",
+    "rb.period_net": "全期累計淨額 {p0}",
     "rb.no_trips_range": "此區間沒有已平倉的實單來回",
     "rb.trips_more": "載入更多",
     "rb.excluded": "缺價未計 {p0} 筆",
@@ -1022,7 +1026,7 @@ const I18N = {
     "req.stopping": "停止中…",
     "req.queued_prefix": "待切換",
     "real.no_trusted": "無可信資料",
-    "real.fees": "未扣手續費及期交稅",
+    "real.fees": "已扣手續費及期交稅",
     "th.real_pnl": "實單損益",
     "tile.real_pnl": "實單累計損益",
     "col.day_real": "{p0} 實單",
@@ -1454,14 +1458,13 @@ const I18N = {
     "pnl.overlay": "疊加台指期走勢",
     "pnl.empty": "尚無已平倉交易",
     "hero.today_net": "{p0} 實單淨損益",
-    "hero.today_gross": "{p0} 實單損益",
     "hero.today_sim": "{p0} 模擬損益",
     "hero.sim_note": "全部機器人加總，不是真錢",
     "hero.record": "{p0} 勝 {p1} 負",
     "hero.none_closed": "這一盤沒有平倉",
     "hero.with_night": "加上 {p0}合計 ",
     "hero.gross": "扣成本前",
-    "hero.cost_title": "估計成本每口來回 {p0}，不是券商實際手續費與稅",
+    "hero.cost_title": "已扣手續費及期交稅",
     "hero.open_part": "部位未平，部分損益未計入",
     "hero.est_out": "另有 {p0} 筆缺實際成交價，未計入",
     "hero.unreal_title": "實單機器人持倉的未實現損益合計",
@@ -1476,12 +1479,11 @@ const I18N = {
     "issue.book_old": "帳本讀取失敗，部位和損益停在 {p0}",
     "rb.all_time": "全期淨損益（估）",
     "rb.record": "{p0} 筆，{p1} 勝 {p2} 負",
-    "col.cum_title": "實單機器人是實際成交，未扣手續費及期交稅；切到「模擬」時全部顯示模擬",
+    "col.cum_title": "實單機器人是實際成交，已扣手續費及期交稅；切到「模擬」時全部顯示模擬",
     "fleet.sect_real": "實單 {p0} 個",
     "fleet.sect_paper": "模擬 {p0} 個",
     "fleet.n_trades": "{p0} 筆",
     "fp.day_net": "每日淨損益",
-    "fp.day_gross": "每日損益（未扣手續費及期交稅）",
     "fp.day_sim": "每日模擬損益",
     "fp.day_sim_title": "自本次部署起，未扣費用",
     "fp.cum": "累計",
@@ -1570,8 +1572,12 @@ const I18N = {
     "rb.guard_halted": "Automatic orders halted",
     "rb.fill_pending": "Awaiting fill confirmation",
     "rb.pending": "Order working: target {p0}",
-    "rb.loss": "Broker running total",
-    "rb.loss_title": "The broker's own account P&L, which the loss limit reads. The broker decides when it resets, so it can span several sessions and differ from this session's P&L",
+    "rb.loss": "Broker",
+    "rb.loss_title": "The broker now reports {p0} (the loss limit reads this)",
+    "rb.loss_cut": "{p0} of it is the previous day, which the broker has not reset yet; removed here",
+    "rb.loss_open": "Includes open P\&L",
+    "rb.loss_off": "{p0} off the figure above",
+    "rb.loss_ok": "Agrees with the book",
     "rb.updated": "Book updated {p0}",
     "rb.side": "Side",
     "rb.buy": "Buy",
@@ -1599,7 +1605,7 @@ const I18N = {
     "rb.no_log": "net_orders.jsonl not found; orders cannot be listed",
     "rb.more": "Show {p0} earlier",
     "rb.less": "Hide earlier",
-    "rb.legend": "Each main row is one completed account round trip (flat to flat, or a flip that closes the prior trip). An open episode has no row; partial realized P&L on it is counted only after the net is flat again. Gross = (exit − entry) × side × lots × point value. Net subtracts the configured estimated cost, not the broker's actual fee and tax. A missing price is not guessed and is left out of totals.",
+    "rb.legend": "Each main row is one completed account round trip (flat to flat, or a flip that closes the prior trip). An open episode has no row; partial realized P&L on it is counted only after the net is flat again. Gross = (exit − entry) × side × lots × point value. Net also subtracts the fee and the transaction tax. A missing price is not guessed and is left out of totals.",
     "rb.ambiguous": "More than one portfolio_state.json found; the real book cannot be chosen",
     "rb.entry_time": "Entry time",
     "rb.entry_px": "Entry",
@@ -1607,7 +1613,7 @@ const I18N = {
     "rb.exit_px": "Exit",
     "rb.trip_side": "Side",
     "rb.gross": "Gross P&L",
-    "rb.net_est": "Net P&L (est. cost)",
+    "rb.net_est": "Net P&L",
     "rb.result": "Result",
     "rb.strategy": "Strategy",
     "rb.win": "Win",
@@ -1624,9 +1630,9 @@ const I18N = {
     "rb.range_30d": "Last 30 days",
     "rb.range_all": "All",
     "rb.range_sum": "Selected range (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
-    "rb.range_net": "Selected-range net (est. cost {p0}/lot) {p1}",
+    "rb.range_net": "Selected-range net {p0}",
     "rb.period": "All-time (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
-    "rb.period_net": "All-time net (est. cost {p0}/lot) {p1}",
+    "rb.period_net": "All-time net {p0}",
     "rb.no_trips_range": "No completed real round trips in this range",
     "rb.trips_more": "Load more",
     "rb.excluded": "{p0} missing-price trips excluded",
@@ -1701,7 +1707,7 @@ const I18N = {
     "req.stopping": "Stopping…",
     "req.queued_prefix": "Queued: ",
     "real.no_trusted": "No trusted price",
-    "real.fees": "Before fees and futures transaction tax",
+    "real.fees": "After fees and futures transaction tax",
     "th.real_pnl": "Real P&L",
     "tile.real_pnl": "Real P&L, cumulative",
     "col.day_real": "{p0}, real",
@@ -2133,14 +2139,13 @@ const I18N = {
     "pnl.overlay": "Overlay TX futures",
     "pnl.empty": "No closed trades yet",
     "hero.today_net": "{p0}: real net P&L",
-    "hero.today_gross": "{p0}: real P&L",
     "hero.today_sim": "{p0}: paper P&L",
     "hero.sim_note": "All bots added up, not real money",
     "hero.record": "{p0} won, {p1} lost",
     "hero.none_closed": "Nothing closed in this session",
     "hero.with_night": "With {p0}: ",
     "hero.gross": "Before costs",
-    "hero.cost_title": "Estimated cost of {p0} per lot round trip, not the broker's actual fees and tax",
+    "hero.cost_title": "After fees and futures transaction tax",
     "hero.open_part": "Position still open, part not counted",
     "hero.est_out": "{p0} more without an actual fill price, not counted",
     "hero.unreal_title": "Unrealized P&L of the real-order bots' open positions, summed",
@@ -2155,12 +2160,11 @@ const I18N = {
     "issue.book_old": "Account book could not be read; position and P&L are from {p0}",
     "rb.all_time": "All-time net (est.)",
     "rb.record": "{p0} trades, {p1} won, {p2} lost",
-    "col.cum_title": "Real-order bots: actual fills before fees and tax; on Paper every row is simulated",
+    "col.cum_title": "Real-order bots: actual fills after fees and tax; on Paper every row is simulated",
     "fleet.sect_real": "Real, {p0} bots",
     "fleet.sect_paper": "Paper, {p0} bots",
     "fleet.n_trades": "{p0} trades",
     "fp.day_net": "Net P&L per day",
-    "fp.day_gross": "P&L per day (before fees and tax)",
     "fp.day_sim": "Paper P&L per day",
     "fp.day_sim_title": "Since this deploy, before costs",
     "fp.cum": "Total",
@@ -2516,7 +2520,7 @@ function pendingChip(p) {
   return null;
 }
 // Real-order P&L comes from recorded fill prices (scripts/dashboard/real_pnl.py).
-// Gross: before broker fees and the futures transaction tax.
+// Net of broker fees and the futures transaction tax.
 function realCell(r) {
   if (!r) return el("span", { class: "muted" }, "—");
   if (!r.trades) return el("span", { class: "muted", title: t("real.excluded_title", {p0: r.unreliable + r.missing}) }, t("real.no_trusted"));
@@ -2553,8 +2557,8 @@ function pnlTiles(b, label) {
 }
 function tradeRealCell(row) {
   switch (row.real_status) {
-    case "real": return money(row.real_pnl);
-    case "estimated": return el("span", { title: row.real_reason }, money(row.real_pnl),
+    case "real": return el("span", { title: t("hero.gross") + " " + fmtInt(row.real_pnl) }, money(row.real_net));
+    case "estimated": return el("span", { title: row.real_reason }, money(row.real_net),
       el("span", { class: "sub" }, t("trade.est")));
     case "unreliable": return el("span", { class: "muted", title: row.real_reason }, t("trade.unreliable"));
     case "missing": return el("span", { class: "muted", title: row.real_reason }, t("trade.no_price"));
@@ -2887,6 +2891,16 @@ function bookAgeMin(book, now) {
   const at = (v) => Date.parse(String(v || "").replace(" ", "T"));
   const age = (at(now) - at(book.updated_at)) / 60000;
   return Number.isFinite(age) ? age : Infinity;
+}
+// The broker's own figure over the same sessions as the book's (real_book.
+// _broker_period): the two should agree, and a gap is said beside it.
+function brokerLine(p) {
+  if (!p) return null;
+  const sign = (v) => (v > 0 ? "+" : "") + fmtInt(v);
+  const tip = [t("rb.loss_title", {p0: sign(p.raw)}), p.removed ? t("rb.loss_cut", {p0: sign(p.removed)}) : "",
+    p.open ? t("rb.loss_open") : p.agrees ? t("rb.loss_ok") : ""].filter(Boolean).join("\n");
+  return el("span", { title: tip }, t("rb.loss") + " ", money(p.value), p.agrees ? " ✓" : "",
+    p.agrees === false ? el("span", { class: "note" }, " " + t("rb.loss_off", {p0: sign(p.diff)})) : null);
 }
 function guardChips(b) {
   const g = b.guard || {};
@@ -3440,10 +3454,11 @@ const App = {
       // A closed trip without a price is unknown, not zero.
       this.leadValue = d.net_pnl || 0;
       lead(t("hero.today_net", {p0: label}), el("span", { title: d.trades ? [t("hero.record", {p0: d.wins || 0, p1: d.losses || 0}),
-        t("hero.gross") + " " + fmtInt(d.gross_pnl || 0), t("hero.cost_title", {p0: book.cost_per_rt_twd})].join("\n") : "" },
+        t("hero.gross") + " " + fmtInt(d.gross_pnl || 0), t("hero.cost_title")].join("\n") : "" },
         money(!d.trades && d.missing ? null : d.net_pnl || 0)),
         d.trades ? null : line(t("hero.none_closed")),
         withNight((book.today || {}).net_pnl || 0),
+        brokerLine(book.broker_period),
         book.open_episode ? line(t("hero.open_part"), "note") : null,
         d.missing ? line(t("rb.excluded", {p0: d.missing}), "note") : null,
         d.estimated ? line(t("rb.estimated_n", {p0: d.estimated}), "note") : null);
@@ -3452,7 +3467,7 @@ const App = {
       const rows = bots.filter((b) => b.real && b.real.trades_session);
       const n = sum(rows, (b) => b.real.trades_session_real), est = sum(rows, (b) => b.real.trades_session) - n;
       this.leadValue = sum(rows, (b) => b.real.pnl_session_real);
-      lead(t("hero.today_gross", {p0: label}), money(n || !est ? this.leadValue : null),
+      lead(t("hero.today_net", {p0: label}), money(n || !est ? this.leadValue : null),
         withNight(sum(bots, (b) => (b.real ? b.real.pnl_today_real : 0))), line(rows.length ? t("real.fees") : t("hero.none_closed")),
         est ? line(t("hero.est_out", {p0: est}), "note") : null);
     }
@@ -3566,12 +3581,9 @@ const App = {
     const box = $("acct-head");
     if (!box) return;
     const view = accountBalanceState(this.balance, Date.now());
-    // Not beside the session's P&L: the broker's figure keeps its own window.
-    const book = this.book, broker = book && book.available && book.broker_loss_current
-      ? el("span", { title: t("rb.loss_title") }, t("rb.loss") + " ", money(book.broker_loss_today)) : null;
     if (view.status === "unavailable") {
       setWater("w-acct", null);
-      box.replaceChildren(el("span", { class: "muted" }, t("acct.unavailable")), ...(broker ? [el("div", { class: "s" }, broker)] : []));
+      box.replaceChildren(el("span", { class: "muted" }, t("acct.unavailable")));
       return;
     }
     // The account is a tank: how full it is = margin still free over equity.
@@ -3580,8 +3592,7 @@ const App = {
     const kids = [
       el("div", { class: "v" }, fmtInt(view.equity)),
       el("div", { class: "s" }, el("span", null, t("acct.available") + " ", el("b", null, fmtInt(view.available))),
-        view.status === "stale" ? el("span", { class: "note" }, t("acct.stale") + " " + when.slice(5, 16)) : null,
-        broker),
+        view.status === "stale" ? el("span", { class: "note" }, t("acct.stale") + " " + when.slice(5, 16)) : null),
     ];
     box.replaceChildren(...kids);
   },
@@ -3646,7 +3657,7 @@ const App = {
       sumBits.push(
         el("span", null, t("rb.range_sum", {p0: signedText(rangeSum.gross_pnl), p1: rangeSum.trades || 0,
           p2: rangeSum.wins || 0, p3: rangeSum.losses || 0})),
-        el("span", null, t("rb.range_net", {p0: b.cost_per_rt_twd, p1: signedText(rangeSum.net_pnl)})),
+        el("span", null, t("rb.range_net", {p0: signedText(rangeSum.net_pnl)})),
         rangeSum.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: rangeSum.missing})) : null,
         rangeSum.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: rangeSum.estimated})) : null,
       );
@@ -3654,7 +3665,7 @@ const App = {
     sumBits.push(
       el("span", null, t("rb.period", {p0: signedText(period.gross_pnl), p1: period.trades || 0,
         p2: period.wins || 0, p3: period.losses || 0})),
-      el("span", null, t("rb.period_net", {p0: b.cost_per_rt_twd, p1: signedText(period.net_pnl)})),
+      el("span", null, t("rb.period_net", {p0: signedText(period.net_pnl)})),
       period.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: period.missing})) : null,
       period.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: period.estimated})) : null,
     );
@@ -4999,8 +5010,8 @@ const App = {
     this.leadWater();
     $("f-pnl-cum-h").replaceChildren(t("fp.cum") + " ", money(pts[pts.length - 1][keys.cum] || 0));
     const head = $("f-pnl-day-h");
-    head.textContent = !real ? t("fp.day_sim") : keys.net ? t("fp.day_net") : t("fp.day_gross");
-    head.title = !real ? t("fp.day_sim_title") : keys.net ? t("hero.cost_title", {p0: (book && book.cost_per_rt_twd) || "—"}) : "";
+    head.textContent = !real ? t("fp.day_sim") : t("fp.day_net");
+    head.title = !real ? t("fp.day_sim_title") : t("hero.cost_title");
   },
 
   // The lead tank: this session against the biggest day on the chart.

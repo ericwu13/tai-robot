@@ -398,7 +398,8 @@ def test_gzip_q0_stays_plain_and_uppercase_gzip_compresses(tmp_path, book_server
     assert gzip.decompress(packed) == plain
 
 
-def test_portfolio_yaml_stat_invalidates_full_book_cache(tmp_path):
+def test_portfolio_yaml_stat_invalidates_full_book_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr("scripts.dashboard.real_pnl.FEE_PER_SIDE", {})   # the configured cost is the fallback
     live, _ = _book(tmp_path, orders=[
         _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
         _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),

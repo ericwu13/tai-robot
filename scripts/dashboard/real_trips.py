@@ -15,9 +15,9 @@ session trades at or after that instant are virtual legs, not account
 trades. Duplicate session copies (archives) count once.
 
 Gross P&L is ``(exit - entry) * side * lots * point_value``, with the
-point value from ``SYMBOL_CONFIG``. Net subtracts the configured
-``cost_per_rt_twd`` per lot; that cost is an estimate, not the broker's
-fee and tax. A missing price is never guessed: the trip shows no P&L.
+point value from ``SYMBOL_CONFIG``. Net subtracts ``real_pnl.trade_cost``:
+the account's own fee plus the tax on TMF, the configured
+``cost_per_rt_twd`` per lot on a product whose fee was never observed. A missing price is never guessed: the trip shows no P&L.
 A matched sleeve leg may supply a deal price only when every priced
 matching leg agrees. Estimated or untrusted prices, including pre-#92
 ones from ``real_pnl``, are marked estimated.
@@ -420,7 +420,7 @@ def _close_row(ep: _Episode, point_value: int | None, cost_rt: float) -> dict:
         # lots == entry_qty == exit_qty, so this is the unrounded average
         # difference times lots, without dividing first.
         gross = _as_pnl((ep.exit_notional - ep.entry_notional) * ep.side * point_value)
-        net = gross - cost_rt * lots
+        net = gross - real_pnl.trade_cost(point_value, entry, exit_, lots, cost_rt)
     result = ""
     if gross is not None:
         result = "win" if gross > 0 else "loss" if gross < 0 else "flat"
@@ -768,7 +768,8 @@ def _session_row(trade: dict, classified: dict, strategy: str,
     if gross is not None and point_value is None:
         gross = None
         missing = True
-    net = None if gross is None else round(gross - cost_rt * lots, 2)
+    net = None if gross is None else round(
+        gross - real_pnl.trade_cost(point_value, entry, exit_, lots, cost_rt), 2)
     result = ""
     if gross is not None:
         result = "win" if gross > 0 else "loss" if gross < 0 else "flat"
@@ -884,7 +885,6 @@ def build_trips(
         "open_episode": open_ep,
         "point_value": pv,
         "cost_per_rt_twd": cost,
-        "cost_is_estimate": True,
         "pnl_basis": "gross",
         **summary,
         "history": history,

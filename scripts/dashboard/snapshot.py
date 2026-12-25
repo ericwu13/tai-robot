@@ -732,6 +732,7 @@ def _trade_row(t: dict, point_value: int | None = None, *,
     if point_value is not None:
         c = real_pnl.classify(t, point_value)
         extra = {"real_status": c["status"], "real_pnl": c["real_pnl"],
+                 "real_net": c["real_net"],
                  "real_reason": c["reason"]}
     own = str(t.get("strategy") or "")
     return {**extra, "side": str(t.get("side") or ""), "qty": _to_int(t.get("qty"), 1),
