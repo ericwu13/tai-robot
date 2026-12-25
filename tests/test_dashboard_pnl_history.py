@@ -342,7 +342,7 @@ def _pnl_legend(points: list[dict], market: dict | None = None, show_market: boo
         "  return nodes[id];\n"
         "}\n"
         "const self = {\n"
-        "  css(n) { return n === '--up' ? '#aa0000' : n === '--down' ? '#00aa00' : '#888888'; },\n"
+        "  css(n) { return n === '--up' ? '#00aa00' : n === '--down' ? '#aa0000' : '#888888'; },\n"
         "  rgba(hex, a) { return hex + '/' + a; },\n"
         f"  pnlHover(box, key) {{{_method_body('pnlHover')}\n}},\n"
         f"  fillPnl(box, points, legendId, emptyId, chartId, selected) {{{_method_body('fillPnl')}\n}},\n"
@@ -560,15 +560,15 @@ def test_overlay_draws_every_market_day_and_carries_pnl_flat():
 
 def test_overlay_candle_colour_follows_the_change_not_the_open():
     """A gap-down open that rallies yet still closes below yesterday is a 跌
-    day: the candle is green, matching the legend's -3, not its open→close."""
+    day: the candle is red, matching the legend's -3, not its open→close."""
     day = dict(MARKET["days"][2], open=110, close=117, change=-3, change_pct=-2.5)
     got = _pnl_legend([_legend_point(session="2026-11-06")], {"symbol": "TX00", "days": [day]})
-    assert got["mkt"][0]["color"] == got["mkt"][0]["wickColor"] == "#00aa00/0.28"
+    assert got["mkt"][0]["color"] == got["mkt"][0]["wickColor"] == "#aa0000/0.28"
     assert "-3" in got["text"]
     # No previous close: the day's own open→close decides.
     got = _pnl_legend([_legend_point(session="2026-11-06")],
                       {"symbol": "TX00", "days": [dict(day, change=None, change_pct=None)]})
-    assert got["mkt"][0]["color"] == "#aa0000/0.28"
+    assert got["mkt"][0]["color"] == "#00aa00/0.28"
 
 
 def test_overlay_off_or_unloaded_leaves_the_chart_as_before():

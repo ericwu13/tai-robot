@@ -768,6 +768,21 @@ def test_held_position_gets_a_fleet_row_marker():
     assert re.search(r"\.held\s*\{[^}]*--off-bg", html), "held pill is not neutral"
 
 
+def test_up_is_green_and_down_is_red_by_day_and_night():
+    """US convention on every page, as in the desktop app (src/ui/theme.py)."""
+    html = _index_html()
+    tokens = [(n, *(int(h[i:i + 2], 16) for i in (0, 2, 4)))
+              for n, h in re.findall(r"--(up|down): #([0-9a-f]{6})", html)]
+    tokens += [(n, *map(int, rgb.split(",")))
+               for n, rgb in re.findall(r"--(up|down)-rgb: ([\d,]+)", html)]
+    assert sorted(t[0] for t in tokens) == ["down"] * 4 + ["up"] * 4
+    for name, red, green, _blue in tokens:
+        assert (green > red) == (name == "up"), (name, red, green)
+    # The reddish pill background belongs to the bearish score.
+    assert re.search(r"\.sc\.bear \{[^}]*--bad-bg", html)
+    assert not re.search(r"\.sc\.bull \{[^}]*--bad-bg", html)
+
+
 def test_detail_log_applies_monitor_redact(tmp_path):
     d = make_bot(tmp_path)
     secret_hook = "https://discord.com/api/webhooks/" + FAKE_CHANNEL + "/" + "X" * 60

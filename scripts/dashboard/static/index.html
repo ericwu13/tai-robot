@@ -11,8 +11,8 @@
   --g-top: rgba(255,255,255,.74); --g-bot: rgba(255,255,255,.40); --g-lip: rgba(255,255,255,.95); --g-in: rgba(255,255,255,.42); --well: rgba(30,96,120,.075); --thumb: rgba(255,255,255,.92);
   --lift: 0 1px 2px rgba(24,84,108,.05), 0 14px 34px -10px rgba(24,84,108,.13);
   --bloom-a: #c2e2ec; --bloom-b: #dcdff2;
-  --pool: #1a86a8; --pool-rgb: 26,134,168; --up-rgb: 208,52,52; --down-rgb: 24,134,72; --bad-rgb: 214,96,34; --wash: .16; --w-top: .55; --w-foot: 1; --w-depth: 100%; --alarm: .30; --ring: 0; --bar-past: .55;
-  --up: #bf2727; --down: #0f6b36;              /* 紅漲綠跌 */
+  --pool: #1a86a8; --pool-rgb: 26,134,168; --up-rgb: 24,134,72; --down-rgb: 208,52,52; --bad-rgb: 214,96,34; --wash: .16; --w-top: .55; --w-foot: 1; --w-depth: 100%; --alarm: .30; --ring: 0; --bar-past: .55;
+  --up: #0f6b36; --down: #bf2727;              /* 綠漲紅跌 (US) */
   --ok: #1f5fc4; --ok-bg: rgba(31,95,196,.13);
   --warn: #834c00; --warn-bg: rgba(255,196,84,.34);
   --bad: #ab3408; --bad-bg: #ffe0d1;
@@ -30,8 +30,8 @@
     --g-top: #182744; --g-bot: #121e36; --g-lip: rgba(160,200,255,.17); --g-in: rgba(120,170,250,.055); --well: rgba(5,10,24,.46); --thumb: #2c4470;
     --lift: 0 1px 2px rgba(2,6,16,.3), 0 16px 36px -14px rgba(2,6,16,.6);
     --bloom-a: #11203c; --bloom-b: #11203c;
-    --pool: #56c8f5; --pool-rgb: 70,176,240; --up-rgb: 255,84,104; --down-rgb: 40,200,130; --bad-rgb: 255,140,90; --wash: .19; --w-top: 1; --w-foot: .22; --w-depth: 100%; --alarm: 0; --ring: .42; --bar-past: .78;
-    --up: #ff7583; --down: #40dc98;
+    --pool: #56c8f5; --pool-rgb: 70,176,240; --up-rgb: 40,200,130; --down-rgb: 255,84,104; --bad-rgb: 255,140,90; --wash: .19; --w-top: 1; --w-foot: .22; --w-depth: 100%; --alarm: 0; --ring: .42; --bar-past: .78;
+    --up: #40dc98; --down: #ff7583;
     --ok: #86b6ff; --ok-bg: rgba(90,150,255,.20);
     --warn: #ffc766; --warn-bg: rgba(255,186,80,.15);
     --bad: #ff9d70; --bad-bg: rgba(255,140,90,.16);
@@ -290,16 +290,16 @@ pre.log .P3 { color: var(--muted); }
 /* Holding marker. Neutral on purpose — 紅/綠 are P&L, 藍/橙 are health. */
 .held { background: var(--off-bg); color: var(--text); border: 1px solid var(--line);
   padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 700; margin-right: 6px; }
-/* 新聞訊號 view. Score colours follow 紅漲綠跌: bullish red, bearish green. */
+/* 新聞訊號 view. Score colours follow 綠漲紅跌: bullish green, bearish red. */
 #n-table td.news { white-space: normal; min-width: 280px; max-width: 640px; }
 #n-table td.news a { color: var(--text); font-weight: 600; text-decoration: none; }
 #n-table td.news a:hover { text-decoration: underline; color: var(--ok); }
 #n-table td.news .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 640px; }
 .sc { display: inline-block; min-width: 76px; text-align: center; padding: 1px 8px; border-radius: 6px;
   font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sc.bull { color: var(--up); background: var(--bad-bg); }
+.sc.bull { color: var(--up); background: var(--off-bg); }
 .sc.bull.strong { color: var(--on-fill); background: var(--up); }
-.sc.bear { color: var(--down); background: var(--off-bg); }
+.sc.bear { color: var(--down); background: var(--bad-bg); }
 .sc.bear.strong { color: var(--on-fill); background: var(--down); }
 .sc.flat { color: var(--off); background: var(--off-bg); font-weight: 400; }
 /* 市場脈動 header of the 新聞訊號 view. */
@@ -397,7 +397,7 @@ pre.log .P3 { color: var(--muted); }
   .w2-rows { grid-template-columns: minmax(0, 1fr); }
   #w2-body .trow { grid-template-columns: minmax(0, 1fr) auto auto; }
 }
-/* W2 跨市場報價 strip + W4 籌碼 panel (新聞訊號 view). 紅漲綠跌. */
+/* W2 跨市場報價 strip + W4 籌碼 panel (新聞訊號 view). 綠漲紅跌. */
 .tgrp { display: grid; gap: 4px; }
 .tgrp h4 { margin: 4px 0 2px; font-size: 13px; font-weight: 700; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .trow { display: grid; grid-template-columns: minmax(118px, 1.1fr) 64px minmax(90px, 2fr) 92px; gap: 4px 10px;
@@ -1501,7 +1501,7 @@ const I18N = {
     "news.f_bear": "偏空（< 0）",
     "news.f_bear_strong": "強烈偏空（≤ −0.7）",
     "news.show_neutral": "顯示中性",
-    "news.list_note": "紅偏多、綠偏空；依評分輪次分組",
+    "news.list_note": "綠偏多、紅偏空；依評分輪次分組",
     "th.news": "新聞",
     "wf.h24_title": "近 24 小時的執行次數（失敗次數）",
     "wf.result": "最後結果",
@@ -2176,7 +2176,7 @@ const I18N = {
     "news.f_bear": "Bearish (< 0)",
     "news.f_bear_strong": "Strongly bearish (≤ −0.7)",
     "news.show_neutral": "Show neutral",
-    "news.list_note": "Red bullish, green bearish; grouped by scoring round",
+    "news.list_note": "Green bullish, red bearish; grouped by scoring round",
     "th.news": "Headline",
     "wf.h24_title": "Runs in the last 24 hours (failures)",
     "wf.result": "Last result",
@@ -2606,7 +2606,7 @@ function votesBlock(v, newsEnabled) {
   }
   return box;
 }
-// Signed article score → coloured pill. 紅漲綠跌: bullish red, bearish green.
+// Signed article score → coloured pill. 綠漲紅跌: bullish green, bearish red.
 function scorePill(n) {
   const s = Number(n.score) || 0;
   const cls = s > 0 ? "bull" : s < 0 ? "bear" : "flat";
@@ -4696,8 +4696,8 @@ const App = {
 
   css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); },
 
-  // 損益走勢: one chart object per container. Real = solid baseline, red
-  // above 0 / green below (紅漲綠跌). Sim = dashed, the same colours muted.
+  // 損益走勢: one chart object per container. Real = solid baseline, green
+  // above 0 / red below (綠漲紅跌). Sim = dashed, the same colours muted.
   makePnlChart(container, onClick, opts) {
     if (!window.LightweightCharts) return null;
     // Fleet chart only: wheel zooms the X axis, drag pans. The bot chart
