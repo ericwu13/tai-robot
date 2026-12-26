@@ -11,22 +11,22 @@ import pytest
 from src.live import margin_table as mt
 from src.market_data.kline_config import SYMBOL_CONFIG
 
-# Rows as TAIFEX served them on 2026/08/12 (indexMargingDown), plus the
+# Rows as TAIFEX's open data API served them on 2026/12/26, with the
 # 客製化 row that shares the 小型臺指 text.
-ROWS_0812 = [
-    "臺股期貨,519000,538000,701000,",
-    "小型臺指,129750,134500,175250,",
-    "客製化小型臺指期貨,129750,134500,175250,",
-    "微型臺指期貨,25950,26900,35050,",
-    "臺指選擇權風險保證金(A)值,138000,143000,187000,",
-    "電子期貨,724000,750000,978000,",
-    "小型電子期貨,90500,93750,122250,",
+ROWS = [
+    ("臺股期貨", 519000, 538000, 701000),
+    ("小型臺指", 129750, 134500, 175250),
+    ("客製化小型臺指期貨", 129750, 134500, 175250),
+    ("微型臺指期貨", 25950, 26900, 35050),
+    ("電子期貨", 724000, 750000, 978000),
 ]
 
 
-def _csv(date="2026/08/12", rows=ROWS_0812,
-         header="商品別,結算保證金,維持保證金,原始保證金,,", sep="\r\n"):
-    return sep.join([f"更新日期:{date}", header, *rows, ""])
+def _reply(date="20261224", rows=ROWS) -> bytes:
+    return json.dumps([
+        {"Contract": name, "ClearingMargin": str(s), "MaintenanceMargin": str(m),
+         "InitialMargin": str(i), "Date": date} for name, s, m, i in rows],
+        ensure_ascii=False).encode("utf-8")
 
 
 def _table(published="2026/12/01", tx=(550_000, 570_000, 740_000),
@@ -59,72 +59,50 @@ def test_builtin_is_valid_and_matches_symbol_config():
 
 # ── parsing ──
 
-def test_parse_0812_download():
-    table, reason = mt.parse_margin_text(_csv())
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_parse_the_api_reply(bom):
+    table, reason = mt.parse_margin_reply(bom + _reply())
     assert reason == ""
-    assert table.published == "2026/08/12"
+    assert table.published == "2026/12/24"
     assert table.margins == mt.BUILTIN.margins
     assert table.source == "taifex"
 
 
-@pytest.mark.parametrize("sep", ["\n", "\r", " "])
-def test_parse_does_not_depend_on_line_breaks(sep):
-    table, reason = mt.parse_margin_text(_csv(sep=sep))
-    assert reason == ""
-    assert table.margins["TMF"].initial == 35_050
-
-
 def test_custom_mtx_row_is_not_taken_for_mtx():
-    rows = ["客製化小型臺指期貨,1,2,3,"] + [r for r in ROWS_0812
-                                         if not r.startswith("客製化")]
-    table, reason = mt.parse_margin_text(_csv(rows=rows))
+    rows = [("客製化小型臺指期貨", 1, 2, 3)] + [r for r in ROWS if not r[0].startswith("客製化")]
+    table, reason = mt.parse_margin_reply(_reply(rows=rows))
     assert reason == ""
     assert table.margins["MTX"].initial == 175_250
 
 
-def test_columns_are_mapped_by_header_name():
-    rows = ["臺股期貨,701000,519000,538000,", "小型臺指,175250,129750,134500,",
-            "微型臺指期貨,35050,25950,26900,"]
-    table, reason = mt.parse_margin_text(_csv(
-        rows=rows, header="商品別,原始保證金,結算保證金,維持保證金,,"))
-    assert reason == ""
-    assert table.margins == mt.BUILTIN.margins
-
-
-@pytest.mark.parametrize("text, why", [
-    ("", "empty"),
-    ("<!DOCTYPE html><html>error</html>", "HTML"),
-    (_csv().replace("更新日期:2026/08/12", ""), "更新日期"),
-    (_csv(date="2026/13/40"), "更新日期"),
-    (_csv(header="商品別,A,B,C,,"), "columns"),
-    (_csv(rows=[r for r in ROWS_0812 if not r.startswith("微型")]), "微型臺指期貨: 0"),
-    (_csv(rows=ROWS_0812 + ["微型臺指期貨,25950,26900,35050,"]), "微型臺指期貨: 2"),
+@pytest.mark.parametrize("raw, why", [
+    (b"", "not JSON"),
+    ("<!DOCTYPE html><title>Just a moment...</title>".encode(), "not JSON"),
+    ("臺股期貨,519000".encode("cp950"), "not JSON"),
+    (b'{"error": "busy"}', "not a list"),
+    (_reply(date="20261340"), "bad date"),
+    (_reply(date=""), "bad date"),
+    (_reply(rows=ROWS[:3]), "微型臺指期貨: 0"),
+    (_reply(rows=ROWS + ROWS[3:4]), "微型臺指期貨: 2"),
+    (_reply(rows=ROWS[:3] + [("微型臺指期貨", "-", 26900, 35050)]), "微型臺指期貨: bad amounts"),
+    (json.dumps(json.loads(_reply(rows=ROWS[:3])) + json.loads(_reply("20261223", ROWS[3:4]))).encode(),
+     "different dates"),
 ])
-def test_parse_rejects(text, why):
-    table, reason = mt.parse_margin_text(text)
+def test_parse_rejects(raw, why):
+    table, reason = mt.parse_margin_reply(raw)
     assert table is None
     assert why in reason
 
 
 def test_rejects_tmf_off_the_tx_ratio():
     # Ordered and plausible, but TX/40 instead of TX/20.
-    rows = [r.replace("25950,26900,35050", "12975,13450,17525")
-            for r in ROWS_0812]
-    table, reason = mt.parse_margin_text(_csv(rows=rows))
+    table, reason = mt.parse_margin_reply(_reply(rows=ROWS[:3] + [("微型臺指期貨", 12975, 13450, 17525)]))
     assert table is None and "TMF 原始保證金 17,525 is not TX×0.05" in reason
 
 
 def test_rejects_swapped_order_of_margins():
-    rows = [r.replace("25950,26900", "26900,25950") for r in ROWS_0812]
-    table, reason = mt.parse_margin_text(_csv(rows=rows))
+    table, reason = mt.parse_margin_reply(_reply(rows=ROWS[:3] + [("微型臺指期貨", 26900, 25950, 35050)]))
     assert table is None and "原始 > 維持 > 結算" in reason
-
-
-def test_decode_cp950_and_utf8_bom():
-    text = _csv()
-    assert mt.decode_download(text.encode("cp950")) == text
-    assert mt.decode_download(b"\xef\xbb\xbf" + text.encode("utf-8")) == text
-    assert mt.decode_download(b"") is None
 
 
 # ── cache and resolution ──
@@ -145,7 +123,7 @@ def test_newer_cache_wins_older_cache_loses(tmp_path):
 
 def test_same_date_cache_is_used(tmp_path):
     path = str(tmp_path / "taifex_margin.json")
-    table, _ = mt.parse_margin_text(_csv())
+    table, _ = mt.parse_margin_reply(_reply(date="20260812"))
     assert mt.write_cache(path, dataclasses.replace(table, fetched_at=1.0))
     assert mt.current_table(path).source == "taifex"
 
@@ -233,15 +211,16 @@ class _Resp:
         return False
 
 
-def test_fetch_parses_cp950_and_stamps_time():
+def test_fetch_reads_the_open_data_api_and_stamps_time():
     seen = {}
 
     def opener(req, timeout):
         seen["url"], seen["timeout"] = req.full_url, timeout
-        return _Resp(_csv().encode("cp950"))
+        return _Resp(_reply())
     table, reason = mt.fetch_table(opener=opener, clock=lambda: 123.0)
     assert reason == "" and table.fetched_at == 123.0
     assert seen == {"url": mt.MARGIN_URL, "timeout": mt.FETCH_TIMEOUT_S}
+    assert seen["url"].startswith("https://openapi.taifex.com.tw/")   # the website refuses programs
 
 
 def test_fetch_failure_is_a_reason_not_a_raise():
@@ -286,7 +265,7 @@ def _sync(tmp_path, results, clock, notes, logs):
 
 def test_sync_fetches_when_missing_then_waits_for_refresh(tmp_path):
     clock, notes, logs = _Clock(), [], []
-    same, _ = mt.parse_margin_text(_csv())
+    same, _ = mt.parse_margin_reply(_reply())      # a newer date, the same numbers
     sync, calls = _sync(tmp_path, [same, same], clock, notes, logs)
     assert sync.poll() is True
     assert mt.current_table(sync.cache_path).source == "taifex"
@@ -368,7 +347,7 @@ def test_notify_error_is_logged_not_raised(tmp_path):
 
 def test_failed_attempt_backs_off_other_bots_on_the_host(tmp_path):
     clock, notes, logs = _Clock(), [], []
-    first, calls1 = _sync(tmp_path, ["got an HTML page, not the CSV"],
+    first, calls1 = _sync(tmp_path, ["the reply is not JSON"],
                           clock, notes, logs)
     second, calls2 = _sync(tmp_path, [_table()], clock, notes, logs)
     assert first.poll() is True and len(calls1) == 1
