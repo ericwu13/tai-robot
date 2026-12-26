@@ -202,11 +202,16 @@ pattern (`--resume`); read its mode first (gate 1).
   evolution job's per-sleeve state), `data\portfolio_state` (state,
   `net_orders.jsonl`, `debug_*.log`, `STOP`), `launch\` (host-only, not in
   the repo: `start_portfolio_v5.ps1`, `preflight.py`), `logs\` (stdout).
+  A second set (another account) gets its own root, Dashboard task and
+  start script. The two share only the registered SKCOM component, so an
+  SKCOM upgrade stops both.
 - Start: an interactive one-shot task running
   `<root>\launch\start_portfolio_v5.ps1 -Mode live -ExpectSha <sha> -Root <root>`
   (never from the ssh session; `-Mode live` = real orders = the owner's
   yes). The coordinator resumes a held book itself and halts on any
-  sleeve/state mismatch (#432).
+  sleeve/state mismatch (#432). It refuses a root whose
+  `data\portfolio_state\account_id` is another account's, and an account
+  another live portfolio on this PC already trades.
 - Stop: a `STOP` file in `data\portfolio_state`. It flattens the book
   first, EXCEPT while halted (it sends nothing) or when the flatten is not
   confirmed by the fill timeout: then it exits with the book open and a
@@ -216,8 +221,9 @@ pattern (`--resume`); read its mode first (gate 1).
   it passes only when flat, not halted, and every sleeve session matches
   the state file.
 - Upgrade = a new root, in this order: STOP the old root, confirm no
-  `run_portfolio.py` process and a flat OpenInterest; clone `src\` at the
-  release tag; copy `src\libs\`, `src\settings.yaml`, the root
+  `run_portfolio.py` process of that root and a flat OpenInterest; clone
+  `src\` at the release tag; copy from that same root `src\libs\`,
+  `src\settings.yaml`, the root
   `settings.yaml`, `strategies\`, `launch\`, `portfolio.yaml` (paths changed
   to the new root), `data\evolution\portfolio`, `src\data\evolution`
   (lane ledger, proposals), and `data\live` AND `data\portfolio_state` together

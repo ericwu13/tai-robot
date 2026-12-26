@@ -358,6 +358,7 @@ def test_pump_falls_back_to_sleep_when_comtypes_import_fails(monkeypatch):
 class _Coord:
     def __init__(self, state_dir: Path) -> None:
         self.state_dir = state_dir
+        self.execution_mode = "auto"
         self.sleeves: dict = {}
         self.guard = types.SimpleNamespace(
             fill_pending=False, halted=False, paused=False, daily_loss_limit=0,

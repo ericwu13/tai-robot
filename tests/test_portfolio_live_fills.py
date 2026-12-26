@@ -1127,6 +1127,17 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
             assert drains and drains[0] is True
             assert "登入成功" in text
             assert "Subscribed single SKCOM" in text
+        if os.name == "nt":      # another live portfolio on this PC trades the same account
+            from src.live.headless import EXIT_DEPLOY_REFUSED
+            from src.portfolio.account_claim import AccountClaim
+            other = AccountClaim()
+            assert other.take("0001123456") == ""
+            _prime_queue()
+            logs.clear()
+            code = rp._run_live_single_skcom(cfg, "auto", login_timeout_s=8)
+            other.release()
+            assert code == EXIT_DEPLOY_REFUSED, "\n".join(logs)
+            assert "Subscribed single SKCOM" not in "\n".join(logs)
     finally:
         while True:
             try:
