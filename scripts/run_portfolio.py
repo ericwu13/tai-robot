@@ -398,15 +398,27 @@ def finish_operator_stop(coord) -> None:
         notify(msg)
 
 
-def begin_portfolio(coord, lifecycle: dict, *, broker_net_qty: int | None = None) -> str:
+def begin_portfolio(coord, lifecycle: dict, *, broker_net_qty: int | None = None,
+                    account: str = "") -> str:
     """``start_all``. Returns "" or the refusal text.
 
     ``lifecycle["started"]`` says whether exit may stop the sleeves. A
     refusal is checked before any lock is taken, so the sleeve files
-    belong to the other live process and stay untouched.
+    belong to the other live process and stay untouched. ``account`` is
+    the logged-in futures account: it must own this folder and, in auto,
+    must not be traded by another live portfolio on this PC.
     """
+    from src.portfolio.account_claim import AccountClaim, folder_refusal, keep_folder
     from src.portfolio.coordinator import PortfolioStartRefused
 
+    claim = AccountClaim()
+    refusal = folder_refusal(coord.state_dir, account)
+    if not refusal and coord.execution_mode == "auto":
+        refusal = claim.take(account)
+    if refusal:
+        lifecycle["started"] = False
+        return refusal
+    lifecycle["claim"] = claim
     lifecycle["started"] = True
     try:
         if broker_net_qty is None:
@@ -414,8 +426,10 @@ def begin_portfolio(coord, lifecycle: dict, *, broker_net_qty: int | None = None
         else:
             coord.start_all(broker_net_qty=int(broker_net_qty), oi_known=True)
     except PortfolioStartRefused as exc:
+        claim.release()
         lifecycle["started"] = False
         return str(exc)
+    keep_folder(coord.state_dir, account)
     return ""
 
 
@@ -427,6 +441,8 @@ def end_portfolio(coord, lifecycle: dict) -> None:
     """
     if lifecycle.get("started"):
         coord.stop_all(keep_position=True)
+    if lifecycle.get("claim"):
+        lifecycle["claim"].release()
 
 
 def portfolio_broker_net(monitor, symbol: str) -> int:
@@ -1912,7 +1928,8 @@ def _run_live_single_skcom(
         if n_reloaded > 0:
             rb._log(f"[PORTFOLIO] Reloaded {n_reloaded} saved 1m bars across sleeves")
         try:
-            refusal = begin_portfolio(coord, lifecycle, broker_net_qty=broker_net)
+            refusal = begin_portfolio(
+                coord, lifecycle, broker_net_qty=broker_net, account=app._futures_account)
         except Exception as exc:
             driver.finish(
                 EXIT_DEPLOY_REFUSED,
