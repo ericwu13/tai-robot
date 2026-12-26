@@ -6,15 +6,14 @@ number was a constant in ``SYMBOL_CONFIG`` and went stale: TAIFEX moved
 TMF from 16,100 to 35,050 while the constant stayed, so the gate passed
 entries the broker then rejected (980).
 
-Rule: the gate uses the newest valid table, by TAIFEX's own 更新日期, of
+Rule: the gate uses the newest valid table, by TAIFEX's own date, of
 (a) the downloaded copy cached in ``data/taifex_margin.json`` and (b)
 ``BUILTIN`` below. A cache that is missing, unreadable or fails
 ``validate`` is ignored, so the worst case is the built-in table.
 
-Download: ``MARGIN_URL`` serves a small CSV (cp950 on the live site):
-``更新日期:YYYY/MM/DD``, the header ``商品別,結算保證金,維持保證金,原始保證金``
-and one row per product. The parser finds the header and rows by
-pattern, not by line, so it does not depend on the line breaks.
+Download: ``MARGIN_URL`` is TAIFEX's open data API, one JSON row per
+product with the date of the data. The website's own CSV download stopped
+working for programs on 2026-12-25, when the site added a browser check.
 
 Refresh: ``MarginSync.poll`` runs on the Tk thread with the 30 s status
 poll. When the cache is older than ``REFRESH_S`` it starts one daemon
@@ -40,7 +39,7 @@ from typing import Callable
 from src.utils import fileio
 from src.utils.file_lock import _lock_nb, _open_lock_fd, _unlock_fd
 
-MARGIN_URL = "https://www.taifex.com.tw/cht/5/indexMargingDown"
+MARGIN_URL = "https://openapi.taifex.com.tw/v1/IndexFuturesAndOptionsMargining"
 CACHE_NAME = "taifex_margin.json"
 CACHE_VERSION = 1
 REFRESH_S = 3 * 3600          # cache age that triggers a download
@@ -67,15 +66,8 @@ FRACTION_TOLERANCE = 0.02
 TX_INITIAL_MIN = 50_000
 TX_INITIAL_MAX = 10_000_000
 
-_COLUMNS = {
-    "結算保證金": "settlement",
-    "維持保證金": "maintenance",
-    "原始保證金": "initial",
-}
-_DATE_RE = re.compile(
-    r"更新日期\s*[:：]\s*(\d{4})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})")
-_HEADER_RE = re.compile(
-    r"商品別\s*,\s*([^,\s]+)\s*,\s*([^,\s]+)\s*,\s*([^,\s]+)")
+# API fields, in the order ``Margin`` takes them.
+_FIELDS = ("ClearingMargin", "MaintenanceMargin", "InitialMargin")
 
 
 @dataclass(frozen=True)
@@ -87,7 +79,7 @@ class Margin:
 
 @dataclass(frozen=True)
 class MarginTable:
-    published: str                         # TAIFEX 更新日期, "YYYY/MM/DD"
+    published: str                         # TAIFEX's date, "YYYY/MM/DD"
     margins: dict = field(default_factory=dict)   # taifex_id -> Margin
     source: str = "builtin"                # "builtin" or "taifex"
     fetched_at: float = 0.0                # epoch seconds (taifex only)
@@ -127,7 +119,7 @@ def validate(table: MarginTable) -> str:
     published = table.published if isinstance(table.published, str) else ""
     parts = published.split("/")
     if len(parts) != 3 or _norm_date(*parts) != published:
-        return f"bad 更新日期 {table.published!r}"
+        return f"bad date {table.published!r}"
     margins = table.margins if isinstance(table.margins, dict) else {}
     if set(margins) != set(TX_FRACTION):
         return f"products {sorted(margins)} != {sorted(TX_FRACTION)}"
@@ -150,55 +142,30 @@ def validate(table: MarginTable) -> str:
     return ""
 
 
-def decode_download(raw: bytes) -> str | None:
-    """Text of a download: UTF-8 (with or without BOM) or cp950."""
-    if not raw:
-        return None
-    if raw.startswith(b"\xef\xbb\xbf"):
-        try:
-            return raw[3:].decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-    for encoding in ("utf-8", "cp950"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return None
-
-
-def parse_margin_text(text: str) -> tuple[MarginTable | None, str]:
-    """Validated table from the download text, or ``(None, reason)``."""
-    if not text or not text.strip():
-        return None, "empty download"
-    head = text.lstrip()[:20].lower()
-    if head.startswith("<!doctype") or head.startswith("<html"):
-        return None, "got an HTML page, not the CSV"
-    m = _DATE_RE.search(text)
-    if not m:
-        return None, "no 更新日期"
-    published = _norm_date(*m.groups())
-    if published is None:
-        return None, f"bad 更新日期 {m.group(0)!r}"
-    h = _HEADER_RE.search(text)
-    if not h:
-        return None, "no 商品別 header"
-    cols = [_COLUMNS.get(name) for name in h.groups()]
-    if sorted(c for c in cols if c) != sorted(_COLUMNS.values()):
-        return None, f"unexpected columns {list(h.groups())}"
-    body = text[h.end():]
-    margins = {}
+def parse_margin_reply(raw: bytes) -> tuple[MarginTable | None, str]:
+    """Validated table from the API reply, or ``(None, reason)``."""
+    try:
+        rows = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:                      # not UTF-8, or not JSON
+        return None, "the reply is not JSON"
+    if not isinstance(rows, list):
+        return None, f"the reply is a {type(rows).__name__}, not a list"
+    margins, dates = {}, set()
     for name, pid in TAIFEX_NAMES.items():
-        row_re = re.compile(
-            r"(?:^|[\s,])" + re.escape(name)
-            + r"\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?=\s*(?:,|$))",
-            re.MULTILINE)
-        hits = row_re.findall(body)
+        hits = [r for r in rows if isinstance(r, dict) and r.get("Contract") == name]
         if len(hits) != 1:
             return None, f"{name}: {len(hits)} rows"
-        values = dict(zip(cols, (int(v) for v in hits[0])))
-        margins[pid] = Margin(values["settlement"], values["maintenance"],
-                              values["initial"])
+        try:
+            margins[pid] = Margin(*(int(hits[0][k]) for k in _FIELDS))
+        except (KeyError, TypeError, ValueError):
+            return None, f"{name}: bad amounts"
+        dates.add(str(hits[0].get("Date")))
+    if len(dates) != 1:
+        return None, f"rows of different dates {sorted(dates)}"
+    day = dates.pop()
+    published = _norm_date(day[:4], day[4:6], day[6:]) if re.fullmatch(r"\d{8}", day) else None
+    if published is None:
+        return None, f"bad date {day!r}"
     table = MarginTable(published=published, margins=margins, source="taifex")
     reason = validate(table)
     if reason:
@@ -284,7 +251,7 @@ def load_cache(path: str) -> MarginTable | None:
 
 
 def current_table(path: str | None = None) -> MarginTable:
-    """Newest valid table by 更新日期: the cache, else ``BUILTIN``."""
+    """Newest valid table by date: the cache, else ``BUILTIN``."""
     cached = load_cache(path) if path else None
     if cached is not None and cached.published >= BUILTIN.published:
         return cached
@@ -360,10 +327,7 @@ def fetch_table(*, opener=None, timeout_s: float = FETCH_TIMEOUT_S,
         return None, f"download failed: {type(exc).__name__}: {exc}"
     if len(raw) > MAX_DOWNLOAD_BYTES:
         return None, f"download larger than {MAX_DOWNLOAD_BYTES} bytes"
-    text = decode_download(raw)
-    if text is None:
-        return None, "download is neither UTF-8 nor cp950"
-    table, reason = parse_margin_text(text)
+    table, reason = parse_margin_reply(raw)
     if table is None:
         return None, reason
     return replace(table, fetched_at=float(clock())), ""
@@ -371,7 +335,7 @@ def fetch_table(*, opener=None, timeout_s: float = FETCH_TIMEOUT_S,
 
 def describe_change(before: MarginTable, after: MarginTable) -> str:
     """Discord/log text for a change of the effective table."""
-    lines = [f"📐 期交所保證金調整 TAIFEX margin change（更新日期 {after.published}）"]
+    lines = [f"📐 期交所保證金調整 TAIFEX margin change（資料日期 {after.published}）"]
     for pid in ("TX", "MTX", "TMF"):
         old, new = before.margins.get(pid), after.margins.get(pid)
         if old is None or new is None or old == new:
