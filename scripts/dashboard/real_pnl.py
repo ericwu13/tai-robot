@@ -32,7 +32,8 @@ audit, docs/real_order_signature.md), while the recorded day averages do
 not. Rows that are not ``source == "real"`` keep the exclusion: an
 unaudited legacy row with only a planted price may be a paper trade.
 
-All amounts are gross: before broker fees and the futures transaction tax.
+``real_pnl`` / ``slippage`` are gross, so slippage compares prices only.
+``real_net`` subtracts ``trade_cost``; every total (``summarize``) is net.
 
 Known limits (no field in the data can tell these apart):
 - the boundary is #92's SHIP date; a bot still running an older build
@@ -57,6 +58,25 @@ REAL_PRICES_TRUSTED_FROM = datetime(2026, 7, 26, tzinfo=TZ_TPE)
 IMPLAUSIBLE_FRACTION = 0.02          # ~900 points on TMF at 45,000
 
 COUNTED = ("real", "estimated")
+
+# Round-trip cost. The futures transaction tax is 0.002% of the contract value
+# per side, rounded to the dollar per contract. The TMF fee is the account's
+# own rate: broker rows show 105 over 7 sides, and 9,370 gross for 9,186 net
+# over 4 round trips on 2026-12-21. Other products have no observed fee, so
+# they use the per-lot costs in portfolio.example.yaml.
+TAX_RATE = 0.00002
+FEE_PER_SIDE = {10: 15}                 # by point value
+CONFIGURED_COST = {50: 175, 200: 350}
+
+
+def trade_cost(point_value: int, entry: float, exit_: float, lots: int,
+               default: float | None = None) -> float:
+    """Fee and tax for ``lots`` round trips, in NTD (0 when nothing is known)."""
+    fee = FEE_PER_SIDE.get(point_value)
+    if fee is None:
+        per_lot = default if default is not None else CONFIGURED_COST.get(point_value, 0)
+        return per_lot * lots
+    return lots * sum(fee + int(price * point_value * TAX_RATE + 0.5) for price in (entry, exit_))
 
 
 def _int(value) -> int:
@@ -129,7 +149,7 @@ def is_real_order(trade: dict) -> bool:
 
 def classify(trade: dict, point_value: int) -> dict:
     """``{"status", "real_pnl", "slippage", "reason"}`` for one trade."""
-    out = {"status": "", "real_pnl": None, "slippage": None, "reason": ""}
+    out = {"status": "", "real_pnl": None, "real_net": None, "slippage": None, "reason": ""}
     if not is_real_order(trade):
         return out
     sim_entry, sim_exit = _int(trade.get("entry_price")), _int(trade.get("exit_price"))
@@ -173,7 +193,8 @@ def classify(trade: dict, point_value: int) -> dict:
         qty = _int(trade.get("qty")) or 1
     real_pnl = (exit_ - entry) * sign * qty * point_value
     out.update(status="real" if real_entry and real_exit else "estimated",
-               real_pnl=real_pnl, slippage=real_pnl - _int(trade.get("pnl")))
+               real_pnl=real_pnl, real_net=real_pnl - trade_cost(point_value, entry, exit_, qty),
+               slippage=real_pnl - _int(trade.get("pnl")))
     if replaced:
         out["reason"] = (f"{' and '.join(replaced)} price recorded before #92 "
                          "(2026-07-26); sim price used")
@@ -186,32 +207,45 @@ def classify(trade: dict, point_value: int) -> dict:
     return out
 
 
-def summarize(trades: list[dict], point_value: int, day_start: datetime) -> dict | None:
-    """Per-bot totals, or None when the bot never placed a real order."""
+def summarize(trades: list[dict], point_value: int, day_start: datetime,
+              session_start: datetime | None = None) -> dict | None:
+    """Per-bot totals, or None when the bot never placed a real order.
+
+    ``*_today`` covers the trading day from ``day_start``; ``*_session``
+    the one session from ``session_start`` (default: the same window).
+    """
+    session_start = session_start or day_start
     rows = [(t, classify(t, point_value)) for t in trades]
     rows = [(t, c) for t, c in rows if c["status"]]
     if not rows:
         return None
     counted = [(t, c) for t, c in rows if c["status"] in COUNTED]
-    today = [(t, c) for t, c in counted
-             if (dt := _parse(t.get("exit_dt"))) is not None and dt >= day_start]
+    def since(start):
+        return [(t, c) for t, c in counted
+                if (dt := _parse(t.get("exit_dt"))) is not None and dt >= start]
+    today, session = since(day_start), since(session_start)
     # Today's figure is also published real-ONLY. "estimated" substitutes the
     # simulated price for the side that was never recorded, which is fine in a
     # running total but misreads as "what the account made today" on a day
     # whose handful of trades are mostly estimates.
     today_real = [(t, c) for t, c in today if c["status"] == "real"]
+    session_real = [(t, c) for t, c in session if c["status"] == "real"]
     return {
-        "pnl_total": sum(c["real_pnl"] for _, c in counted),
+        "pnl_total": sum(c["real_net"] for _, c in counted),
         # Split of pnl_total for the 實單累計 sub-line. The tile keeps
         # pnl_total (real + estimated). Unreliable and missing stay out
         # of all three, same as COUNTED.
-        "pnl_real_only": sum(c["real_pnl"] for _, c in counted
+        "pnl_real_only": sum(c["real_net"] for _, c in counted
                              if c["status"] == "real"),
-        "pnl_estimated": sum(c["real_pnl"] for _, c in counted
+        "pnl_estimated": sum(c["real_net"] for _, c in counted
                              if c["status"] == "estimated"),
-        "pnl_today": sum(c["real_pnl"] for _, c in today),
-        "pnl_today_real": sum(c["real_pnl"] for _, c in today_real),
+        "pnl_today": sum(c["real_net"] for _, c in today),
+        "pnl_today_real": sum(c["real_net"] for _, c in today_real),
         "trades_today_real": len(today_real),
+        "pnl_session": sum(c["real_net"] for _, c in session),
+        "trades_session": len(session),
+        "pnl_session_real": sum(c["real_net"] for _, c in session_real),
+        "trades_session_real": len(session_real),
         "sim_pnl_same_trades": sum(_int(t.get("pnl")) for t, _ in counted),
         "slippage_total": sum(c["slippage"] for _, c in counted),
         "trades": len(counted),

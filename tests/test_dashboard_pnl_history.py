@@ -81,6 +81,9 @@ def test_trade_is_assigned_to_the_trading_day_it_exited_in(exit_dt, session):
 
 # ── per-bot cumulative sums ────────────────────────────────────────────
 
+COST = 48      # one TMF round trip near 45,000: 2 × (15 fee + 9 tax)
+
+
 def test_bot_history_cumulates_sim_and_real_only(tmp_path):
     d = _bot(tmp_path, "TMF00_alpha", [
         _trade("2026-11-04 21:00", 1000, real="real"),                  # real +1000
@@ -91,15 +94,16 @@ def test_bot_history_cumulates_sim_and_real_only(tmp_path):
         _trade("2026-11-06 09:30", 100, real="missing"),                # NOT on the real line
     ])
     pts = pnl_history.bot_history(NOW, str(d))
-    assert [p["session"] for p in pts] == ["2026-11-04", "2026-11-05"]
+    assert [(p["session"], p["trading_day"]) for p in pts] == [
+        ("2026-11-04", "2026-11-05"), ("2026-11-05", "2026-11-06")]
     first, second = pts
     assert (first["sim_pnl"], first["sim_cumulative"]) == (700, 700)
-    assert (first["real_pnl"], first["real_cumulative"]) == (1000, 1000)
+    assert (first["real_pnl"], first["real_cumulative"]) == (1000 - COST,) * 2
     assert (second["sim_pnl"], second["sim_cumulative"]) == (100, 800)
     # real-only: the slipped real trade counts at its REAL price (+400);
     # estimated / unreliable / missing do not move the line.
-    assert (second["real_pnl"], second["real_cumulative"]) == (400, 1400)
-    assert second["real_est_cumulative"] == 1000 + 400 + 200
+    assert (second["real_pnl"], second["real_cumulative"]) == (400 - COST, 1400 - 2 * COST)
+    assert second["real_est_cumulative"] == 1000 + 400 + 200 - 3 * COST
     assert (second["real"], second["estimated"], second["unreliable"], second["missing"]) == (1, 1, 1, 1)
     assert second["trades"] == 4
     assert [p["is_current"] for p in pts] == [False, True]
@@ -113,7 +117,7 @@ def test_real_only_line_excludes_estimated_and_unreliable(tmp_path):
     [p] = pnl_history.bot_history(NOW, str(d))
     assert p["sim_cumulative"] == 500
     assert p["real_cumulative"] == 0 and p["real"] == 0
-    assert p["real_est_cumulative"] == 900           # estimated only, never unreliable
+    assert p["real_est_cumulative"] == 900 - COST           # estimated only, never unreliable
 
 
 def test_paper_bot_has_no_real_line(tmp_path):
@@ -137,7 +141,7 @@ def test_fleet_sums_bots_per_session_and_skips_retired(tmp_path):
 
     pts = pnl_history.fleet_history(NOW, str(tmp_path), pid_alive_fn=_never_alive)
     assert [(p["session"], p["sim_cumulative"], p["real_cumulative"]) for p in pts] == [
-        ("2026-11-04", 100, 100), ("2026-11-05", 1150, 1100)]
+        ("2026-11-04", 100, 100 - COST), ("2026-11-05", 1150, 1100 - 2 * COST)]
 
     all_ = pnl_history.fleet_history(NOW, str(tmp_path), include_retired=True,
                                      pid_alive_fn=_never_alive)
@@ -206,7 +210,7 @@ def _get(url):
 def test_bot_endpoint(pnl_server):
     pts = _get(pnl_server + "/pnl-history/TMF00_alpha")
     assert [(p["session"], p["sim_cumulative"], p["real_cumulative"], p["real_est_cumulative"])
-            for p in pts] == [("2026-11-04", 1000, 1000, 1000), ("2026-11-05", 1200, 1000, 1200)]
+            for p in pts] == [("2026-11-04", 1000, 1000 - COST, 1000 - COST), ("2026-11-05", 1200, 1000 - COST, 1200 - 2 * COST)]
     assert set(pts[0]) >= {"session", "sim_cumulative", "real_cumulative"}
 
 

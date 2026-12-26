@@ -14,19 +14,19 @@ list, oldest session first, one point per session that closed a trade::
 Trades come from ``session.json`` (``broker.trades``) — the same closed
 trades every other P&L figure on the dashboard uses; ``decisions.csv`` is
 the signal/event log and carries no per-trade P&L. The real classification
-is ``real_pnl.classify``. ``real_cumulative`` counts ``real`` trades only:
+is ``real_pnl.classify``; real figures are net of fee and tax. ``real_cumulative`` counts ``real`` trades only:
 an ``estimated`` trade substitutes the simulated price for a fill that was
 never recorded, so it is reported beside the line, not on it.
 
-``/pnl-history/fleet`` adds ``trading_day``, the TAIFEX trading date the
-account book uses for that session (Friday's night is Monday), and, on a
-coordinator install, the account's own figures (``_overlay_portfolio_real``)::
+Every point has ``trading_day``, the TAIFEX trading date the account book
+uses for that session (Friday's night is Monday).
+``/pnl-history/fleet`` adds, on a coordinator install, the account's own figures (``_overlay_portfolio_real``)::
 
-     "acct_pnl": 830, "acct_cumulative": 4100,   # net of the book's estimated cost
+     "acct_pnl": 830, "acct_cumulative": 4100,   # net of fee and tax
      "acct_gross": 900, "acct_trips": 1, "acct_estimated": 0, "acct_missing": 0
 
 They use the book's rule (estimated trips count, a missing price does not), so
-the last point equals 實單帳本's 本交易日 and all-time net.
+the last point equals 實單帳本's ``today`` and all-time net.
 
 A trade belongs to the trading day it EXITED in, by the dashboard's own
 boundary (``snapshot.trading_day_start``: the most recent night-session
@@ -99,9 +99,9 @@ def _per_session(trades: list[dict], point_value: int, session_of) -> dict[str, 
         if status in ("real", "estimated", "unreliable", "missing"):
             row[status] += 1
         if status in real_pnl.COUNTED:
-            row["real_est_pnl"] += c["real_pnl"]
+            row["real_est_pnl"] += c["real_net"]
         if status == "real":
-            row["real_pnl"] += c["real_pnl"]
+            row["real_pnl"] += c["real_net"]
     return out
 
 
@@ -142,7 +142,7 @@ def _bot_sessions(now: datetime, bot_dir: str, session_of, book=None) -> dict[st
     A coordinator sleeve whose session.json missed an exit (#432) lacks
     the trades its portfolio_state.json counts. Those go on the current
     session's simulated figures under the same rule as the fleet row's
-    本交易日 (``snapshot.book_catchup``); their real fills are unknown.
+    ``pnl_today`` (``snapshot.book_catchup``); their real fills are unknown.
     """
     trades = snapshot._session_trades(bot_dir)
     per = _per_session(trades, _point_value(bot_dir), session_of)
@@ -159,7 +159,13 @@ def _bot_sessions(now: datetime, bot_dir: str, session_of, book=None) -> dict[st
 
 def bot_history(now: datetime, bot_dir: str, session_of=None) -> list[dict]:
     session_of = session_of or _SessionOf()
-    return _cumulate(_bot_sessions(now, bot_dir, session_of), current_session(now))
+    return _dated(_cumulate(_bot_sessions(now, bot_dir, session_of), current_session(now)))
+
+
+def _dated(points: list[dict]) -> list[dict]:
+    for p in points:
+        p["trading_day"] = trading_day(p["session"])
+    return points
 
 
 def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False,
@@ -186,10 +192,7 @@ def fleet_history(now: datetime, base_dir: str, *, include_retired: bool = False
         except Exception:  # noqa: BLE001 — one broken bot must not blank the chart
             continue
     points = _cumulate(combined, current_session(now))
-    points = _overlay_portfolio_real(now, base_dir, points, session_of)
-    for p in points:
-        p["trading_day"] = trading_day(p["session"])
-    return points
+    return _dated(_overlay_portfolio_real(now, base_dir, points, session_of))
 
 
 def trading_day(session: str) -> str:
@@ -211,7 +214,7 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
     ``gross_pnl`` is bucketed by ``_SessionOf`` on ``exit_time`` so the
     x-axis matches ``sim_*`` (Friday night stays on Friday's label).
     Estimated trips go on ``real_est_*`` only. ``acct_*`` is the same day by
-    the account book's own rule, net of its estimated cost.
+    the account book's own rule. All of them are net of fee and tax.
     """
     try:
         from scripts.dashboard import real_book
@@ -231,7 +234,7 @@ def _overlay_portfolio_real(now: datetime, base_dir: str, points: list[dict],
         if trip.get("gross_pnl") is None:
             row["acct_missing"] += 1
             continue
-        pnl = int(trip["gross_pnl"])
+        pnl = round(trip.get("net_pnl") or 0)
         row["acct_trips"] += 1
         row["acct_gross"] += trip["gross_pnl"]
         row["acct_pnl"] += trip.get("net_pnl") or 0

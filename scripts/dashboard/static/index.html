@@ -194,7 +194,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--muted); }
 .name { font-weight: 700; }
 .sub { color: var(--muted); font-size: 12px; }
-/* Trade-list day grouping header (本交易日 / 先前). */
+/* Trade-list day grouping header (this session / earlier). */
 tr.grp td { background: var(--off-bg); color: var(--muted); font-weight: 700;
   font-size: 12px; padding: 5px 10px; }
 .trunc { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
@@ -594,7 +594,7 @@ details.pnl[open] > summary::before { content: "▾"; }
       <table id="fleet">
         <thead><tr>
           <th data-i18n="col.bot"></th><th data-i18n="col.position"></th><th class="num" data-i18n="col.unreal"></th>
-          <th class="num" data-i18n-title="col.day_title" data-i18n="col.day_any"></th><th class="num" data-i18n-title="col.cum_title" data-i18n="fp.cum"></th>
+          <th class="num" id="th-session" data-i18n-title="col.day_title"></th><th class="num" data-i18n-title="col.cum_title" data-i18n="fp.cum"></th>
           <th class="num" data-i18n="col.win"></th>
         </tr></thead>
         <tbody></tbody>
@@ -607,7 +607,7 @@ details.pnl[open] > summary::before { content: "▾"; }
       <div class="rb-range">
         <label><span data-i18n="rb.range"></span>
           <select id="rb-range">
-            <option value="today" data-i18n="rb.range_today"></option>
+            <option value="today" id="rb-range-today"></option>
             <option value="7d" data-i18n="rb.range_7d" selected></option>
             <option value="30d" data-i18n="rb.range_30d"></option>
             <option value="all" data-i18n="rb.range_all"></option>
@@ -891,7 +891,12 @@ const I18N = {
     "rb.guard_halted": "已停止自動下單",
     "rb.fill_pending": "等待成交確認",
     "rb.pending": "委託中：目標 {p0}",
-    "rb.loss": "券商本交易日損益",
+    "rb.loss": "券商",
+    "rb.loss_title": "券商目前回報 {p0}（虧損上限看這個數字）",
+    "rb.loss_cut": "其中 {p0} 是前一天的，券商還沒歸零，這裡已扣掉",
+    "rb.loss_open": "含未平倉損益",
+    "rb.loss_off": "和上面差 {p0}",
+    "rb.loss_ok": "和帳上相符",
     "rb.updated": "帳本更新 {p0}",
     "rb.side": "買賣",
     "rb.buy": "買進",
@@ -915,11 +920,11 @@ const I18N = {
     "rb.hedge_open": "此 sleeve 出場，但這張單在券商端是重新建立其他 sleeve 的部位（帳戶 {p0}）。部位在帳本內互相抵銷，屬正常。",
     "rb.unmatched": "未對應",
     "rb.unmatched_title": "沒有 sleeve 交易記錄這張單的序號（模擬帳本、停止時平倉，或交易已不在 session.json）",
-    "rb.none_today": "本交易日尚無券商委託",
+    "rb.none_today": "{p0} 沒有券商委託",
     "rb.no_log": "找不到 net_orders.jsonl，無法列出委託",
     "rb.more": "顯示較早的 {p0} 筆",
-    "rb.less": "只顯示本交易日",
-    "rb.legend": "主表每列是一筆已平倉的帳戶來回（從空手到再空手，或反手平掉前一段）。未平倉的段落不列，其部分平倉損益等整段結束才計入。毛額＝（出場−進場）×方向×口數×點值；淨額再扣設定的估計成本，不是券商實際手續費與稅。缺價不估價、不計入合計。",
+    "rb.less": "收起較早的",
+    "rb.legend": "主表每列是一筆已平倉的帳戶來回（從空手到再空手，或反手平掉前一段）。未平倉的段落不列，其部分平倉損益等整段結束才計入。毛額＝（出場−進場）×方向×口數×點值；淨額再扣手續費與期交稅。缺價不估價、不計入合計。",
     "rb.ambiguous": "找到多個 portfolio_state.json，無法判斷哪個是實單帳本",
     "rb.entry_time": "進場時間",
     "rb.entry_px": "進場價",
@@ -927,27 +932,26 @@ const I18N = {
     "rb.exit_px": "出場價",
     "rb.trip_side": "方向",
     "rb.gross": "毛損益",
-    "rb.net_est": "淨損益（估成本）",
+    "rb.net_est": "淨損益",
     "rb.result": "勝負",
     "rb.strategy": "策略",
     "rb.win": "勝",
     "rb.loss_trip": "負",
     "rb.flat_trip": "平",
     "rb.missing_px": "缺價",
-    "rb.day": "交易日",
+    "rb.day": "時段",
     "rb.trades": "筆數",
     "rb.wins": "勝",
     "rb.losses": "負",
     "rb.orders_detail": "委託明細（每張淨部位單）",
     "rb.range": "區間",
-    "rb.range_today": "今天",
     "rb.range_7d": "近 7 天",
     "rb.range_30d": "近 30 天",
     "rb.range_all": "全部",
     "rb.range_sum": "所選區間（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
-    "rb.range_net": "所選區間淨額（估成本 {p0}／口） {p1}",
+    "rb.range_net": "所選區間淨額 {p0}",
     "rb.period": "全期累計（毛） {p0} · {p1} 筆 · {p2} 勝 {p3} 負",
-    "rb.period_net": "全期累計淨額（估成本 {p0}／口） {p1}",
+    "rb.period_net": "全期累計淨額 {p0}",
     "rb.no_trips_range": "此區間沒有已平倉的實單來回",
     "rb.trips_more": "載入更多",
     "rb.excluded": "缺價未計 {p0} 筆",
@@ -1014,7 +1018,7 @@ const I18N = {
     "sleeve.stale_title": "session.json 與 portfolio_state.json 不一致（{p0}），持倉與損益以 portfolio_state.json 為準（{p1}）",
     "sleeve.stale_pos": "session 持倉 {p0}、帳本 {p1}",
     "sleeve.stale_trades": "session 交易 {p0} 筆、帳本 {p1} 筆",
-    "sleeve.today_missing": "；{p0} 筆不知平倉時間，未計入本交易日",
+    "sleeve.today_missing": "；{p0} 筆不知平倉時間，未計入這一盤",
     "col.position": "持倉",
     "price.real_prefix": "實際 ",
     "req.prefix": "切換",
@@ -1022,10 +1026,10 @@ const I18N = {
     "req.stopping": "停止中…",
     "req.queued_prefix": "待切換",
     "real.no_trusted": "無可信資料",
-    "real.fees": "未扣手續費及期交稅",
+    "real.fees": "已扣手續費及期交稅",
     "th.real_pnl": "實單損益",
     "tile.real_pnl": "實單累計損益",
-    "col.day_real": "本交易日實單",
+    "col.day_real": "{p0} 實單",
     "tile.slip": "滑價",
     "trade.est": " 估",
     "trade.unreliable": "不可靠",
@@ -1100,15 +1104,20 @@ const I18N = {
     "header.capital_api": "群益API {p0}",
     "mkt.degraded": "休市判斷不可用（假日曆異常）",
     "mkt.closed": "休市中",
+    "mkt.closed_next": "休市中・{p0} 開盤",
+    "sess.day": "{p0} 日盤",
+    "sess.night": "{p0} 夜盤",
+    "sess.both": "{p0}＋{p1}",
+    "sess.latest": "最近一盤",
+    "sess.night_tick": "{p0}夜",
     "trades.filter_prefix": "篩選：",
-    "trades.not_in_list": "此交易日的交易不在最近的清單內",
-    "trades.none_closed": "此交易日沒有平倉交易",
+    "trades.not_in_list": "這段時間的交易不在最近的清單內",
+    "trades.none_closed": "這段時間沒有平倉交易",
     "trades.empty": "尚無交易",
     "trades.real_prefix": "　實單 ",
-    "trades.no_real": "　本交易日無可信實單",
+    "trades.no_real": "　沒有可信實單",
     "trades.older": "先前",
     "tile.holding": "持倉中",
-    "col.day": "本交易日",
     "tile.sim_pnl": "模擬累計損益",
     "fleet.empty": "目前沒有機器人",
     "hb.last_prefix": "最後活動 ",
@@ -1342,13 +1351,13 @@ const I18N = {
     "rg.note": "與每日監控相同的檢查規則",
     "pnl.filtering": "篩選中",
     "pnl.sim": "模擬 ",
-    "pnl.day_open": "（該交易日 ",
+    "pnl.day_open": "（當天 ",
     "pnl.real_title": "只計入進出場皆有實際成交價的交易（real）",
     "pnl.real": "實單 ",
     "pnl.est_title": "含估算＝缺一邊成交價時以模擬價代替（實單累計磚的算法）",
     "pnl.est": "含估算 ",
     "pnl.excluded_title": "估算、不可信、缺成交價的實單交易不畫在實單線上",
-    "pnl.mkt_title": "左軸 K 棒：每交易日一根，夜盤 15:00 開盤到隔日日盤 13:45 收盤，與損益同一個交易日。漲跌＝收盤對前一交易日收盤；前一交易日沒有報價時不顯示",
+    "pnl.mkt_title": "左軸 K 棒：一根是一個夜盤加上接著的日盤，和損益同一段時間。漲跌＝收盤對前一根收盤；前一根沒有報價時不顯示",
     "pnl.no_real": "無可確認成交價的實單",
     "pnl.chg_na": "漲跌 —",
     "pnl.intraday": "（盤中）",
@@ -1371,7 +1380,7 @@ const I18N = {
     "req.refused": "切換{p0}被拒：{p1}",
     "real.excluded_title": "{p0} 筆實單價格不可靠或缺失，不計入",
     "real.title": "{p0} 筆實單（含估 {p1}）；滑價 {p2}{p3}",
-    "real.day_title": "{p0} 筆實單於本交易日平倉（雙邊皆有可信成交價）",
+    "real.day_title": "{p0} 筆實單在這一盤平倉（雙邊皆有可信成交價）",
     "real.bad_price": "{p0} 筆成交價不可靠（{p1} 前記錄或價格異常）",
     "real.missing_n": "{p0} 筆無成交價",
     "real.excluded_note": "不計入：{p0}",
@@ -1399,9 +1408,9 @@ const I18N = {
     "mkt.day": "日盤交易中・{p0} 收盤",
     "mkt.night": "夜盤交易中・{p0} 收盤",
     "header.updated": "資料更新：{p0}（{p1}）",
-    "trades.filter": "{p0} 交易日（{p1} 筆）✕",
+    "trades.filter": "{p0}（{p1} 筆）✕",
     "trades.n_paren": "（{p0} 筆）",
-    "trades.today_n": "本交易日（{p0} 筆）",
+    "trades.today_n": "{p0}（{p1} 筆）",
     "hb.wait": "（等待 {p0}）",
     "news.extra_neutral": "，另 {p0} 則中性",
     "news.group": "{p0} 評分，{p1}，本輪 {p2}，累計 {p3}{p4}",
@@ -1431,7 +1440,6 @@ const I18N = {
     "rg.streak": "連續 {p0} 夜",
     "rg.raw": "最近原始判斷：",
     "rg.lock_left": "還鎖定 {p0} 夜（至第 {p1} 夜，目前第 {p2} 夜）",
-    "pnl.day": "{p0} 交易日",
     "pnl.day_n": "，{p0} 筆）",
     "pnl.excluded": "未計入實單線：估算 {p0}・不可信 {p1}・缺價 {p2}",
     "pnl.close": "{p0} ",
@@ -1446,17 +1454,17 @@ const I18N = {
     "pnl.range_90d": "近 90 天",
     "pnl.range_all": "全部",
     "pnl.reset": "重置",
-    "pnl.mkt_title_fleet": "左軸：台指期每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
+    "pnl.mkt_title_fleet": "左軸：台指期 K 棒，一根是一個夜盤加上接著的日盤，和損益同一段時間",
     "pnl.overlay": "疊加台指期走勢",
     "pnl.empty": "尚無已平倉交易",
-    "hero.today_net": "實單本交易日淨損益",
-    "hero.today_gross": "實單本交易日損益",
-    "hero.today_sim": "模擬本交易日損益",
+    "hero.today_net": "{p0} 實單淨損益",
+    "hero.today_sim": "{p0} 模擬損益",
     "hero.sim_note": "全部機器人加總，不是真錢",
     "hero.record": "{p0} 勝 {p1} 負",
-    "hero.none_closed": "本交易日還沒有平倉",
+    "hero.none_closed": "這一盤沒有平倉",
+    "hero.with_night": "加上 {p0}合計 ",
     "hero.gross": "扣成本前",
-    "hero.cost_title": "估計成本每口來回 {p0}，不是券商實際手續費與稅",
+    "hero.cost_title": "已扣手續費及期交稅",
     "hero.open_part": "部位未平，部分損益未計入",
     "hero.est_out": "另有 {p0} 筆缺實際成交價，未計入",
     "hero.unreal_title": "實單機器人持倉的未實現損益合計",
@@ -1466,18 +1474,16 @@ const I18N = {
     "hero.stopped": "{p0} 個已停止",
     "hero.need_look": "{p0} 個要處理",
     "hero.all_ok": "全部正常",
-    "water.lead": "水位是這個交易日的損益，和近期最大的一天相比",
+    "water.lead": "水位是這一盤的損益，和近期最大的一天相比",
     "water.acct": "水位是可用餘額佔帳戶權益的比例",
     "issue.book_old": "帳本讀取失敗，部位和損益停在 {p0}",
     "rb.all_time": "全期淨損益（估）",
     "rb.record": "{p0} 筆，{p1} 勝 {p2} 負",
-    "col.day_any": "本交易日",
-    "col.cum_title": "實單機器人是實際成交，未扣手續費及期交稅；切到「模擬」時全部顯示模擬",
+    "col.cum_title": "實單機器人是實際成交，已扣手續費及期交稅；切到「模擬」時全部顯示模擬",
     "fleet.sect_real": "實單 {p0} 個",
     "fleet.sect_paper": "模擬 {p0} 個",
     "fleet.n_trades": "{p0} 筆",
     "fp.day_net": "每日淨損益",
-    "fp.day_gross": "每日損益（未扣手續費及期交稅）",
     "fp.day_sim": "每日模擬損益",
     "fp.day_sim_title": "自本次部署起，未扣費用",
     "fp.cum": "累計",
@@ -1489,7 +1495,7 @@ const I18N = {
     "fleet.real_only": "只看實單",
     "fleet.paper_hidden": "（已隱藏 {p0} 個模擬）",
     "col.status": "狀態",
-    "col.day_title": "自最近一次夜盤開盤（15:00）起",
+    "col.day_title": "只算這一盤，從開盤到現在（休市時是最近收盤的一盤）",
     "w2.title": "W2 跨市場報價",
     "w2.note": "漲跌幅對前收。實線是警報門檻，點線是投票門檻",
     "chips.title": "外資籌碼",
@@ -1522,8 +1528,8 @@ const I18N = {
     "detail.loading": "載入中…",
     "detail.no_bars": "沒有 K 線資料",
     "detail.pnl_title": "損益走勢",
-    "pnl.mkt_title_bot": "左軸：此機器人商品每交易日 K 棒（夜盤開盤到隔日日盤收盤，與損益同一個交易日）",
-    "detail.pnl_hint": "自本次部署起，每交易日累計；點選任一點只看該交易日的交易",
+    "pnl.mkt_title_bot": "左軸：此機器人商品的 K 棒，一根是一個夜盤加上接著的日盤，和損益同一段時間",
+    "detail.pnl_hint": "自本次部署起累計，一點是一個夜盤加上接著的日盤；點選任一點只看那段時間的交易",
     "detail.equity": "逐筆累計（模擬）",
     "tab.trades": "交易紀錄",
     "tab.decisions": "決策紀錄",
@@ -1566,7 +1572,12 @@ const I18N = {
     "rb.guard_halted": "Automatic orders halted",
     "rb.fill_pending": "Awaiting fill confirmation",
     "rb.pending": "Order working: target {p0}",
-    "rb.loss": "Broker P&L, trading day",
+    "rb.loss": "Broker",
+    "rb.loss_title": "The broker now reports {p0} (the loss limit reads this)",
+    "rb.loss_cut": "{p0} of it is the previous day, which the broker has not reset yet; removed here",
+    "rb.loss_open": "Includes open P\&L",
+    "rb.loss_off": "{p0} off the figure above",
+    "rb.loss_ok": "Agrees with the book",
     "rb.updated": "Book updated {p0}",
     "rb.side": "Side",
     "rb.buy": "Buy",
@@ -1590,11 +1601,11 @@ const I18N = {
     "rb.hedge_open": "This sleeve exited, but at the broker this order re-opened another sleeve's position (account {p0}). The positions net out inside the book; this is expected.",
     "rb.unmatched": "No sleeve",
     "rb.unmatched_title": "No sleeve trade carries this order's seq (paper book, stop flatten, or the trade is no longer in session.json)",
-    "rb.none_today": "No broker orders this trading day",
+    "rb.none_today": "No broker orders: {p0}",
     "rb.no_log": "net_orders.jsonl not found; orders cannot be listed",
     "rb.more": "Show {p0} earlier",
-    "rb.less": "Trading day only",
-    "rb.legend": "Each main row is one completed account round trip (flat to flat, or a flip that closes the prior trip). An open episode has no row; partial realized P&L on it is counted only after the net is flat again. Gross = (exit − entry) × side × lots × point value. Net subtracts the configured estimated cost, not the broker's actual fee and tax. A missing price is not guessed and is left out of totals.",
+    "rb.less": "Hide earlier",
+    "rb.legend": "Each main row is one completed account round trip (flat to flat, or a flip that closes the prior trip). An open episode has no row; partial realized P&L on it is counted only after the net is flat again. Gross = (exit − entry) × side × lots × point value. Net also subtracts the fee and the transaction tax. A missing price is not guessed and is left out of totals.",
     "rb.ambiguous": "More than one portfolio_state.json found; the real book cannot be chosen",
     "rb.entry_time": "Entry time",
     "rb.entry_px": "Entry",
@@ -1602,27 +1613,26 @@ const I18N = {
     "rb.exit_px": "Exit",
     "rb.trip_side": "Side",
     "rb.gross": "Gross P&L",
-    "rb.net_est": "Net P&L (est. cost)",
+    "rb.net_est": "Net P&L",
     "rb.result": "Result",
     "rb.strategy": "Strategy",
     "rb.win": "Win",
     "rb.loss_trip": "Loss",
     "rb.flat_trip": "Flat",
     "rb.missing_px": "No price",
-    "rb.day": "Trading day",
+    "rb.day": "Sessions",
     "rb.trades": "Trades",
     "rb.wins": "Wins",
     "rb.losses": "Losses",
     "rb.orders_detail": "Order detail (each net order)",
     "rb.range": "Range",
-    "rb.range_today": "Today",
     "rb.range_7d": "Last 7 days",
     "rb.range_30d": "Last 30 days",
     "rb.range_all": "All",
     "rb.range_sum": "Selected range (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
-    "rb.range_net": "Selected-range net (est. cost {p0}/lot) {p1}",
+    "rb.range_net": "Selected-range net {p0}",
     "rb.period": "All-time (gross) {p0} · {p1} trades · {p2} wins {p3} losses",
-    "rb.period_net": "All-time net (est. cost {p0}/lot) {p1}",
+    "rb.period_net": "All-time net {p0}",
     "rb.no_trips_range": "No completed real round trips in this range",
     "rb.trips_more": "Load more",
     "rb.excluded": "{p0} missing-price trips excluded",
@@ -1689,7 +1699,7 @@ const I18N = {
     "sleeve.stale_title": "session.json disagrees with portfolio_state.json ({p0}); position and P&L follow portfolio_state.json ({p1})",
     "sleeve.stale_pos": "session position {p0}, book {p1}",
     "sleeve.stale_trades": "session {p0} trades, book {p1}",
-    "sleeve.today_missing": "; {p0} trade(s) with an unknown close time are not in the trading day",
+    "sleeve.today_missing": "; {p0} trade(s) with an unknown close time are not in this session",
     "col.position": "Position",
     "price.real_prefix": "Actual ",
     "req.prefix": "Switch to ",
@@ -1697,10 +1707,10 @@ const I18N = {
     "req.stopping": "Stopping…",
     "req.queued_prefix": "Queued: ",
     "real.no_trusted": "No trusted price",
-    "real.fees": "Before fees and futures transaction tax",
+    "real.fees": "After fees and futures transaction tax",
     "th.real_pnl": "Real P&L",
     "tile.real_pnl": "Real P&L, cumulative",
-    "col.day_real": "Trading day, real",
+    "col.day_real": "{p0}, real",
     "tile.slip": "Slippage",
     "trade.est": " est.",
     "trade.unreliable": "Unreliable",
@@ -1775,15 +1785,20 @@ const I18N = {
     "header.capital_api": "Capital API {p0}",
     "mkt.degraded": "Session clock unavailable (holiday calendar error)",
     "mkt.closed": "Market closed",
+    "mkt.closed_next": "Closed · opens {p0}",
+    "sess.day": "{p0} day",
+    "sess.night": "{p0} night",
+    "sess.both": "{p0} + {p1}",
+    "sess.latest": "Latest session",
+    "sess.night_tick": "{p0}N",
     "trades.filter_prefix": "Filter: ",
-    "trades.not_in_list": "This trading day's trades are not in the recent list",
-    "trades.none_closed": "No trades closed on this trading day",
+    "trades.not_in_list": "These trades are not in the recent list",
+    "trades.none_closed": "No trades closed in this period",
     "trades.empty": "No trades yet",
     "trades.real_prefix": " real ",
-    "trades.no_real": " No trusted real fill this trading day",
+    "trades.no_real": " No trusted real fill",
     "trades.older": "Earlier",
     "tile.holding": "In a position",
-    "col.day": "Trading day (sim)",
     "tile.sim_pnl": "Sim P&L, cumulative",
     "fleet.empty": "No bots",
     "hb.last_prefix": "Last activity ",
@@ -2017,13 +2032,13 @@ const I18N = {
     "rg.note": "Same checks as the daily monitor",
     "pnl.filtering": "Filtered",
     "pnl.sim": "Sim ",
-    "pnl.day_open": "(that trading day ",
+    "pnl.day_open": "(that day ",
     "pnl.real_title": "Only trades with an actual fill price on both sides (real)",
     "pnl.real": "Real ",
     "pnl.est_title": "Incl. estimated = when one side has no fill price, the sim price stands in (the real-cumulative tile's rule)",
     "pnl.est": "Incl. estimated ",
     "pnl.excluded_title": "Estimated, untrusted, and missing-price real trades are not drawn on the real line",
-    "pnl.mkt_title": "Left-axis candles: one per trading day, night open 15:00 through the next day-session close 13:45, the same trading day as P&L. Change = close versus the previous trading day's close; hidden when that close is missing",
+    "pnl.mkt_title": "Left-axis candles: each is one night session plus the day session after it, the same span as the P&L. Change = close versus the previous candle's close; hidden when that close is missing",
     "pnl.no_real": "No real fill with a confirmable price",
     "pnl.chg_na": "Change —",
     "pnl.intraday": "(session open)",
@@ -2046,7 +2061,7 @@ const I18N = {
     "req.refused": "Switch to {p0} refused: {p1}",
     "real.excluded_title": "{p0} real fills have an unreliable or missing price and are excluded",
     "real.title": "{p0} real fills (incl. {p1} estimated); slippage {p2}{p3}",
-    "real.day_title": "{p0} real fills closed this trading day (trusted price on both sides)",
+    "real.day_title": "{p0} real fills closed this session (trusted price on both sides)",
     "real.bad_price": "{p0} fills with an unreliable price (recorded before {p1}, or an outlier)",
     "real.missing_n": "{p0} fills with no price",
     "real.excluded_note": "Excluded: {p0}",
@@ -2074,9 +2089,9 @@ const I18N = {
     "mkt.day": "Day session · closes {p0}",
     "mkt.night": "Night session · closes {p0}",
     "header.updated": "Updated {p0} ({p1})",
-    "trades.filter": "{p0} trading day ({p1}) ✕",
+    "trades.filter": "{p0} ({p1}) ✕",
     "trades.n_paren": " ({p0})",
-    "trades.today_n": "Trading day (sim) ({p0})",
+    "trades.today_n": "{p0} ({p1})",
     "hb.wait": " (waiting on {p0})",
     "news.extra_neutral": ", {p0} more neutral",
     "news.group": "Scored {p0}, {p1}, this round {p2}, running {p3}{p4}",
@@ -2106,7 +2121,6 @@ const I18N = {
     "rg.streak": "{p0} nights in a row",
     "rg.raw": "Latest raw read: ",
     "rg.lock_left": "Locked for {p0} more nights (until night {p1}, now night {p2})",
-    "pnl.day": "{p0} trading day",
     "pnl.day_n": ", {p0})",
     "pnl.excluded": "Not on the real line: estimated {p0} · untrusted {p1} · no price {p2}",
     "pnl.close": "{p0} ",
@@ -2121,17 +2135,17 @@ const I18N = {
     "pnl.range_90d": "Last 90 days",
     "pnl.range_all": "All",
     "pnl.reset": "Reset",
-    "pnl.mkt_title_fleet": "Left axis: one TX candle per trading day (night open through the next day-session close, the same trading day as P&L)",
+    "pnl.mkt_title_fleet": "Left axis: TX candles, each one night session plus the day session after it, the same span as the P&L",
     "pnl.overlay": "Overlay TX futures",
     "pnl.empty": "No closed trades yet",
-    "hero.today_net": "Real net P&L, trading day",
-    "hero.today_gross": "Real P&L, trading day",
-    "hero.today_sim": "Paper P&L, trading day",
+    "hero.today_net": "{p0}: real net P&L",
+    "hero.today_sim": "{p0}: paper P&L",
     "hero.sim_note": "All bots added up, not real money",
     "hero.record": "{p0} won, {p1} lost",
-    "hero.none_closed": "Nothing closed yet this trading day",
+    "hero.none_closed": "Nothing closed in this session",
+    "hero.with_night": "With {p0}: ",
     "hero.gross": "Before costs",
-    "hero.cost_title": "Estimated cost of {p0} per lot round trip, not the broker's actual fees and tax",
+    "hero.cost_title": "After fees and futures transaction tax",
     "hero.open_part": "Position still open, part not counted",
     "hero.est_out": "{p0} more without an actual fill price, not counted",
     "hero.unreal_title": "Unrealized P&L of the real-order bots' open positions, summed",
@@ -2141,18 +2155,16 @@ const I18N = {
     "hero.stopped": "{p0} stopped",
     "hero.need_look": "{p0} to check",
     "hero.all_ok": "All healthy",
-    "water.lead": "Water level: this trading day's P&L against the biggest recent day",
+    "water.lead": "Water level: this session's P&L against the biggest recent day",
     "water.acct": "Water level: available margin as a share of equity",
     "issue.book_old": "Account book could not be read; position and P&L are from {p0}",
     "rb.all_time": "All-time net (est.)",
     "rb.record": "{p0} trades, {p1} won, {p2} lost",
-    "col.day_any": "Trading day",
-    "col.cum_title": "Real-order bots: actual fills before fees and tax; on Paper every row is simulated",
+    "col.cum_title": "Real-order bots: actual fills after fees and tax; on Paper every row is simulated",
     "fleet.sect_real": "Real, {p0} bots",
     "fleet.sect_paper": "Paper, {p0} bots",
     "fleet.n_trades": "{p0} trades",
     "fp.day_net": "Net P&L per day",
-    "fp.day_gross": "P&L per day (before fees and tax)",
     "fp.day_sim": "Paper P&L per day",
     "fp.day_sim_title": "Since this deploy, before costs",
     "fp.cum": "Total",
@@ -2164,7 +2176,7 @@ const I18N = {
     "fleet.real_only": "Real only",
     "fleet.paper_hidden": "({p0} paper hidden)",
     "col.status": "Status",
-    "col.day_title": "Since the latest night-session open (15:00)",
+    "col.day_title": "This session only, from its open (while closed: the last session that closed)",
     "w2.title": "W2 cross-market quotes",
     "w2.note": "Move versus the previous close. Solid line is the alert threshold, dotted the vote threshold",
     "chips.title": "Foreign positioning",
@@ -2197,8 +2209,8 @@ const I18N = {
     "detail.loading": "Loading…",
     "detail.no_bars": "No candle data",
     "detail.pnl_title": "P&L",
-    "pnl.mkt_title_bot": "Left axis: one candle of this bot's product per trading day (night open through the next day-session close, the same trading day as P&L)",
-    "detail.pnl_hint": "Since this deploy, cumulative by trading day; select a point to list only that day's trades",
+    "pnl.mkt_title_bot": "Left axis: candles of this bot's product, each one night session plus the day session after it, the same span as the P&L",
+    "detail.pnl_hint": "Since this deploy; each point is one night session plus the day session after it. Select a point to list only its trades",
     "detail.equity": "By trade, cumulative (sim)",
     "tab.trades": "Trades",
     "tab.decisions": "Decisions",
@@ -2458,7 +2470,7 @@ function staleText(s) {
 function staleBadge(b) {
   const s = b && b.session_stale ? b.sleeve : null;
   if (!s) return null;
-  const late = s.added_trades && !s.added_today ? t("sleeve.today_missing", {p0: s.added_trades}) : "";
+  const late = s.added_trades && !s.added_session ? t("sleeve.today_missing", {p0: s.added_trades}) : "";
   return el("span", { class: "chip s-warn",
     title: t("sleeve.stale_title", {p0: staleText(s), p1: s.book_updated_at || "—"}) + late }, t("sleeve.stale"));
 }
@@ -2508,26 +2520,26 @@ function pendingChip(p) {
   return null;
 }
 // Real-order P&L comes from recorded fill prices (scripts/dashboard/real_pnl.py).
-// Gross: before broker fees and the futures transaction tax.
+// Net of broker fees and the futures transaction tax.
 function realCell(r) {
   if (!r) return el("span", { class: "muted" }, "—");
   if (!r.trades) return el("span", { class: "muted", title: t("real.excluded_title", {p0: r.unreliable + r.missing}) }, t("real.no_trusted"));
   return el("span", { title: t("real.title", {p0: r.trades, p1: r.estimated, p2: r.slippage_total > 0 ? "+" : "", p3: fmtInt(r.slippage_total)}) },
     money(r.pnl_total));
 }
-// The trading-day real P&L is real-ONLY (both fills recorded and trusted),
+// The session's real P&L is real-ONLY (both fills recorded and trusted),
 // unlike the running 實單累計 which also counts "estimated". On a day with two
 // trades an estimate would dominate, so the stricter rule is the honest one
-// here; "—" means nothing qualifying closed this trading day.
+// here; "—" means nothing qualifying closed this session.
 function realDayCell(r) {
-  if (!r || !r.trades_today_real) return el("span", { class: "muted" }, "—");
-  return el("span", { title: t("real.day_title", {p0: r.trades_today_real}) },
-    money(r.pnl_today_real));
+  if (!r || !r.trades_session_real) return el("span", { class: "muted" }, "—");
+  return el("span", { title: t("real.day_title", {p0: r.trades_session_real}) },
+    money(r.pnl_session_real));
 }
 // The money a bot is making now leads: real for a bot on real orders, simulated
 // otherwise. The other record sits under it, and fills that cannot be trusted
 // are always said.
-function pnlTiles(b) {
+function pnlTiles(b, label) {
   const r = b.real, real = !!r && maybeReal(b.trading_mode), counted = !!r && r.trades > 0;
   const untrusted = !r ? "" : [r.unreliable ? t("real.bad_price", {p0: r.unreliable, p1: r.trusted_from}) : "",
     r.missing ? t("real.missing_n", {p0: r.missing}) : ""].filter(Boolean).join(t("sep.list"));
@@ -2535,18 +2547,18 @@ function pnlTiles(b) {
   const sim = (v) => [t("pnl.sim"), money(v)], live = (v) => counted ? [t("pnl.real"), money(v)] : [];
   const realSum = () => el("span", { title: t("real.count_tail", {p0: r.trades, p1: r.estimated ? t("real.est_n", {p0: r.estimated}) : ""}) + "\n" + t("real.fees") },
     money(r.pnl_total));
-  if (!real) return [tile(t("col.day"), money(b.pnl_today), counted && r.trades_today ? live(r.pnl_today) : null),
+  if (!real) return [tile(label, money(b.pnl_session), counted && r.trades_session ? live(r.pnl_session) : null),
     tile(t("tile.sim_pnl"), money(b.pnl_total), r ? [...live(r.pnl_total), note] : null)];
   return [
-    tile(t("col.day_real"), counted ? el("span", { title: t("real.n_fills", {p0: r.trades_today}) }, money(r.pnl_today)) : "—", sim(b.pnl_today)),
+    tile(t("col.day_real", {p0: label}), counted ? el("span", { title: t("real.n_fills", {p0: r.trades_session}) }, money(r.pnl_session)) : "—", sim(b.pnl_session)),
     tile(t("tile.real_pnl"), counted ? realSum() : el("span", { class: "muted" }, t("real.no_trusted")), [...sim(b.pnl_total), note]),
     counted ? tile(t("tile.slip"), el("span", { title: t("real.slip_sub", {p0: r.sim_pnl_same_trades > 0 ? "+" : "", p1: fmtInt(r.sim_pnl_same_trades)}) }, money(r.slippage_total))) : null,
   ].filter(Boolean);
 }
 function tradeRealCell(row) {
   switch (row.real_status) {
-    case "real": return money(row.real_pnl);
-    case "estimated": return el("span", { title: row.real_reason }, money(row.real_pnl),
+    case "real": return el("span", { title: t("hero.gross") + " " + fmtInt(row.real_pnl) }, money(row.real_net));
+    case "estimated": return el("span", { title: row.real_reason }, money(row.real_net),
       el("span", { class: "sub" }, t("trade.est")));
     case "unreliable": return el("span", { class: "muted", title: row.real_reason }, t("trade.unreliable"));
     case "missing": return el("span", { class: "muted", title: row.real_reason }, t("trade.no_price"));
@@ -2742,6 +2754,24 @@ function pctBar(r, css) {
   return bar;
 }
 // 損益走勢: lightweight-charts business-day time ↔ "YYYY-MM-DD".
+// Sessions are named by the date they OPEN on. A trading day is the night
+// session plus the day session after it, and its official date is the latter's:
+// on a Friday night or before a holiday that date has not come yet, so it is
+// never shown until that day session has opened.
+function sessionName(date, slot) {
+  const d = String(date || "");
+  return d.length < 10 ? "—" : t(slot === "DAY" ? "sess.day" : "sess.night", {p0: d.slice(5, 7) + "/" + d.slice(8, 10)});
+}
+function shownSession(fleet) {
+  const s = fleet && fleet.market && fleet.market.shown;
+  return s ? sessionName(s.date, s.slot) : t("sess.latest");
+}
+function dayOpened(day, now) { return !!day && String(now || "").slice(0, 16) >= day + " 08:45"; }
+function dayName(night, day, now) {
+  if (!night) return day || "—";
+  const first = sessionName(night, "NIGHT");
+  return dayOpened(day, now) ? t("sess.both", {p0: first, p1: sessionName(day, "DAY")}) : first;
+}
 function bdayKey(t) {
   if (!t) return null;
   if (typeof t === "string") return t;
@@ -2764,6 +2794,7 @@ function fillPnlDays(points, days) {
   // key, so a per-bot install keeps acct_pnl undefined for fleetPnlKeys.
   const acctDay = ["acct_pnl", "acct_gross", "acct_trips", "acct_estimated", "acct_missing"];
   const byKey = new Map(points.map((p) => [p.session, p]));
+  const nights = new Map(days.map((d) => [d.session, d.night]));
   const current = new Set(days.filter((d) => d.is_current).map((d) => d.session));
   const first = points[0].session;
   const keys = [...new Set([...points.map((p) => p.session),
@@ -2772,7 +2803,7 @@ function fillPnlDays(points, days) {
   return keys.map((k) => {
     const p = byKey.get(k);
     if (p) { last = p; return p; }
-    const filled = { ...last, ...zero, session: k, is_current: current.has(k), filled: true };
+    const filled = { ...last, ...zero, session: k, night: nights.get(k), is_current: current.has(k), filled: true };
     for (const key of acctDay) {
       if (key in last && last[key] !== undefined) filled[key] = 0;
     }
@@ -2860,6 +2891,16 @@ function bookAgeMin(book, now) {
   const at = (v) => Date.parse(String(v || "").replace(" ", "T"));
   const age = (at(now) - at(book.updated_at)) / 60000;
   return Number.isFinite(age) ? age : Infinity;
+}
+// The broker's own figure over the same sessions as the book's (real_book.
+// _broker_period): the two should agree, and a gap is said beside it.
+function brokerLine(p) {
+  if (!p) return null;
+  const sign = (v) => (v > 0 ? "+" : "") + fmtInt(v);
+  const tip = [t("rb.loss_title", {p0: sign(p.raw)}), p.removed ? t("rb.loss_cut", {p0: sign(p.removed)}) : "",
+    p.open ? t("rb.loss_open") : p.agrees ? t("rb.loss_ok") : ""].filter(Boolean).join("\n");
+  return el("span", { title: tip }, t("rb.loss") + " ", money(p.value), p.agrees ? " ✓" : "",
+    p.agrees === false ? el("span", { class: "note" }, " " + t("rb.loss_off", {p0: sign(p.diff)})) : null);
 }
 function guardChips(b) {
   const g = b.guard || {};
@@ -2965,10 +3006,10 @@ function fleetPnlKeys(book, points) {
   return acct ? { day: "acct_pnl", cum: "acct_cumulative", net: true }
     : { day: "real_pnl", cum: "real_cumulative", net: false };
 }
-// The account book names a day by its TAIFEX trading date. Draw the fleet
-// chart on the same dates, so one day has one name on the page.
+// Every chart sits on the TAIFEX trading date, the account book's key for a
+// day; ``night`` keeps the date its night session opened, for the label.
 function onTradingDay(rows) {
-  return (rows || []).map((p) => (p.trading_day ? { ...p, session: p.trading_day } : p));
+  return (rows || []).map((p) => (p.trading_day ? { ...p, session: p.trading_day, night: p.session } : p));
 }
 // Real money moved on this session. On a coordinator install the real figures
 // come from the account's round trips, which carry no per-sleeve ``real`` count.
@@ -3230,7 +3271,8 @@ const App = {
     if (m.degraded) { mk.className = "chip s-warn"; mk.textContent = t("mkt.degraded"); }
     else if (m.session === "DAY") { mk.className = "chip s-ok"; mk.textContent = t("mkt.day", {p0: m.closes_at}); }
     else if (m.session === "NIGHT") { mk.className = "chip s-ok"; mk.textContent = t("mkt.night", {p0: m.closes_at}); }
-    else { mk.className = "chip s-off"; mk.textContent = t("mkt.closed"); }
+    else { mk.className = "chip s-off"; mk.textContent = m.next_open
+      ? t("mkt.closed_next", {p0: m.next_open.slice(5).replace("-", "/")}) : t("mkt.closed"); }
     const rt = $("runtime");
     const text = runtimeHeaderText(f, this.book);
     rt.textContent = text;
@@ -3254,17 +3296,18 @@ const App = {
     u.classList.toggle("stale", s > 30);
   },
 
-  // Trades are newest-first, so everything closed this trading day sits at the
-  // top: one 本交易日 header above them carrying the real-only subtotal, one 先前
+  // Trades are newest-first, so everything closed this session sits at the
+  // top: one session header above them carrying the real-only subtotal, one 先前
   // header below. Both are dropped when the split would leave a side empty.
-  // The trade table: one trading day when the 損益走勢 chart selected it,
-  // else the 本交易日 / 先前 grouping.
+  // The trade table: one point of the 損益走勢 chart when selected,
+  // else this session / earlier.
   tradeListRows(d) {
     if (this.tradeSession) {
       const sel = this.tradeSession;
-      const rows = d.trades.filter((t) => t.session === sel);
+      const point = this.chartDay(sel);
+      const rows = d.trades.filter((t) => t.session === (point ? point.night : sel));
       const clear = el("span", { class: "filter-chip", onclick: () => this.setTradeSession(null) },
-        t("trades.filter", {p0: sel, p1: rows.length}));
+        t("trades.filter", {p0: this.dayLabel(point || { session: sel }), p1: rows.length}));
       return [el("tr", { class: "grp" }, el("td", { colspan: "9" }, t("trades.filter_prefix"), clear)),
         ...(rows.length ? this.tradeRowsPlain(rows)
           : [el("tr", null, el("td", { colspan: "9", class: "empty" },
@@ -3272,6 +3315,14 @@ const App = {
     }
     return this.tradeRows(d);
   },
+
+  // The point (P&L or market day) the bot chart drew at ``key``.
+  chartDay(key) {
+    const on = (p) => p.session === key;
+    return (this.pnl || []).find(on) || ((this.pnlMkt && this.pnlMkt.days) || []).find(on) || null;
+  },
+
+  dayLabel(p) { return dayName(p.night, p.session, this.fleet && this.fleet.now); },
 
   setTradeSession(session) {
     this.tradeSession = session;
@@ -3304,7 +3355,7 @@ const App = {
     if (!trades.length) {
       return [el("tr", null, el("td", { colspan: "9", class: "empty" }, t("trades.empty")))];
     }
-    const dayStart = (d.bot && d.bot.trading_day_start) || "";
+    const dayStart = (d.bot && d.bot.session_start) || "";
     // Both are "YYYY-MM-DD HH:MM" in TPE, so a string compare is the date
     // compare. Partition by the predicate rather than slicing by a count:
     // bot_detail only reverses the stored order, so a history that was not
@@ -3319,11 +3370,11 @@ const App = {
       el("td", { colspan: "9" }, label, ...extra));
     const row = (t) => this.tradeRow(t);
     if (!n || !older.length) return trades.map(row);
-    const sub = r && r.trades_today_real
-      ? el("span", { class: "sub" }, t("trades.real_prefix"), money(r.pnl_today_real),
-          t("trades.n_paren", {p0: r.trades_today_real}))
+    const sub = r && r.trades_session_real
+      ? el("span", { class: "sub" }, t("trades.real_prefix"), money(r.pnl_session_real),
+          t("trades.n_paren", {p0: r.trades_session_real}))
       : r ? el("span", { class: "sub" }, t("trades.no_real")) : null;
-    return [head(t("trades.today_n", {p0: n}), sub), ...today.map(row),
+    return [head(t("trades.today_n", {p0: shownSession(this.fleet), p1: n}), sub), ...today.map(row),
       head(t("trades.older")), ...older.map(row)];
   },
 
@@ -3389,28 +3440,38 @@ const App = {
       el("div", { class: "v" }, v), el("div", { class: "s" }, ...lines.filter(Boolean)));
     const cell = (id, k, v, ...sub) => $(id).replaceChildren(el("dt", null, k),
       el("dd", null, el("div", { class: "v" }, v), el("div", { class: "s" }, ...sub.filter(Boolean))));
-    const line = (text, cls) => el("span", { class: cls || "" }, text);
+    const line = (text, cls) => el("span", { class: cls || "" }, text), label = shownSession(this.fleet);
+    // The chart's last bar is the night before plus this day session: say that
+    // total too, so the figure above and the bar never look at odds.
+    const slot = this.fleet.market.shown, night = slot && slot.slot === "DAY" && (bots.find((b) => b.trading_day_start) || {}).trading_day_start;
+    const withNight = (total) => (night && total !== this.leadValue
+      ? el("span", null, t("hero.with_night", {p0: sessionName(night, "NIGHT")}), money(total)) : null);
     if (this.leadBook() === "sim") {
-      lead(t("hero.today_sim"), money(sum(bots, (b) => b.pnl_today)), line(t("hero.sim_note")));
+      this.leadValue = sum(bots, (b) => b.pnl_session);
+      lead(t("hero.today_sim", {p0: label}), money(this.leadValue), withNight(sum(bots, (b) => b.pnl_today)), line(t("hero.sim_note")));
     } else if (book) {
-      const d = book.today || {};
+      const d = book.session || {};
       // A closed trip without a price is unknown, not zero.
-      lead(t("hero.today_net"), el("span", { title: d.trades ? [t("hero.record", {p0: d.wins || 0, p1: d.losses || 0}),
-        t("hero.gross") + " " + fmtInt(d.gross_pnl || 0), t("hero.cost_title", {p0: book.cost_per_rt_twd})].join("\n") : "" },
+      this.leadValue = d.net_pnl || 0;
+      lead(t("hero.today_net", {p0: label}), el("span", { title: d.trades ? [t("hero.record", {p0: d.wins || 0, p1: d.losses || 0}),
+        t("hero.gross") + " " + fmtInt(d.gross_pnl || 0), t("hero.cost_title")].join("\n") : "" },
         money(!d.trades && d.missing ? null : d.net_pnl || 0)),
         d.trades ? null : line(t("hero.none_closed")),
-        book.broker_loss_current ? el("span", null, t("rb.loss") + " ", money(book.broker_loss_today)) : null,
+        withNight((book.today || {}).net_pnl || 0),
+        brokerLine(book.broker_period),
         book.open_episode ? line(t("hero.open_part"), "note") : null,
         d.missing ? line(t("rb.excluded", {p0: d.missing}), "note") : null,
         d.estimated ? line(t("rb.estimated_n", {p0: d.estimated}), "note") : null);
     } else {
-      // A bot switched to paper keeps what it made with real money today.
-      const rows = bots.filter((b) => b.real && b.real.trades_today);
-      const n = sum(rows, (b) => b.real.trades_today_real), est = sum(rows, (b) => b.real.trades_today) - n;
-      lead(t("hero.today_gross"), money(n || !est ? sum(rows, (b) => b.real.pnl_today_real) : null),
-        line(rows.length ? t("real.fees") : t("hero.none_closed")),
+      // A bot switched to paper keeps what it made with real money this session.
+      const rows = bots.filter((b) => b.real && b.real.trades_session);
+      const n = sum(rows, (b) => b.real.trades_session_real), est = sum(rows, (b) => b.real.trades_session) - n;
+      this.leadValue = sum(rows, (b) => b.real.pnl_session_real);
+      lead(t("hero.today_net", {p0: label}), money(n || !est ? this.leadValue : null),
+        withNight(sum(bots, (b) => (b.real ? b.real.pnl_today_real : 0))), line(rows.length ? t("real.fees") : t("hero.none_closed")),
         est ? line(t("hero.est_out", {p0: est}), "note") : null);
     }
+    if (this.fleetPnlChart) this.leadWater();
     const holding = bots.filter((b) => b.position && isRealMode(b.trading_mode));
     const unreal = holding.length ? el("span", { title: t("hero.unreal_title") }, t("col.unreal") + " ",
       // One position without a price makes the sum unknown, not zero.
@@ -3456,7 +3517,8 @@ const App = {
   renderFleet() {
     const bots = this.visibleBots();
     this.renderHero();
-    const body = $("fleet").tBodies[0];
+    const body = $("fleet").tBodies[0], label = shownSession(this.fleet);
+    $("th-session").textContent = label;
     if (!bots.length) {
       body.replaceChildren(el("tr", null, el("td", { colspan: "6", class: "empty" }, t("fleet.empty"))));
       return;
@@ -3467,10 +3529,10 @@ const App = {
       const held = rows.filter((b) => b.position);
       return el("tr", { class: "sect" }, el("td", { class: "first", colspan: "2" }, label),
         held.length ? td(t("col.unreal"), money(total(held, (b) => b.position.unrealized)), "num") : el("td", { class: "none" }),
-        day == null ? el("td", { class: "none" }) : td(t("col.day_any"), day, "num"), cum == null ? el("td", { class: "none" }) : td(t("fp.cum"), cum, "num"), el("td", { class: "none" }));
+        day == null ? el("td", { class: "none" }) : td(label, day, "num"), cum == null ? el("td", { class: "none" }) : td(t("fp.cum"), cum, "num"), el("td", { class: "none" }));
     };
     const bookReal = this.book && this.book.available && this.book.period, sim = this.leadBook() === "sim";
-    const simTotals = (rows) => [money(total(rows, (b) => b.pnl_today || 0)), money(total(rows, (b) => b.pnl_total || 0))];
+    const simTotals = (rows) => [money(total(rows, (b) => b.pnl_session || 0)), money(total(rows, (b) => b.pnl_total || 0))];
     body.replaceChildren(
       // The account nets its sleeves against each other, so with a book the real
       // rows do not add up to the account: its total is the chart's, not a sum here.
@@ -3504,7 +3566,7 @@ const App = {
       td("", name, "first"),
       td(t("col.position"), b.position ? positionText(b.position) : el("span", { class: "muted" }, t("pos.flat")), "pos"),
       td(t("col.unreal"), b.position ? money(b.position.unrealized) : "", "num unreal"),
-      td(t("col.day_any"), real ? realDayCell(r) : money(b.pnl_today), "num"),
+      td(shownSession(this.fleet), real ? realDayCell(r) : money(b.pnl_session), "num"),
       td(t("fp.cum"), real ? realCell(r) : money(b.pnl_total), "num"),
       td(t("col.win"), el("div", { class: "win", title: t("fleet.n_trades", {p0: fmtInt(b.trades)}) }, b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%",
         b.win_rate === null ? null : el("span", { class: "tube", "aria-hidden": "true" }, el("i", { style: `width:${Math.round(b.win_rate * 100)}%` }))), "num"),
@@ -3583,7 +3645,9 @@ const App = {
         this.refreshBook().then(() => this.renderBook());
       };
     }
-    const currentDay = bookTradingDay(b);
+    const currentDay = bookTradingDay(b), now = this.fleet && this.fleet.now;
+    const currentName = dayName(b.current_night, currentDay, now);
+    if ($("rb-range-today")) $("rb-range-today").textContent = currentName;
     const allTrips = b.trips || [];
     const trips = allTrips.filter((r) => dayInBookRange(r.trading_day, currentDay, this.bookRange));
     const period = b.period || {};
@@ -3593,7 +3657,7 @@ const App = {
       sumBits.push(
         el("span", null, t("rb.range_sum", {p0: signedText(rangeSum.gross_pnl), p1: rangeSum.trades || 0,
           p2: rangeSum.wins || 0, p3: rangeSum.losses || 0})),
-        el("span", null, t("rb.range_net", {p0: b.cost_per_rt_twd, p1: signedText(rangeSum.net_pnl)})),
+        el("span", null, t("rb.range_net", {p0: signedText(rangeSum.net_pnl)})),
         rangeSum.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: rangeSum.missing})) : null,
         rangeSum.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: rangeSum.estimated})) : null,
       );
@@ -3601,7 +3665,7 @@ const App = {
     sumBits.push(
       el("span", null, t("rb.period", {p0: signedText(period.gross_pnl), p1: period.trades || 0,
         p2: period.wins || 0, p3: period.losses || 0})),
-      el("span", null, t("rb.period_net", {p0: b.cost_per_rt_twd, p1: signedText(period.net_pnl)})),
+      el("span", null, t("rb.period_net", {p0: signedText(period.net_pnl)})),
       period.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: period.missing})) : null,
       period.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: period.estimated})) : null,
     );
@@ -3628,7 +3692,7 @@ const App = {
     }
     const days = (b.days || []).filter((d) => dayInBookRange(d.trading_day, currentDay, this.bookRange));
     daysBody.replaceChildren(...days.map((d) => el("tr", null,
-      td(t("rb.day"), d.trading_day || "—"),
+      td(t("rb.day"), dayName(d.night, d.trading_day, now)),
       td(t("rb.gross"), money(d.gross_pnl), "num"),
       td(t("rb.net_est"), money(d.net_pnl), "num"),
       td(t("rb.trades"), String(d.trades || 0), "num"),
@@ -3643,7 +3707,7 @@ const App = {
     more.onclick = () => { this.bookAll = !this.bookAll; this.renderBook(); };
     if (!rows.length) {
       body.replaceChildren(el("tr", null, el("td", { colspan: "7", class: "empty" },
-        b.orders_file ? t("rb.none_today") : t("rb.no_log"))));
+        b.orders_file ? t("rb.none_today", {p0: currentName}) : t("rb.no_log"))));
       return;
     }
     body.replaceChildren(...rows.map((o) => this.bookRow(o)));
@@ -4612,7 +4676,7 @@ const App = {
     $("btn-auto").disabled = !headless || busy || !!b.position;
     $("d-tiles").replaceChildren(
       tile(t("col.position"), positionText(b.position), b.position ? [t("col.unreal") + " ", money(b.position.unrealized)] : null),
-      ...pnlTiles(b),
+      ...pnlTiles(b, shownSession(this.fleet)),
       tile(t("col.win"), b.win_rate === null ? "—" : Math.round(b.win_rate * 100) + "%", t("fleet.n_trades", {p0: fmtInt(b.trades)})),
     );
     this.renderRegime(d.regime);
@@ -4700,6 +4764,7 @@ const App = {
   // above 0 / red below (綠漲紅跌). Sim = dashed, the same colours muted.
   makePnlChart(container, onClick, opts) {
     if (!window.LightweightCharts) return null;
+    let box = null;    // the axis formatters read its points
     // Fleet chart only: wheel zooms the X axis, drag pans. The bot chart
     // keeps the wheel for page scroll and click-to-filter a trading day.
     const zoom = !!(opts && opts.zoom);
@@ -4713,8 +4778,8 @@ const App = {
       leftPriceScale: { visible: false, borderColor: this.css("--line"), scaleMargins: { top: 0.12, bottom: 0.12 }, autoScale: true },
       // minBarSpacing lets fitContent show every session on a phone; drag
       // pans. The bot chart leaves the wheel for page scroll.
-      timeScale: { borderColor: this.css("--line"), minBarSpacing: 0.5 },
-      localization: { locale: "zh-TW", priceFormatter: (p) => fmtInt(Math.round(p)) },
+      timeScale: { borderColor: this.css("--line"), minBarSpacing: 0.5, tickMarkFormatter: (time) => this.futureDayTick(box, bdayKey(time)) },
+      localization: { locale: "zh-TW", priceFormatter: (p) => fmtInt(Math.round(p)), timeFormatter: (time) => this.chartDayLabel(box, bdayKey(time)) },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: zoom
         ? { mouseWheel: true, pinch: true, axisPressedMouseMove: false, axisDoubleClickReset: false }
@@ -4744,7 +4809,7 @@ const App = {
       topLineColor: this.rgba(up, 0.45), bottomLineColor: this.rgba(down, 0.45) });
     const real = chart.addBaselineSeries({ ...base, lineWidth: 2,
       topLineColor: up, bottomLineColor: down, lastValueVisible: true });
-    const box = { chart, sim, real, mkt, points: [], market: null, showMkt: true, keepView: zoom };
+    box = { chart, sim, real, mkt, points: [], market: null, showMkt: true, keepView: zoom };
     if (opts && opts.day) {
       // Shown alone here, so the sim line needs no muted dashes.
       // The running total is a water line: its sign is in the heading and against
@@ -4771,6 +4836,18 @@ const App = {
       if (key) onClick(key);
     });
     return box;
+  },
+
+  chartDayLabel(box, key) {
+    const p = box && box.points.find((x) => x.session === key);
+    return p ? this.dayLabel(p) : key || "";
+  },
+
+  // A trading date that has not come yet is ticked by its night session.
+  futureDayTick(box, key) {
+    const p = box && box.points.find((x) => x.session === key);
+    return p && p.night && !dayOpened(p.session, this.fleet && this.fleet.now)
+      ? t("sess.night_tick", {p0: Number(p.night.slice(8, 10))}) : null;
   },
 
   // Fleet only: one bar per trading day over the running total, each on its own
@@ -4877,7 +4954,7 @@ const App = {
     const p = (key && pts.find((x) => x.session === key)) || pts[pts.length - 1];
     const excluded = pts.reduce((a, x) => a + x.estimated + x.unreliable + x.missing, 0);
     const kids = [
-      key ? el("span", { class: "hover" }, t("pnl.day", {p0: p.session})) : null,
+      key ? el("span", { class: "hover" }, this.dayLabel(p)) : null,
       el("span", null, el("span", { class: "sw sim" }), t("pnl.sim"), signed(p.sim_cumulative),
         key ? el("span", null, t("pnl.day_open"), signed(p.sim_pnl), t("pnl.day_n", {p0: p.trades})) : null),
     ];
@@ -4912,7 +4989,7 @@ const App = {
     const kids = [];
     if (p) {
       const noPrice = real && keys.net && p.acct_missing && !p.acct_trips;
-      kids.push(el("span", null, t("pnl.day", {p0: p.session})), el("span", { class: "big" }, money(noPrice ? null : p[keys.day] || 0)),
+      kids.push(el("span", null, this.dayLabel(p)), el("span", { class: "big" }, money(noPrice ? null : p[keys.day] || 0)),
         el("span", null, t("fp.cum") + " ", money(p[keys.cum] || 0)));
       const m = box.mk && box.mk.days.find((d) => d.session === p.session);
       if (m) kids.push(el("span", { title: t("pnl.mkt_title") }, `${box.mk.symbol} `, t("pnl.close", {p0: fmtInt(m.close)}),
@@ -4930,14 +5007,20 @@ const App = {
         keys.net ? t("rb.estimated_n", {p0: est}) : t("hero.est_out", {p0: est})));
     }
     $("f-pnl-legend").replaceChildren(...kids);
-    // The lead tank: the newest day against the biggest day on the chart.
-    const last = pts[pts.length - 1], most = Math.max(...[last, ...fleetPnlVisible(pts, box.chart.timeScale().getVisibleLogicalRange())].map((x) => Math.abs(x[keys.day] || 0)));
-    const now = last.is_current ? last[keys.day] || 0 : 0;
-    setWater("w-lead", now && most ? 0.86 * Math.abs(now) / most : null, now > 0 ? "up" : "down");
+    this.leadWater();
     $("f-pnl-cum-h").replaceChildren(t("fp.cum") + " ", money(pts[pts.length - 1][keys.cum] || 0));
     const head = $("f-pnl-day-h");
-    head.textContent = !real ? t("fp.day_sim") : keys.net ? t("fp.day_net") : t("fp.day_gross");
-    head.title = !real ? t("fp.day_sim_title") : keys.net ? t("hero.cost_title", {p0: (book && book.cost_per_rt_twd) || "—"}) : "";
+    head.textContent = !real ? t("fp.day_sim") : t("fp.day_net");
+    head.title = !real ? t("fp.day_sim_title") : t("hero.cost_title");
+  },
+
+  // The lead tank: this session against the biggest day on the chart.
+  leadWater() {
+    const box = this.fleetPnlChart, pts = (box && box.points) || [], now = this.leadValue || 0;
+    if (!pts.length) return;
+    const day = fleetPnlKeys(box.book, pts).day;
+    const most = Math.max(Math.abs(now), ...[pts[pts.length - 1], ...fleetPnlVisible(pts, box.chart.timeScale().getVisibleLogicalRange())].map((x) => Math.abs(x[day] || 0)));
+    setWater("w-lead", now && most ? 0.86 * Math.abs(now) / most : null, now > 0 ? "up" : "down");
   },
 
   async refreshPnl() {
@@ -4948,7 +5031,8 @@ const App = {
       if (id !== this.current) return;
       const mkt = await this.loadPnlMarket(pts, id.split("_")[0]);
       if (id !== this.current) return;
-      this.pnl = pts; this.pnlMkt = mkt;
+      this.pnlMkt = mkt && { ...mkt, days: onTradingDay(mkt.days) };
+      this.pnl = onTradingDay(pts);
       this.drawPnl();
     } catch (e) { /* the banner is driven by /api/bot */ }
   },

@@ -387,6 +387,42 @@ def _account(state: dict, now: datetime) -> dict:
     }
 
 
+def _broker_period(book: dict, now: datetime, last_price=None) -> dict | None:
+    """The broker's P&L over the page's own trading day so far.
+
+    ``broker_loss_today`` covers whatever the broker has not cleared yet. Its
+    morning reset drops the finished trading day and keeps the night after it
+    (inferred: 2026-12-21 and 12-25), so before that reset, and all through a
+    holiday, the previous day is still in it. No field says whether the reset
+    ran, so take that day out only when doing so lands nearer the page's own
+    total. A real mismatch still shows: it is far from both.
+    """
+    raw, own, day = book.get("broker_loss_today"), book.get("today") or {}, book.get("current_night") or ""
+    if not book.get("broker_loss_current") or raw is None or not day:
+        return None
+    before = datetime.strptime(day + " 14:59", "%Y-%m-%d %H:%M").replace(tzinfo=snapshot.TZ_TPE)
+    prev = next((d for d in book.get("days") or []
+                 if d["trading_day"] == real_trips.taifex_trading_date(before)), None)
+    removed = [0] if prev is None or prev["missing"] else [0, round(prev["net_pnl"])]
+    expect, net, avg = own.get("net_pnl") or 0, book.get("net_qty") or 0, book.get("avg_entry")
+    if net:
+        if not avg or not last_price or not book.get("point_value"):
+            return None                      # open P&L unknown: nothing to line up with
+        expect += (last_price - avg) * net * book["point_value"]
+    if raw == 0 and expect and now.astimezone(snapshot.TZ_TPE).hour == 5:
+        return None                          # the reset itself reads zero for some minutes
+    cut = min(removed, key=lambda r: abs(raw - r - expect))
+    value = raw - cut
+    diff = round(value - expect)
+    # Not judged: open P&L moves between two reads, a trip has no price, or
+    # the broker figure (polled every 30 s) may predate the last fill.
+    last = max((snapshot.parse_tpe(o.get("time")) for o in (book.get("orders") or [])[:1]
+                if snapshot.parse_tpe(o.get("time"))), default=None)
+    judged = not net and not own.get("missing") and (last is None or now - last > timedelta(minutes=2))
+    return {"value": value, "raw": raw, "removed": cut, "diff": diff, "open": bool(net),
+            "agrees": abs(diff) <= 20 + 4 * (own.get("trades") or 0) if judged else None}
+
+
 def _parse_int(raw, default: int) -> int:
     try:
         return int(str(raw).strip())
@@ -544,6 +580,7 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None,
         trading_day_key(now),
         real_trips.taifex_trading_date(now),
         day_start.strftime("%Y-%m-%d %H:%M"),
+        snapshot.session_start(now).strftime("%Y-%m-%d %H:%M"),
         path,
         _file_stat(path),
         orders_path,
@@ -559,6 +596,11 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None,
             _full_book_cache.clear()
         _full_book_cache[cache_key] = cached
     payload = _copy_book(cached)
+    last_price = None
+    if payload.get("net_qty"):
+        closes = [snapshot.last_bar(d) for d, _sid, _name in _sleeve_dirs(base_dir, state)]
+        last_price = max((c for c in closes if c[0]), default=(None, None), key=lambda c: c[0])[1]
+    payload["broker_period"] = _broker_period(payload, now, last_price)
     if book_range is None:
         return payload
     effective = book_range if book_range in BOOK_RANGES else HTTP_DEFAULT_RANGE
@@ -628,13 +670,14 @@ def _build_full_book(now, base_dir, status, path, state, orders_path, day_start,
             "open_episode": built["open_episode"],
             "point_value": built["point_value"],
             "cost_per_rt_twd": built["cost_per_rt_twd"],
-            "cost_is_estimate": True,
             "pnl_basis": "gross",
             "today": built["today"],
+            "session": built["session"],
             "days": built["days"],
             "period": built["period"],
             "trading_day_key": built["trading_day_key"],
             "current_trading_day": built["current_trading_day"],
+            "current_night": built["current_night"],
             "history": history,
             "revision": revision,
             "mtime_ns": mtime_ns}

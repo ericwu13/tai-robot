@@ -293,7 +293,8 @@ def _position(broker: dict, point_value: int, last_close: int | None,
 
 
 def _sleeve_detail(view: SleeveView | None, broker: dict, trades: list,
-                   missing: tuple[int, int] | None, today: bool) -> dict | None:
+                   missing: tuple[int, int] | None, today: bool,
+                   in_session: bool) -> dict | None:
     """What the book said about a coordinator sleeve, for the page and API."""
     if view is None:
         return None
@@ -309,6 +310,7 @@ def _sleeve_detail(view: SleeveView | None, broker: dict, trades: list,
         "added_trades": missing[0] if missing else 0,
         "added_pnl": missing[1] if missing else 0,
         "added_today": bool(missing and today),
+        "added_session": bool(missing and in_session),
     }
 
 
@@ -381,6 +383,45 @@ def trading_day_start(now: datetime) -> datetime:
     return now.astimezone(TZ_TPE).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def shown_session(now: datetime):
+    """The one session the page's current figures cover: the session in
+    progress, else the last one that closed. None when the calendar fails."""
+    try:
+        from src.regime.switch_logic import current_session, last_completed_session
+        return current_session(now) or last_completed_session(now)
+    except Exception:  # noqa: BLE001 — a broken calendar must not break the page
+        return None
+
+
+def session_start(now: datetime) -> datetime:
+    """Open of ``shown_session`` (``trading_day_start`` without a calendar).
+
+    A trading day is the night session plus the day session after it; on
+    a Friday night or before a holiday it is named by a date that has not
+    come yet. The page therefore shows one session, by its own open date.
+    """
+    sess = shown_session(now)
+    return sess.open_dt.astimezone(TZ_TPE) if sess is not None else trading_day_start(now)
+
+
+def next_open(now: datetime) -> str:
+    """The next session open (``YYYY-MM-DD HH:MM`` TPE), or ``""``."""
+    try:
+        from src.regime.switch_logic import _is_closed_day
+        local = now.astimezone(TZ_TPE)
+        for ahead in range(15):
+            day = local + timedelta(days=ahead)
+            if _is_closed_day(day.date()):
+                continue
+            for hour, minute in ((8, 45), (15, 0)):
+                at = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                if at > local:
+                    return at.strftime("%Y-%m-%d %H:%M")
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def _session_parts(sess: dict) -> tuple[dict, list[dict]]:
     broker = sess.get("broker") if isinstance(sess.get("broker"), dict) else {}
     trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
@@ -434,11 +475,14 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
     todays = [t for t in trades
               if (exit_dt := parse_tpe(t.get("exit_dt"))) is not None
               and exit_dt >= day_start]
+    sess_start = session_start(now)
+    in_sess = [t for t in todays if parse_tpe(t.get("exit_dt")) >= sess_start]
     bar_dt, last_close = last_bar(bot_dir)
     wins = sum(1 for t in trades if _to_int(t.get("pnl")) > 0)
     view = session_sleeve_view(bot_dir, sess, book=book)
     mode = view.mode if view is not None else str(sess.get("trading_mode") or "")
     missing, today = book_catchup(view, trades, sess, day_start)
+    in_session = book_catchup(view, trades, sess, sess_start)[1]
     added_n, added_pnl = missing or (0, 0)
     info.update({
         "strategy": _strategy_label(sess),
@@ -452,13 +496,17 @@ def bot_summary(now: datetime, bot_dir: str, *, pid_alive_fn=pid_alive,
                       + (added_pnl if today else 0)),
         "trades_today": len(todays) + (added_n if today else 0),
         "trading_day_start": day_start.strftime("%Y-%m-%d %H:%M"),
+        "pnl_session": (sum(_to_int(t.get("pnl")) for t in in_sess)
+                        + (added_pnl if in_session else 0)),
+        "trades_session": len(in_sess) + (added_n if in_session else 0),
+        "session_start": sess_start.strftime("%Y-%m-%d %H:%M"),
         "position": _position(broker, point_value, last_close, view),
         "last_price": last_close,
         "last_bar_dt": bar_dt.strftime("%Y-%m-%d %H:%M") if bar_dt else "",
         "saved_at": str(sess.get("saved_at") or ""),
-        "real": real_pnl.summarize(trades, point_value, day_start),
+        "real": real_pnl.summarize(trades, point_value, day_start, sess_start),
         "session_stale": bool(view is not None and view.stale),
-        "sleeve": _sleeve_detail(view, broker, trades, missing, today),
+        "sleeve": _sleeve_detail(view, broker, trades, missing, today, in_session),
     })
     decisions = read_decisions(bot_dir, 1)
     info["last_decision"] = decisions[-1] if decisions else None
@@ -595,7 +643,8 @@ def _broken_bot(bot_dir: str, exc: Exception) -> dict:
             "heartbeat_age_s": None, "inflight_call": "", "inflight_age_s": None,
             "last_activity_age_s": None, "strategy": "", "trading_mode": "",
             "interval_s": 0, "point_value": 1, "trades": 0, "win_rate": None,
-            "pnl_total": 0, "pnl_today": 0, "trades_today": 0, "position": None,
+            "pnl_total": 0, "pnl_today": 0, "trades_today": 0, "pnl_session": 0,
+            "trades_session": 0, "session_start": "", "position": None,
             "last_price": None, "last_bar_dt": "", "saved_at": "", "real": None,
             "last_decision": None, "regime": None, "loss": None,
             "pending": {"stop": False, "mode": None, "request": None, "result": None},
@@ -604,14 +653,20 @@ def _broken_bot(bot_dir: str, exc: Exception) -> dict:
 
 
 def market_state(now: datetime) -> dict:
+    """The session clock. ``shown`` is the session the page's figures cover
+    (``shown_session``); ``next_open`` is filled only while closed."""
+    shown = shown_session(now)
+    extra = {"shown": {"date": shown.open_date, "slot": shown.slot} if shown else None,
+             "next_open": ""}
     try:
         from src.regime.switch_logic import current_session
         sess = current_session(now)
     except Exception:  # noqa: BLE001 — a broken calendar must not break the page
-        return {"session": None, "closes_at": "", "degraded": True}
+        return {**extra, "session": None, "closes_at": "", "degraded": True}
     if sess is None:
-        return {"session": None, "closes_at": "", "degraded": False}
-    return {"session": sess.slot,
+        return {**extra, "session": None, "closes_at": "", "degraded": False,
+                "next_open": next_open(now)}
+    return {**extra, "session": sess.slot,
             "closes_at": sess.close_dt.astimezone(TZ_TPE).strftime("%H:%M"),
             "degraded": False}
 
@@ -677,6 +732,7 @@ def _trade_row(t: dict, point_value: int | None = None, *,
     if point_value is not None:
         c = real_pnl.classify(t, point_value)
         extra = {"real_status": c["status"], "real_pnl": c["real_pnl"],
+                 "real_net": c["real_net"],
                  "real_reason": c["reason"]}
     own = str(t.get("strategy") or "")
     return {**extra, "side": str(t.get("side") or ""), "qty": _to_int(t.get("qty"), 1),
@@ -1116,7 +1172,7 @@ def fleet_trades(now: datetime, base_dir: str, session: str | None = None,
 
     ``session`` is the trading-day label (the night-open date,
     ``YYYY-MM-DD``). None selects the trading day that contains ``now``,
-    the same day as the 本交易日 tile. A trade belongs to the day
+    the same window as ``bot_summary``'s ``pnl_today``. A trade belongs to the day
     ``_SessionOf`` names for its exit. Retired bots (``active`` is false)
     are left out unless ``include_retired``. One broken directory is
     skipped. Rows are newest exit first. There is no ``MAX_TRADES`` cap,

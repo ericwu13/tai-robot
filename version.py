@@ -1,3 +1,3 @@
 """Single source of truth for app version."""
 
-APP_VERSION = "2.19.49"
+APP_VERSION = "2.19.50"

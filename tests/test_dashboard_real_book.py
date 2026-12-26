@@ -429,7 +429,7 @@ def _trips(got):
     return list(reversed(got["trips"]))
 
 
-def test_close_round_trip_gross_and_estimated_net(tmp_path):
+def test_close_round_trip_gross_and_net(tmp_path):
     live, _ = _book(tmp_path, orders=[
         _order("A1", 0, 1, 39010, "2026-12-09 10:00:00"),
         _order("A2", 1, 0, 39023, "2026-12-09 11:00:00"),
@@ -441,7 +441,7 @@ def test_close_round_trip_gross_and_estimated_net(tmp_path):
     assert (row["side"], row["lots"], row["entry_price"], row["exit_price"]) == (
         "LONG", 1, 39010, 39023)
     assert row["gross_pnl"] == 130 and row["result"] == "win"
-    assert row["net_pnl"] == 60 and row["strategy"] == ""
+    assert row["net_pnl"] == 130 - 46 and row["strategy"] == ""      # 2 × (15 fee + 8 tax)
     assert "source" not in row
     assert got["point_value"] == 10 and got["cost_per_rt_twd"] == 70
     assert got["period"]["gross_pnl"] == 130 and got["period"]["wins"] == 1
@@ -694,6 +694,11 @@ def test_paper_coordinator_orders_are_not_round_trips(tmp_path):
     assert got["trips"] == [] and got["orders"]
 
 
+def _day_names(html):
+    start = html.index("function sessionName(")
+    return html[start:html.index("function bdayKey(")]
+
+
 def test_header_render_never_emits_null_text():
     import shutil
     import subprocess
@@ -721,7 +726,7 @@ function modeBadge() { return "mode"; }
 function signedLots(n) { return String(n); }
 function fmtInt(v) { return String(v); }
 function signedText(v) { return String(v); }
-""" + helpers + r"""
+""" + _day_names(html) + helpers + r"""
 const App = {
   book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
           pending_target_net: null, broker_loss_current: true, broker_loss_today: 0,
@@ -949,6 +954,64 @@ def test_monday_today_includes_friday_night_and_monday_day_trips(tmp_path):
     assert got["today"]["trading_day"] == got["current_trading_day"]
     assert got["today"]["gross_pnl"] == 9370
     assert got["today"]["trades"] == 4
+    # Friday night and Monday's day session share a trading day, but the
+    # page leads with the session: Monday's alone.
+    assert (got["session"]["gross_pnl"], got["session"]["trades"]) == (4050, 2)
+    assert got["current_night"] == "2026-12-18" and got["days"][0]["night"] == "2026-12-18"
+
+
+def test_session_total_on_a_holiday_is_the_last_night(tmp_path):
+    live, _ = _book(tmp_path, orders=[
+        _order("H1", 0, 1, 37936, "2026-12-24 09:01:00"), _order("H2", 1, 0, 38256, "2026-12-24 13:43:00"),
+        _order("H3", 0, 1, 38475, "2026-12-24 22:46:00"), _order("H4", 1, 0, 38542, "2026-12-24 23:46:00"),
+        _order("H5", 0, 1, 38396, "2026-12-25 01:46:00"), _order("H6", 1, 0, 38142, "2026-12-25 03:31:00"),
+    ], sessions=False)
+    got = real_book.real_book(_tpe("2026-12-25 10:19"), str(live))
+    assert (got["session"]["gross_pnl"], got["session"]["net_pnl"]) == (-1870, -1962)
+    assert got["today"]["net_pnl"] == -1962 and got["current_night"] == "2026-12-24"
+    # Same trading day, next session: the lead starts again from zero.
+    got = real_book.real_book(_tpe("2026-12-28 08:45"), str(live))
+    assert got["session"]["trades"] == 0 and got["today"]["net_pnl"] == -1962
+
+
+def _period(now="2026-12-25 10:19", **over):
+    """The 12-24 and 12-28 trading days as the account traded them."""
+    book = {"broker_loss_current": True, "broker_loss_today": 4230, "current_night": "2026-12-24",
+            "net_qty": 0, "avg_entry": None, "point_value": 10, "orders": [{"time": "2026-12-25 03:31:07"}],
+            "today": {"net_pnl": -1962, "trades": 2, "missing": 0},
+            "days": [{"trading_day": "2026-12-28", "net_pnl": -1962, "missing": 0},
+                     {"trading_day": "2026-12-24", "net_pnl": 6192, "missing": 0}], **over}
+    return real_book._broker_period(book, _tpe(now), last_price=over.pop("last_price", 38000))
+
+
+@pytest.mark.parametrize("raw, removed", [(4230, 6192), (-1962, 0)])
+def test_broker_figure_covers_the_same_sessions_before_and_after_its_reset(raw, removed):
+    got = _period(broker_loss_today=raw)
+    assert (got["value"], got["removed"], got["diff"], got["agrees"]) == (-1962, removed, 0, True)
+    assert got["raw"] == raw
+
+
+def test_broker_figure_says_when_it_does_not_agree():
+    # A manual trade outside the bots, before and after the reset.
+    for raw in (4230 - 846, -1962 - 846):
+        got = _period(broker_loss_today=raw)
+        assert (got["diff"], got["agrees"]) == (-846, False), raw
+
+
+def test_broker_figure_is_not_judged_when_it_cannot_be():
+    assert _period("2026-12-25 03:32")["agrees"] is None              # the fill may be newer than the poll
+    assert _period(today={"net_pnl": 0, "trades": 1, "missing": 1})["agrees"] is None
+    held = _period(net_qty=1, avg_entry=38000, broker_loss_today=-1950)
+    assert held["open"] is True and held["agrees"] is None and held["value"] == -1950
+    assert _period(net_qty=1, avg_entry=None) is None                 # open P&L unknown
+    assert _period(broker_loss_current=False) is None
+    assert _period("2026-12-28 05:25", broker_loss_today=0) is None   # zero while the reset runs
+    # The previous day is not known in full, so it is not taken out.
+    days = [{"trading_day": "2026-12-24", "net_pnl": 6192, "missing": 1}]
+    assert _period(days=days)["removed"] == 0
+    # Its last trades were two trading days ago: the broker cleared them already.
+    days = [{"trading_day": "2026-12-23", "net_pnl": 6192, "missing": 0}]
+    assert _period(days=days)["removed"] == 0
 
 
 @pytest.mark.parametrize("when", [
@@ -989,7 +1052,8 @@ def test_page_round_trip_range_filter_defaults_and_i18n():
         assert f'value="{value}"' in box
     from tests.test_dashboard_i18n import i18n_tables
     zh, en = i18n_tables(html)
-    assert zh["rb.range_today"] == "今天" and en["rb.range_today"] == "Today"
+    assert "rb.range_today" not in zh      # named by its sessions, filled in at render
+    assert 'id="rb-range-today"' in box
     assert zh["rb.range_7d"] == "近 7 天" and en["rb.range_7d"] == "Last 7 days"
     assert zh["rb.range_30d"] == "近 30 天" and en["rb.range_30d"] == "Last 30 days"
     assert zh["rb.range_all"] == "全部" and en["rb.range_all"] == "All"
@@ -1068,7 +1132,7 @@ function signedLots(n) { return String(n); }
 function fmtInt(v) { return String(v); }
 function signedText(v) { return String(v); }
 function td() { return {}; }
-""" + helpers + r"""
+""" + _day_names(html) + helpers + r"""
 const App = {
   book: { available: true, guard: {}, net_qty: 0, avg_entry: null,
           pending_target_net: null, broker_loss_current: false, broker_loss_today: 0,

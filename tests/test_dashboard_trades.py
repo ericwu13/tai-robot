@@ -1,4 +1,4 @@
-"""Fleet trade list behind the 本交易日 tile (GET /api/trades).
+"""Fleet trade list of one trading day (GET /api/trades).
 
 One trading day, every bot, built from ``_trade_row`` and ``_SessionOf``.
 The sim total equals the sum of ``bot_summary`` ``pnl_today`` over the same
@@ -194,9 +194,9 @@ def test_summarize_real_only_plus_estimated_equals_pnl_total():
         _real_trade(),                                    # missing, not counted
     ]
     s = real_pnl.summarize(trades, PV, NOW)
-    assert s["pnl_real_only"] == 500
-    assert s["pnl_estimated"] == 1000
-    assert s["pnl_real_only"] + s["pnl_estimated"] == s["pnl_total"] == 1500
+    assert s["pnl_real_only"] == 500 - 48          # net of fee and tax
+    assert s["pnl_estimated"] == 1000 - 48
+    assert s["pnl_real_only"] + s["pnl_estimated"] == s["pnl_total"] == 1500 - 96
     # Existing keys stay, and the counted split does not absorb exclusions.
     for key in ("pnl_today", "pnl_today_real", "trades_today_real",
                 "sim_pnl_same_trades", "slippage_total", "trades", "trades_today",

@@ -639,7 +639,7 @@ def test_fleet_pnl_history_uses_real_trips_session_of_exit_time(tmp_path):
     assert book["available"] is True
     trips = [t for t in book["trips"] if t.get("gross_pnl") is not None]
     assert trips, book
-    trip_pnl = sum(t["gross_pnl"] for t in trips)
+    trip_pnl = sum(t["net_pnl"] for t in trips)
     session_of = pnl_history._SessionOf()
     expected_session = session_of(trips[0]["exit_time"])
     assert expected_session == "2026-11-06"
@@ -656,8 +656,8 @@ def test_fleet_pnl_history_uses_real_trips_session_of_exit_time(tmp_path):
     assert expected_session in by_session
     point = by_session[expected_session]
     # Account-wide trip, not the doubled sleeve sum (2000).
-    assert point["real_pnl"] == trip_pnl == 1000
-    assert point["real_cumulative"] == 1000
+    assert point["real_pnl"] == trip_pnl == 1000 - 48       # 2 × (15 fee + 9 tax)
+    assert point["real_cumulative"] == 1000 - 48
     # sim_* still comes from sleeve session.json.
     assert point["sim_pnl"] == 2000
     # A Monday TAIFEX label must not own this Friday-night trip.
@@ -682,7 +682,7 @@ def test_fleet_pnl_history_puts_estimated_trips_on_real_est_only(tmp_path):
                  if t.get("gross_pnl") is not None and t.get("estimated")]
     assert estimated, book["trips"]
     assert point["real_pnl"] == 0
-    assert point["real_est_pnl"] == sum(t["gross_pnl"] for t in estimated)
+    assert point["real_est_pnl"] == sum(t["net_pnl"] for t in estimated)
     assert point["real_est_pnl"] != 2000
 
 
