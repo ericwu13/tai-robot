@@ -562,6 +562,40 @@ def test_overlay_draws_every_market_day_and_carries_pnl_flat():
     assert "TMF00" in got["text"] and "112" in got["text"] and "漲跌 —" in got["text"]
 
 
+def test_switching_the_colours_recolours_the_charts_that_stay():
+    """The K line and P&L charts are built once, so their series must take the new colours."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    prog = (
+        "const series = () => ({ got: null, applyOptions(o) { this.got = o; } });\n"
+        "const box = (day) => ({ mkt: series(), sim: series(), real: series(), day });\n"
+        "const app = {\n"
+        "  chart: {}, candles: series(), equity: series(), pnlChart: box(null), fleetPnlChart: box({}), redrawn: 0,\n"
+        "  css(n) { return { '--up': 'UP', '--down': 'DOWN' }[n]; },\n"
+        "  rgba(c, a) { return c + a; },\n"
+        "  onLangChange() { this.redrawn += 1; },\n"
+        f"  candleColors(body = 1, wick = body) {{{_method_body('candleColors')}\n}},\n"
+        f"  signColors(a = 1) {{{_method_body('signColors')}\n}},\n"
+        f"  onRiseChange() {{{_method_body('onRiseChange')}\n}},\n"
+        "};\n"
+        "app.onRiseChange();\n"
+        "const b = app.pnlChart, f = app.fleetPnlChart;\n"
+        "console.log(JSON.stringify([app.candles.got, app.equity.got, b.mkt.got, b.sim.got, b.real.got,\n"
+        "  f.mkt.got, f.sim.got, f.real.got, app.redrawn]));\n"
+    )
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert run.returncode == 0, run.stderr
+    candles, equity, mkt, sim, real, fleet_mkt, fleet_sim, fleet_real, redrawn = json.loads(run.stdout)
+    assert candles == {"upColor": "UP1", "downColor": "DOWN1", "wickUpColor": "UP1", "wickDownColor": "DOWN1"}
+    assert equity == real == {"topLineColor": "UP1", "bottomLineColor": "DOWN1"}
+    assert sim == {"topLineColor": "UP0.45", "bottomLineColor": "DOWN0.45"}
+    assert mkt == fleet_mkt == {"upColor": "UP0.28", "downColor": "DOWN0.28",
+                                "wickUpColor": "UP0.4", "wickDownColor": "DOWN0.4"}
+    assert fleet_sim is None and fleet_real is None      # drawn as water
+    assert redrawn == 1
+
+
 def test_overlay_candle_colour_follows_the_change_not_the_open():
     """A gap-down open that rallies yet still closes below yesterday is a 跌
     day: the candle is red, matching the legend's -3, not its open→close."""
@@ -601,7 +635,7 @@ def test_pnl_lines_keep_their_own_range_despite_the_marker():
         "globalThis.window = { LightweightCharts: true };\n"
         "globalThis.document = { body: {} };\n"
         "globalThis.getComputedStyle = () => ({ fontFamily: 'x' });\n"
-        "const self = { css() { return '#888888'; }, rgba(h, a) { return h; }, pnlHover() {},\n"
+        "const self = { css() { return '#888888'; }, rgba(h, a) { return h; }, candleColors() { return {}; }, signColors() { return {}; }, pnlHover() {},\n"
         f"  makePnlChart(container, onClick, opts) {{{_method_body('makePnlChart')}\n}} }};\n"
         "self.makePnlChart({}, null);\n"
         "const wide = () => ({ priceRange: { minValue: -350, maxValue: 6690 }, margins: { above: 60, below: 60 } });\n"

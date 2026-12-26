@@ -394,6 +394,40 @@ def test_lang_click_switches_when_storage_set_throws():
     assert json.loads(run.stdout)["seen"] == "zh"
 
 
+def test_the_colour_choice_is_kept_per_browser():
+    """Green up when nothing (or nonsense) is stored; a full localStorage still switches this page view."""
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    html = page_html()
+    read = html[html.index("let RISE_MEM"):html.index("const MB_VIEW_KEY")]
+    choose = re.search(r"function chooseRise\(rise\) \{[\s\S]*?\n\}", html)
+    prog = (
+        read + choose.group(0) + "\n"
+        "function applyRise() {}\n"
+        "const store = {}; let full = false;\n"
+        "globalThis.localStorage = {\n"
+        "  getItem(k) { return k in store ? store[k] : null; },\n"
+        "  setItem(k, v) { if (full) throw new Error('quota'); store[k] = v; },\n"
+        "};\n"
+        "const out = [readRise()];\n"
+        "store.dashboardRise = 'blue'; out.push(readRise());\n"
+        "store.dashboardRise = 'red'; out.push(readRise());\n"
+        "chooseRise('green'); out.push(readRise(), store.dashboardRise);\n"
+        "full = true; chooseRise('red'); out.push(readRise(), store.dashboardRise);\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    run = subprocess.run(
+        [node, "-e", prog], capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == ["green", "green", "red", "green", "green", "red", "green"]
+
+
 def test_readlang_under_node():
     """Execute the shipped readLang: no storage → en, stored zh → zh."""
     import json

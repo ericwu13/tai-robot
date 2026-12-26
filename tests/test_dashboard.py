@@ -804,19 +804,28 @@ def test_held_position_gets_a_fleet_row_marker():
     assert re.search(r"\.held\s*\{[^}]*--off-bg", html), "held pill is not neutral"
 
 
-def test_up_is_green_and_down_is_red_by_day_and_night():
-    """US convention on every page, as in the desktop app (src/ui/theme.py)."""
+def test_up_is_green_unless_the_viewer_picks_red():
+    """Green up by default, as in the desktop app (src/ui/theme.py); 紅漲綠跌 swaps all of it."""
     html = _index_html()
-    tokens = [(n, *(int(h[i:i + 2], 16) for i in (0, 2, 4)))
-              for n, h in re.findall(r"--(up|down): #([0-9a-f]{6})", html)]
-    tokens += [(n, *map(int, rgb.split(",")))
-               for n, rgb in re.findall(r"--(up|down)-rgb: ([\d,]+)", html)]
-    assert sorted(t[0] for t in tokens) == ["down"] * 4 + ["up"] * 4
-    for name, red, green, _blue in tokens:
-        assert (green > red) == (name == "up"), (name, red, green)
-    # The reddish pill background belongs to the bearish score.
-    assert re.search(r"\.sc\.bear \{[^}]*--bad-bg", html)
-    assert not re.search(r"\.sc\.bull \{[^}]*--bad-bg", html)
+    hexes = re.findall(r"--(green|red): #([0-9a-f]{6})", html)
+    tokens = [(n, int(h[:2], 16), int(h[2:4], 16)) for n, h in hexes]
+    tokens += [(n, *map(int, rgb.split(",")[:2]))
+               for n, rgb in re.findall(r"--(green|red)-rgb: (\d+,\d+,\d+)", html)]
+    assert sorted(t[0] for t in tokens) == ["green"] * 4 + ["red"] * 4      # day and night
+    for name, red, green in tokens:
+        assert (green > red) == (name == "green"), (name, red, green)
+
+    def pairs(block):
+        return dict(re.findall(r"--((?:up|down)(?:-rgb|-bg)?): var\(--([a-z-]+)\)", block))
+    default = pairs(html[html.index(":root {"):html.index("@media (prefers-color-scheme: dark)")])
+    swapped = pairs(html[html.index(':root[data-rise="red"] {'):html.index("* { box-sizing")])
+    assert default == {"up": "green", "up-rgb": "green-rgb", "up-bg": "off-bg",
+                       "down": "red", "down-rgb": "red-rgb", "down-bg": "bad-bg"}
+    flip = {"up": "down", "down": "up"}
+    assert swapped == {k.replace(k.split("-")[0], flip[k.split("-")[0]], 1): v for k, v in default.items()}
+    # Only the switch itself names a fixed colour.
+    rest = html.replace(html[html.index("#rise-switch i"):html.index("\n", html.index("#rise-switch i"))], "")
+    assert len(re.findall(r"var\(--(?:green|red)\)", rest)) == 4
 
 
 def test_detail_log_applies_monitor_redact(tmp_path):
