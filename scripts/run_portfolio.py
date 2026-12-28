@@ -1518,6 +1518,11 @@ def _run_live_single_skcom(
                 root, policy=policy or HeadlessPolicy(allow_existing_position=False))
             # _build_ui forces paper. The running mode is the CLI mode.
             self._trading_mode = mode_override or "paper"
+            # The coordinator's guard owns the daily loss limit. This app's
+            # own guard compared the full account net, without the night
+            # snapshot, and reported a pause while the portfolio went on.
+            # 0 keeps its account bookkeeping and switches that limit off.
+            self._trading_guard.daily_loss_limit = 0
 
         def subscribe_portfolio_ticks(self) -> bool:
             """Subscribe ONE SKCOM tick stream for all sleeves (the start)."""

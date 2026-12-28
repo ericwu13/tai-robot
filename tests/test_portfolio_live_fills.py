@@ -1031,7 +1031,9 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
     })
     monkeypatch.setenv("TAI_USER_ID", "U1")
     monkeypatch.setenv("TAI_PASSWORD", "secret")
-    monkeypatch.setattr(DiscordNotifier, "_deliver", lambda self, content, target: True)
+    posts: list[str] = []
+    monkeypatch.setattr(DiscordNotifier, "_deliver",
+                        lambda self, content, target: posts.append(content) or True)
     from src.live import account_monitor as am
     monkeypatch.setattr(am, "_last_oi_query_mono", None)
 
@@ -1043,6 +1045,15 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
         return 0
 
     order.GetOpenInterestGW = _open_interest
+
+    def _future_rights(*_args, **_kwargs):
+        # The full account net is past the app's default daily loss limit.
+        row = ["0"] * 40
+        row[0], row[6], row[11] = "100000", "79000", "-21000"
+        rb._ui_queue.put(("future_rights", ",".join(row)))
+        return 0
+
+    order.GetFutureRights = _future_rights
 
     def _init_com() -> None:
         rb._com_available = True
@@ -1127,6 +1138,9 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
             assert drains and drains[0] is True
             assert "登入成功" in text
             assert "Subscribed single SKCOM" in text
+            # Only the coordinator judges the daily loss limit (its text says 今日損益).
+            assert mode == "paper" or "帳戶資料 Account: equity=79000" in text
+            assert not [p for p in posts if "淨損益: -21,000" in p]
     finally:
         while True:
             try:
