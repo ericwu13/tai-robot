@@ -1,0 +1,7 @@
+{"t":"2026-12-18 17:00:00","e":"order","seq":"S1","side":"BUY","q":1,"p":41005,"status":"estimate"}
+{"t":"2026-12-18 17:00:00","e":"late_fill","seq":"S1","q":1,"p":41012,"status":"deal"}
+{"t":"2026-12-18 17:02:00","e":"order","seq":"S3","side":"SELL","q":1,"p":40930,"status":"deal"}
+{"t":"2026-12-18T17:00:00+08:00","e":"position","seq":"S1","side":"BUY","q":1,"p":41005,"status":"fill_poller","net":1}
+{"t":"2026-12-18T17:02:00+08:00","e":"position","seq":"S3","side":"SELL","q":1,"p":40930,"status":"deal","net":0}
+{"e":"state","net":0,"status":"ok"}
+{"e":"sleeve","sleeve":"s1","q":0}

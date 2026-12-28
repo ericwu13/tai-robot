@@ -1,0 +1,29 @@
+portfolio:
+  symbol: "TMF00"
+  point_value: 10
+  execution_mode: "auto"
+  log_dir: "{tmp_path}/live"
+  state_dir: "{tmp_path}/portfolio"
+  strategies_dir: "strategies"
+
+risk:
+  max_net_lots: 2
+  max_gross_lots: 2
+  max_same_strategy_lots: 1
+  daily_loss_limit_ntd: 20000
+
+regime_overlay:
+  enabled: false
+
+streaming:
+  enabled: false
+  regime_vote_path: "{tmp_path}/votes/regime_vote.json"
+
+sleeves:
+  - id: "s1"
+    strategy: "ExitOnDrop1m"
+    family: "pullback_long"
+    mode: "real"
+    weight: 1.0
+    max_lots: 1
+    allowed_sessions: ["DAY", "NIGHT"]

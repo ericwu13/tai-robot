@@ -1,0 +1,4 @@
+{"t":"2026-12-18 17:00:00","e":"order","seq":"S1","side":"BUY","q":1,"p":41005,"status":"deal"}
+{"t":"2026-12-18T17:00:00+08:00","e":"position","seq":"S1","side":"BUY","q":1,"p":41005,"status":"deal","net":1}
+{"e":"state","net":1,"status":"halted"}
+{"e":"sleeve","sleeve":"s1","q":1}
