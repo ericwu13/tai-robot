@@ -969,7 +969,7 @@ class TestOrderNotices:
 
         coord.note_seq_fill(seq, 39310, qty=1, now=_at(9, 46))
         text = posted[-1][0]
-        assert text.startswith("✅ **成交確認 Fill Confirmed** (entry) @**39,310**\n")
+        assert text.startswith("✅ **成交確認 Fill Confirmed** (帳戶開倉 account open) @**39,310**\n")
         assert "(est.)" not in text and "`short` (_ShortOnce) 進場 entry" in text
 
         coord.on_1m_bar(_bar(_at(13, 43), 38942), now=_at(13, 43))
@@ -977,10 +977,10 @@ class TestOrderNotices:
         assert "`short` (_ShortOnce) 出場 exit" in posted[-1][0]
         assert coord.reconcile_account_net(0, now=_at(13, 43)) is True
         assert posted[-1][0].startswith(
-            "✅ **成交確認 Fill Confirmed** (exit) @**38,942** (est.)")
+            "✅ **成交確認 Fill Confirmed** (帳戶平倉 account close) @**38,942** (est.)")
         assert coord.note_late_deal(exit_seq, 38898, qty=1, now=_at(13, 44))
         text = posted[-1][0]
-        assert text.startswith("🔁 **成交價更正 Fill Price Correction** (exit) "
+        assert text.startswith("🔁 **成交價更正 Fill Price Correction** (帳戶平倉 account close) "
                                "@**38,898** (原估 est. was 38,942)")
         assert "`short` (_ShortOnce) 出場 exit" in text and exit_seq in text
         assert [p for _, p in posted] == [True] * len(posted)

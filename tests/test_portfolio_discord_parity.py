@@ -261,7 +261,7 @@ class TestOrderSentAndFillFormat:
         assert coord.note_seq_fill(seq, 38530, qty=1, now=_at(10, 1))
         text, priority = posted[-1]
         assert priority is True
-        assert text.startswith("✅ **成交確認 Fill Confirmed** (exit) @**38,530**\n")
+        assert text.startswith("✅ **成交確認 Fill Confirmed** (帳戶平倉 account close) @**38,530**\n")
         assert "`DEPV2` (_LongLater) 進場 entry 對沖 netted" in text
         assert "淨部位 Net: -1 → +0" in text
 

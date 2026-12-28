@@ -14,6 +14,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 _ACTION = {"entry": "進場 entry", "exit": "出場 exit"}
+# What the fill did to the ACCOUNT. A netted strategy exit can open a
+# position there, so a bare "(entry)" beside it reads like a mistake.
+_ACCOUNT_ACTION = {"entry": "帳戶開倉 account open", "exit": "帳戶平倉 account close"}
 _TZ_TPE = timezone(timedelta(hours=8))
 ORDER_FAILED_REMINDER_S = 15 * 60
 
@@ -161,7 +164,7 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
         after = _int(payload.get("net_after"))
         filled = _int(payload.get("fill_qty")) * (1 if payload.get("side") == "BUY" else -1)
         return (
-            f"✅ **成交確認 Fill Confirmed** ({payload.get('action', '?')}) "
+            f"✅ **成交確認 Fill Confirmed** ({_ACCOUNT_ACTION.get(payload.get('action'), '?')}) "
             f"@**{_int(payload.get('price')):,}**{est}\n"
             f"{_legs_line(payload)}\n"
             f"{_order_line(payload, 'fill_qty')} | "
@@ -169,7 +172,7 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
             True,
         )
     if kind == "fill_price_correction":
-        action = payload.get("action") or ""
+        action = _ACCOUNT_ACTION.get(payload.get("action"), "")
         try:
             correction = float(payload.get("correction") or 0.0)
         except (TypeError, ValueError):
