@@ -151,13 +151,16 @@ def _spec_hiddenimport_strings(spec_path):
 
 
 def test_spec_hiddenimports_scorecard_event_modules():
-    """Frozen EXE imports the record-only scorecard modules by name."""
+    """Frozen EXE imports the scorecard modules by name."""
     hidden = set(_spec_hiddenimport_strings(REPO / "tai_backtest.spec"))
     missing = [
         name for name in (
             "src.scorecard",
+            "src.scorecard.book",
             "src.scorecard.events",
             "src.scorecard.context",
+            "src.scorecard.build",
+            "src.scorecard.generate",
         )
         if name not in hidden
     ]
@@ -765,7 +768,7 @@ def test_hook_source_calls_guarded_helper():
     assert "e.name != 'comtypes'" in src
     # The old guard named two hook-local helpers. The call is now inside
     # should_install_comtypes(), which is false only for a spawn child,
-    # the grid-smoke parent, and evolve-portfolio.
+    # the grid-smoke parent, evolve-portfolio, and scorecard.
     guard = "if should_install_comtypes():"
     call = "\n        ensure_comtypes_gen(cache_dir)\n"
     assert src.count(call) == 1

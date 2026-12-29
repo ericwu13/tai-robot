@@ -62,7 +62,7 @@ def is_grid_smoke(argv: list[str] | None = None) -> bool:
 
 
 def is_offline_cli(argv: list[str] | None = None) -> bool:
-    """True for ``evolve-portfolio`` at argv[1]: a CLI command that never uses COM.
+    """True for an offline CLI command at argv[1] that never uses COM.
 
     It still routes to the CLI (``dispatch_entry`` does not look at this).
     """
@@ -72,15 +72,16 @@ def is_offline_cli(argv: list[str] | None = None) -> bool:
 
 # CLI subcommands that must never import comtypes: a second Capital API
 # login on the account is forbidden while the live coordinator runs.
-OFFLINE_CLI_COMMANDS = frozenset({"evolve-portfolio"})
+OFFLINE_CLI_COMMANDS = frozenset({"evolve-portfolio", "scorecard"})
 
 
 def skips_gui_and_com(argv: list[str] | None = None) -> bool:
     """One check for the processes that must not open Tk or load COM.
 
     The runtime hook and ``run_backtest`` both call this. A spawn child,
-    the grid-smoke parent, and the offline ``evolve-portfolio`` CLI skip;
-    a CLI ``deploy`` still installs the comtypes gen cache.
+    the grid-smoke parent, and the offline ``evolve-portfolio`` /
+    ``scorecard`` CLI skip; a CLI ``deploy`` still installs the comtypes
+    gen cache.
     """
     return (is_multiprocessing_child(argv) or is_grid_smoke(argv)
             or is_offline_cli(argv))

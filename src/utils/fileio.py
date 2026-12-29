@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 
 _GENERIC_READ = 0x80000000
 _FILE_SHARE_ALL = 0x1 | 0x2 | 0x4          # READ | WRITE | DELETE
@@ -110,6 +111,45 @@ def read_json(path: str):
         return json.loads(text)
     except ValueError:
         return None
+
+
+def atomic_write_bytes(path: str, data: bytes) -> None:
+    """Write ``data`` via a temp file in the same directory plus ``os.replace``.
+
+    Readers using ``open_shared`` keep the previous contents until the
+    replace lands. The temp file is removed if the write or replace fails.
+    """
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".fio-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_text(path: str, text: str, encoding: str = "utf-8") -> None:
+    """``atomic_write_bytes`` of ``text`` encoded as UTF-8."""
+    atomic_write_bytes(path, text.encode(encoding))
+
+
+def atomic_write_json(path: str, payload, *, indent: int | None = 2) -> None:
+    """Atomically write JSON. ``payload`` must be JSON-serialisable."""
+    text = json.dumps(payload, ensure_ascii=False, indent=indent)
+    if not text.endswith("\n"):
+        text += "\n"
+    atomic_write_text(path, text)
 
 
 def tail_lines(path: str, n: int, max_bytes: int = 256_000) -> list[str]:

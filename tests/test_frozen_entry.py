@@ -20,7 +20,7 @@ from src import paths
 
 REPO = Path(__file__).resolve().parent.parent
 CLI_COMMANDS = ("deploy", "stop", "list", "status", "strategies", "backtest",
-                "evolve-portfolio")
+                "evolve-portfolio", "scorecard")
 
 
 # ── route_argv ───────────────────────────────────────────────────────

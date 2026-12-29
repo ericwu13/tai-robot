@@ -37,7 +37,7 @@ HEADLESS_MODES = ("paper", "auto")
 # in lockstep with build_parser's subparsers — tests assert equality.
 CLI_COMMANDS = frozenset({
     "deploy", "stop", "list", "status", "strategies", "backtest",
-    "evolve-portfolio",
+    "evolve-portfolio", "scorecard",
 })
 
 STOP_FILENAME = "STOP"
@@ -1084,6 +1084,15 @@ def build_parser() -> argparse.ArgumentParser:
                         "first run (default: data/changelog.json in the CWD)")
     e.add_argument("--now", default="",
                    help="with --dry-run: pretend TPE now is this ISO time")
+
+    sc = sub.add_parser(
+        "scorecard",
+        help="write one TAIFEX day's scorecard (offline: no COM, no login)",
+        epilog=("Reads portfolio.yaml log_dir/state_dir and writes "
+                "<parent of log_dir>/scorecards/YYYY-MM-DD.json."),
+    )
+    sc.add_argument("--config", required=True, help="portfolio.yaml")
+    sc.add_argument("--day", required=True, help="TAIFEX trading day YYYY-MM-DD")
     return p
 
 

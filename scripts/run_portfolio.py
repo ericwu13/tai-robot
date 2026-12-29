@@ -2022,6 +2022,32 @@ def _run_live_single_skcom(
                 app, coord, app._account_monitor, risk_cfg.symbol, rb._taipei_now())
         except Exception:
             pass
+        try:
+            from src.scorecard.generate import maybe_generate_from_tick
+            maybe_generate_from_tick(
+                runtime={
+                    "config_path": str(config_path),
+                    "log_dir": os.path.abspath(opts["log_dir"]),
+                    "state_dir": os.path.abspath(opts["state_dir"]),
+                    "symbol": risk_cfg.symbol,
+                    "point_value": risk_cfg.point_value,
+                    "execution_mode": str(
+                        mode_override or opts.get("execution_mode") or "paper"),
+                    "sleeves": [
+                        {"sleeve_id": s.sleeve_id, "strategy": s.strategy_name,
+                         "mode": s.execution_mode}
+                        for s in _specs
+                    ],
+                },
+                now=rb._taipei_now(),
+                log=rb._log,
+            )
+        except Exception as exc:
+            try:
+                rb._log(f"[SCORECARD] generator hook failed: "
+                        f"[{type(exc).__name__}] {exc}")
+            except Exception:
+                pass
 
     def _restart_tick():
         # Same 2s cadence as the headless STOP poll. A STOP flatten owns the exit.
