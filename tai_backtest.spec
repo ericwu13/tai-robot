@@ -166,6 +166,10 @@ a = Analysis(
         'src.live.headless_app',
         'src.live.deploy_request',
         'src.live.session_store',
+        # Flywheel Phase 1 execution-event log (record-only).
+        'src.scorecard',
+        'src.scorecard.events',
+        'src.scorecard.context',
     ],
     hookspath=[],
     hooksconfig={},

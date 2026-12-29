@@ -544,6 +544,35 @@ def release_portfolio_fill_wait(coord, poller, *, was_pending: bool) -> bool:
     return True
 
 
+def _record_rights_snapshot(app, coord, monitor, symbol: str, now) -> None:
+    """One post-13:45 rights snapshot. Numbers only; never raises."""
+    rec = getattr(coord, "_exec_events", None) or getattr(app, "_exec_events", None)
+    if rec is None:
+        return
+    if now.hour < 13 or (now.hour == 13 and now.minute < 45):
+        return
+    rights = getattr(monitor, "rights", None) or {}
+    if not rights:
+        return
+    from src.live.trading_guard import trading_day_key
+    day_key = trading_day_key(now.replace(tzinfo=None) if getattr(now, "tzinfo", None) else now)
+    oi_net = None
+    try:
+        prefix = portfolio_order_prefix(symbol)
+        oi_net = int(monitor.get_signed_position(prefix))
+    except Exception:
+        oi_net = None
+    rec.note_rights({
+        "realized_pnl": rights.get("realized_pnl"),
+        "fee": rights.get("realized_cost"),
+        "tax": rights.get("tax"),
+        "float_pnl": rights.get("float_pnl"),
+        "equity": rights.get("equity"),
+        "oi_net": oi_net,
+        "read_at": now.isoformat(timespec="seconds") if hasattr(now, "isoformat") else str(now),
+    }, day_key=day_key)
+
+
 def apply_portfolio_account_replies(app, symbol: str, clock) -> None:
     """After the base UI queue: the loss figure, then the OpenInterest reconcile.
 
@@ -567,10 +596,34 @@ def apply_portfolio_account_replies(app, symbol: str, clock) -> None:
     ):
         app._portfolio_rights_seen = seq
         observe_portfolio_broker_loss(coord, monitor, baseline, clock())
+        try:
+            _record_rights_snapshot(app, coord, monitor, symbol, clock())
+        except Exception:
+            pass
     if not getattr(app, "_portfolio_reconcile", False):
         return
     pending = coord._pending_order is not None
-    reconcile_fresh_open_interest(coord, monitor, symbol)
+    decided = reconcile_fresh_open_interest(coord, monitor, symbol)
+    if decided is True or decided is False:
+        # First accepted OpenInterest reply after the newest fill answers
+        # that fill only. Stale/rejected (None) writes nothing.
+        try:
+            from src.live.account_monitor import FUTURES_OI_MARKET
+            oi_net = monitor.get_signed_position(
+                portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET)
+            coord._guarded(
+                "position log net",
+                coord.answer_position_log_net,
+                int(oi_net),
+                clock(),
+            )
+        except Exception as exc:
+            if not getattr(coord, "_position_log_net_fail_logged", False):
+                coord._position_log_net_fail_logged = True
+                logger.warning(
+                    "[PORTFOLIO] position log net failed: [%s] %s",
+                    type(exc).__name__, exc,
+                )
     if release_portfolio_fill_wait(coord, app._portfolio_fill_poller, was_pending=pending):
         app._cancel_portfolio_fill_poll()
 
@@ -581,6 +634,17 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
         return "idle", 0
     action = poller.check_poll(now=now)
     if action.type == "timeout":
+        legs = []
+        filled_qty = 0
+        seq = ""
+        try:
+            from src.scorecard.events import copy_legs
+            pending = getattr(coord, "_pending_order", None) or {}
+            seq = str(pending.get("seq") or getattr(poller, "_order_seq", "") or "")
+            filled_qty = int(pending.get("filled") or 0)
+            legs = copy_legs(coord, seq)
+        except Exception:
+            pass
         result = poller.timeout()
         was_halted = bool(coord.guard.halted)
         if not coord.release_unconfirmed_session_flatten(result.order_seq):
@@ -591,6 +655,18 @@ def advance_portfolio_fill_poll(coord, poller, *, now: float | None = None) -> t
             # #421: the order's own late fill, then a matching OpenInterest
             # read, lifts this halt. A halt that was already there stays.
             coord.arm_late_fill_recovery(result.order_seq)
+        try:
+            rec = getattr(coord, "_exec_events", None)
+            if rec is not None:
+                rec.enqueue("timeout", {
+                    "seq": str(result.order_seq or seq or ""),
+                    "kind": str(result.action_type or ""),
+                    "reason": str(getattr(result, "message", "") or "fill timeout"),
+                    "filled_qty": filled_qty,
+                    "legs": legs,
+                })
+        except Exception:
+            pass
         return "timeout", 0
     return "again", int(getattr(action, "delay_ms", 0) or 0)
 
@@ -1216,6 +1292,32 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
     """
 
     def _reject(rej) -> None:
+        legs = []
+        filled_qty = 0
+        try:
+            from src.scorecard.events import copy_legs
+            pending_now = getattr(coord, "_pending_order", None) or {}
+            filled_qty = int(pending_now.get("filled") or 0)
+            legs = copy_legs(coord, getattr(rej, "seq_no", ""))
+        except Exception:
+            pass
+        try:
+            _reject_body(rej)
+        finally:
+            try:
+                rec = getattr(coord, "_exec_events", None)
+                if rec is not None:
+                    rec.enqueue("reject", {
+                        "seq": str(getattr(rej, "seq_no", "") or ""),
+                        "kind": str(getattr(rej, "row_type", "") or ""),
+                        "reason": f"type={getattr(rej, 'row_type', '')} err={getattr(rej, 'order_err', '')}",
+                        "filled_qty": filled_qty,
+                        "legs": legs,
+                    })
+            except Exception:
+                pass
+
+    def _reject_body(rej) -> None:
         reason = f"type={rej.row_type} err={rej.order_err}"
         pending = getattr(coord, "_pending_order", None)
         if pending is None or pending.get("seq") != rej.seq_no:
@@ -1500,6 +1602,13 @@ def _run_live_single_skcom(
             # resubscribe. The attributes those overrides read have to
             # exist before super(), or the drain raises AttributeError.
             self._portfolio_coord: PortfolioCoordinator | None = None
+            # Recorder before super(): that call drains queued new_data.
+            self._exec_events = None
+            try:
+                from src.scorecard.events import start_recorder
+                self._exec_events = start_recorder(str(opts["state_dir"]))
+            except Exception:
+                self._exec_events = None
             self._portfolio_bar_builder = BarBuilder(risk_cfg.symbol, interval=60)
             self._portfolio_tick_com_symbol = tick_com_symbol
             self._portfolio_history_done = False
@@ -1599,20 +1708,27 @@ def _run_live_single_skcom(
             return seq
 
         def _on_new_data(self, raw: str) -> None:
-            coord = self._portfolio_coord
-            tracker = self._portfolio_fill_tracker
-            if coord is None or tracker is None:
-                return super()._on_new_data(raw)
-            log_portfolio_new_data(raw, self._futures_account)
-            pending = coord._pending_order is not None
-            handle_portfolio_new_data(
-                coord, tracker, self._portfolio_fill_poller, raw,
-                oi_gen=deal_row_floor_gen(self._account_monitor),
-            )
-            if release_portfolio_fill_wait(
-                coord, self._portfolio_fill_poller, was_pending=pending,
-            ):
-                self._cancel_portfolio_fill_poll()
+            try:
+                coord = self._portfolio_coord
+                tracker = self._portfolio_fill_tracker
+                if coord is None or tracker is None:
+                    return super()._on_new_data(raw)
+                log_portfolio_new_data(raw, self._futures_account)
+                pending = coord._pending_order is not None
+                handle_portfolio_new_data(
+                    coord, tracker, self._portfolio_fill_poller, raw,
+                    oi_gen=deal_row_floor_gen(self._account_monitor),
+                )
+                if release_portfolio_fill_wait(
+                    coord, self._portfolio_fill_poller, was_pending=pending,
+                ):
+                    self._cancel_portfolio_fill_poll()
+            finally:
+                try:
+                    from src.scorecard.events import enqueue_fill
+                    enqueue_fill(self, raw)
+                except Exception:
+                    pass
 
         def _process_ui_queue(self) -> None:
             super()._process_ui_queue()
@@ -1719,7 +1835,11 @@ def _run_live_single_skcom(
                 return
             tick = Tick(symbol=risk_cfg.symbol, dt=dt, price=px, qty=qty, bid=b_px, ask=a_px, simulate=False)
             if feed_strategy_on_tick(self._portfolio_history_done, is_history):
-                coord.on_tick(px, qty=qty, bid=b_px, ask=a_px, tick_dt=dt.strftime("%Y-%m-%d %H:%M:%S"))
+                coord.on_tick(
+                    px, qty=qty, bid=b_px, ask=a_px,
+                    tick_dt=dt.strftime("%Y-%m-%d %H:%M:%S"),
+                    tick_symbol=tick_com_symbol,
+                )
             bar_1m = self._portfolio_bar_builder.on_tick(tick)
             if bar_1m is not None:
                 emit_portfolio_bar(self, coord, bar_1m)
@@ -1784,6 +1904,16 @@ def _run_live_single_skcom(
         flush_portfolio_discord()
         raise
     app._portfolio_coord = coord
+    try:
+        from src.scorecard.context import resolve_news_paths
+        from src.scorecard.events import attach_coordinator
+        rec = getattr(app, "_exec_events", None)
+        if rec is not None:
+            rec.set_context_paths(resolve_news_paths(
+                getattr(app, "_settings", None), rb._resolve_news_path))
+            attach_coordinator(coord, rec)
+    except Exception:
+        pass
     bind_account_balance_dir(coord)
     app._portfolio_fill_poller = FillPoller(coord.guard)
     app._portfolio_fill_tracker = RealFillTracker()
@@ -1884,6 +2014,14 @@ def _run_live_single_skcom(
             finally:
                 # Then the TAIFEX margin cache, as the per-bot poll does.
                 portfolio_margin_sync(app, rb._log)
+        try:
+            rec = getattr(app, "_exec_events", None)
+            if rec is not None:
+                rec.request_context_refresh()
+            _record_rights_snapshot(
+                app, coord, app._account_monitor, risk_cfg.symbol, rb._taipei_now())
+        except Exception:
+            pass
 
     def _restart_tick():
         # Same 2s cadence as the headless STOP poll. A STOP flatten owns the exit.
@@ -2003,6 +2141,15 @@ def _run_live_single_skcom(
             # Crash / mainloop exit keeps the position. Only the STOP file flattens.
             end_portfolio(coord, lifecycle)
         finally:
+            try:
+                rec = getattr(app, "_exec_events", None)
+                if rec is not None:
+                    rec.enqueue("run_stop", {
+                        "execution_mode": getattr(coord, "execution_mode", ""),
+                    })
+                    rec.stop(timeout=2.0)
+            except Exception:
+                pass
             heartbeat.stop()
             # LeaveMonitor, COM release and root.destroy, as headless deploy.
             _teardown(app)

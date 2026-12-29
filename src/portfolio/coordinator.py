@@ -461,6 +461,15 @@ class PortfolioCoordinator:
             self.current_real_net_qty, self._avg_real_entry_price)
         self._closed_segment: dict[str, Any] | None = None
         self._leg_book: LegBook = self._fresh_leg_book()
+        # Record-only execution events. None unless the live runner attaches
+        # a recorder. Trading never reads these slots.
+        self._exec_events = None
+        self._record_quote: dict[str, Any] | None = None
+        self._exec_send_meta: tuple | None = None
+        # Latest position-log fill waiting for one OpenInterest answer.
+        self._position_log_latest: dict[str, Any] | None = None
+        self._position_log_net_answered: bool = True
+        self._position_log_net_fail_logged: bool = False
 
     def _label_sleeve_modes(self) -> None:
         """``auto`` on the records of each enabled real sleeve of an auto
@@ -797,11 +806,17 @@ class PortfolioCoordinator:
         """
         self._accept_as_fill = False
         self._executor_decline = None
+        sent_at = datetime.now(_TZ_TPE).isoformat(timespec="milliseconds")
         res_seq = self._executor(intent)
+        ack_at = datetime.now(_TZ_TPE).isoformat(timespec="milliseconds")
         simulate = self._accept_as_fill
         decline = self._executor_decline
         self._accept_as_fill = False
         self._executor_decline = None
+        try:
+            self._exec_send_meta = (intent, sent_at, ack_at, decline)
+        except Exception:
+            self._exec_send_meta = None
         if res_seq:
             self._decline_notified = ""
             gate = getattr(self, "_order_failed_gate", None)
@@ -812,6 +827,10 @@ class PortfolioCoordinator:
                     pass
             return str(res_seq), simulate
         self._guarded("order failed notice", self._notify_order_failed, intent, decline)
+        try:
+            self._record_send_event(intent, "", decline)
+        except Exception:
+            pass
         return "", simulate
 
     def _notify_order_failed(
@@ -1200,13 +1219,22 @@ class PortfolioCoordinator:
         bid: int = 0,
         ask: int = 0,
         tick_dt: str = "",
+        tick_symbol: str = "",
         now: datetime | None = None,
     ) -> NetOrderIntent | None:
         """Fan out ONE live tick to sleeve TP/SL monitors."""
         self._last_price = int(price)
         self._stats["ticks_processed"] += 1
         moment = _now_tpe(now)
-        del bid, ask, qty
+        del qty
+        try:
+            from src.scorecard.events import record_quote
+            record_quote(
+                self, last=int(price), bid=int(bid or 0), ask=int(ask or 0),
+                quote_ts=str(tick_dt or ""), tick_symbol=str(tick_symbol or ""),
+            )
+        except Exception:
+            pass
         if self._halt_episode_open and not self._halt_episode_sent:
             self._flush_halt_alert(moment)
 
@@ -1596,6 +1624,20 @@ class PortfolioCoordinator:
         self.alerts.append(message)
         self._emit("on_status", message)
         self.persist_state(now=moment)
+        try:
+            rec = getattr(self, "_exec_events", None)
+            if rec is not None:
+                target = (
+                    int(self.current_real_net_qty),
+                    int(getattr(self._last_plan, "target_net_qty", self.current_real_net_qty) or 0),
+                )
+                rec.note_block(str(message), target, {
+                    "message": str(message),
+                    "net_from": target[0],
+                    "net_to": target[1],
+                })
+        except Exception:
+            pass
 
     def _flatten_hold(self, moment: datetime) -> bool:
         """Latched session stays data-only until the next open (``_check_session_end_close``)."""
@@ -1769,6 +1811,12 @@ class PortfolioCoordinator:
                 self._arm_pending(seq_no, intent, moment)
             self._guarded("sleeve attribution", self._attribute_order, intent, seq_no)
             self._guarded("order notice", self._notify_order_sent, intent, seq_no)
+            try:
+                meta = self._exec_send_meta
+                decline = meta[3] if meta else None
+                self._record_send_event(intent, seq_no, decline)
+            except Exception:
+                pass
             if not simulate:
                 return intent
         else:
@@ -2390,6 +2438,32 @@ class PortfolioCoordinator:
             )
         self._emit("on_net_order", intent)
         self.persist_state(now=moment)
+        try:
+            from src.scorecard.events import record_booking
+            record_booking(
+                self, intent, seq_no,
+                fill_price=int(price or 0),
+                price_source=source,
+                fill_dt=fill_dt,
+                qty=abs(delta),
+            )
+        except Exception:
+            pass
+
+    def _record_send_event(self, intent, seq_no: str, decline) -> None:
+        """Record-only send snapshot. Never raises into the order path."""
+        try:
+            from src.scorecard.events import record_send
+            meta = self._exec_send_meta
+            sent_at = meta[1] if meta else ""
+            ack_at = meta[2] if meta else ""
+            record_send(
+                self, intent, seq_no,
+                sent_at=str(sent_at or ""), ack_at=str(ack_at or ""),
+                decline=decline,
+            )
+        except Exception:
+            pass
 
     def _notify_fill_confirmed(
         self, intent: NetOrderIntent, delta: int, price: int, source: str, seq_no: str,
@@ -2564,6 +2638,12 @@ class PortfolioCoordinator:
                 self._arm_pending(seq_no, intent, moment)
                 book = False
             self._guarded("order notice", self._notify_order_sent, intent, seq_no)
+            try:
+                meta = self._exec_send_meta
+                decline = meta[3] if meta else None
+                self._record_send_event(intent, seq_no, decline)
+            except Exception:
+                pass
         if book:
             self._commit_book(intent, seq_no, moment)
         return intent
@@ -2619,6 +2699,51 @@ class PortfolioCoordinator:
         if seq not in parts and len(parts) >= 256:
             parts.pop(next(iter(parts)))
         parts[seq] = seen
+        # A newer fill overtakes any still-unanswered older fill.
+        self._position_log_latest = dict(rec)
+        self._position_log_net_answered = False
+
+    def answer_position_log_net(self, net: int, moment: datetime | None = None) -> None:
+        """Append one NET_UPDATE for the newest unanswered fill. Never read back.
+
+        The fill line itself is left byte for byte. A later fill that
+        arrived first leaves the older line unanswered. A second call
+        after the answer writes nothing.
+        """
+        latest = getattr(self, "_position_log_latest", None)
+        if not latest or getattr(self, "_position_log_net_answered", True):
+            return
+        stamp = moment if moment is not None else _now_tpe(None)
+        rec = {
+            "event": "NET_UPDATE",
+            "ts": stamp.isoformat(timespec="seconds"),
+            "bot_id": latest.get("bot_id", ""),
+            "account": "",
+            "product": latest.get("product", ""),
+            "order_seq": latest.get("order_seq", ""),
+            "side": latest.get("side", ""),
+            "qty": latest.get("qty", 0),
+            "fill_price": latest.get("fill_price"),
+            "price_source": latest.get("price_source", ""),
+            "action": latest.get("action", ""),
+            "net_position_after": int(net),
+            "net_status": "answered",
+            "bot_position_after": latest.get("bot_position_after"),
+        }
+        path = self.state_dir / "position_log.jsonl"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+        except Exception as exc:
+            if not getattr(self, "_position_log_net_fail_logged", False):
+                self._position_log_net_fail_logged = True
+                logger.warning(
+                    "[PORTFOLIO] position log net failed: [%s] %s",
+                    type(exc).__name__, exc,
+                )
+            return
+        self._position_log_net_answered = True
 
     def _append_net_order_log(
         self,
