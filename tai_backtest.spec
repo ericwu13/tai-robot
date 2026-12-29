@@ -150,8 +150,6 @@ a = Analysis(
         'src.evolution.grid_smoke',
         # Utils
         'src.utils.time_utils',
-        # Scorecard book (deferred import from the portfolio coordinator)
-        'src.scorecard', 'src.scorecard.book',
         # Self-update
         'src.updater',
         # Tk workbench theme / widgets / labels (Phase 1 UI modernization)
@@ -168,6 +166,11 @@ a = Analysis(
         'src.live.headless_app',
         'src.live.deploy_request',
         'src.live.session_store',
+        # Flywheel Phase 1: account book and record-only execution events.
+        'src.scorecard',
+        'src.scorecard.book',
+        'src.scorecard.events',
+        'src.scorecard.context',
     ],
     hookspath=[],
     hooksconfig={},

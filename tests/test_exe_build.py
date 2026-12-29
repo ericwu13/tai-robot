@@ -150,6 +150,20 @@ def _spec_hiddenimport_strings(spec_path):
     return names
 
 
+def test_spec_hiddenimports_scorecard_event_modules():
+    """Frozen EXE imports the record-only scorecard modules by name."""
+    hidden = set(_spec_hiddenimport_strings(REPO / "tai_backtest.spec"))
+    missing = [
+        name for name in (
+            "src.scorecard",
+            "src.scorecard.events",
+            "src.scorecard.context",
+        )
+        if name not in hidden
+    ]
+    assert not missing, missing
+
+
 def test_spec_hiddenimports_every_strategy_example():
     """Frozen EXE catalog imports src.strategy.examples.<stem> by name."""
     examples = REPO / "src" / "strategy" / "examples"
