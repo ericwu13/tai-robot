@@ -507,7 +507,8 @@ def test_single_bot_budget_spent_fail_closed_halts_without_second_spawn(
     app._auth_expired_code = 507
     app._last_fresh_tick_at = 1_700_000_100.0
     app._link_host = SimpleNamespace(snapshot=lambda: {"degraded": False})
-    dr.save_auto_restart(driver.bot_dir, SESSION, old_pid=1)
+    for _ in range(3):
+        dr.save_auto_restart(driver.bot_dir, SESSION, old_pid=1)
     driver._restart_policy = _Clock().policy()
     driver._poll_once()
     assert driver._pending_restart_cmd is None
@@ -651,7 +652,8 @@ def test_portfolio_auth_restart_defers_fill_and_fail_closes_when_budget_spent(
     assert held.reason == "auth_expired_507"
     coord.current_real_net_qty = 0
 
-    dr.save_auto_restart(str(coord.state_dir), SESSION, old_pid=1)
+    for _ in range(3):
+        dr.save_auto_restart(str(coord.state_dir), SESSION, old_pid=1)
     app._restart_policy = _Clock().policy()
     discord = _Discord()
     monkeypatch.setattr(rb, "_discord", discord)
@@ -886,7 +888,8 @@ def test_single_bot_already_restarted_halts_and_does_not_spawn_next_session(
     driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto", size=1, confirmed=True)
     app._auth_expired = True
     app._auth_expired_code = 507
-    dr.save_auto_restart(driver.bot_dir, SESSION, old_pid=1)
+    for _ in range(3):
+        dr.save_auto_restart(driver.bot_dir, SESSION, old_pid=1)
     driver._restart_policy = dr.DegradedRestartPolicy(
         now=lambda: 1_700_000_000.0,
         session_for_fn=lambda _dt: SESSION,

@@ -768,7 +768,7 @@ def test_hook_source_calls_guarded_helper():
     assert "e.name != 'comtypes'" in src
     # The old guard named two hook-local helpers. The call is now inside
     # should_install_comtypes(), which is false only for a spawn child,
-    # the grid-smoke parent, evolve-portfolio, and scorecard.
+    # the grid-smoke parent, evolve-portfolio, scorecard, and restart-keep.
     guard = "if should_install_comtypes():"
     call = "\n        ensure_comtypes_gen(cache_dir)\n"
     assert src.count(call) == 1

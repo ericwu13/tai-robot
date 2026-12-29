@@ -824,8 +824,9 @@ class TestReedReview:
         assert "waiting for manual Reconnect" not in alert
         assert (
             "manual Reconnect cannot recover stuck IsConnected!=0; "
-            "headless auto-restarts once per open session, otherwise "
-            "stop and redeploy --resume"
+            "headless auto-restarts once per open session when flat, "
+            "or up to 3 times while holding, otherwise "
+            "restart-keep (keeps the position)"
         ) in alert
         assert fake.calls.count("ConnectByID") == connects + 1
         assert fake.calls.count("EnterMonitorLONG") == enters + 1

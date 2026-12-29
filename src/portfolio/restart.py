@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+from types import SimpleNamespace
 
 from src.live.degraded_restart import (
     DEFAULT_RELOGIN_WAIT_S,
@@ -21,9 +22,12 @@ from src.live.degraded_restart import (
     RestartDecision,
     acquire_relogin_slot,
     clear_pending_notify,
+    holding_real_position,
     load_auto_restart,
+    operator_restart_block,
     poll_old_pid_until_exit_or_budget,
     release_relogin_slot,
+    restart_count_for_alert,
     save_auto_restart,
     wait_for_old_pid,
 )
@@ -78,12 +82,42 @@ def portfolio_restart_command(raw_argv: list[str], *, mode: str, old_pid: int) -
     )
 
 
+def _coord_app(coord):
+    return SimpleNamespace(_portfolio_coord=coord)
+
+
+def _coord_holding(coord) -> bool:
+    if coord is None:
+        return False
+    return holding_real_position(_coord_app(coord))
+
+
 def _position_kept(coord) -> str:
-    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
-    if net == 0:
+    if not _coord_holding(coord):
         return "flat"
-    side = "LONG" if net > 0 else "SHORT"
-    return f"real {side} x{abs(net)} kept"
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    if net != 0:
+        side = "LONG" if net > 0 else "SHORT"
+        return f"real {side} x{abs(net)} kept"
+    spec_by_id = getattr(coord, "_spec_by_id", None) or {}
+    sleeves = getattr(coord, "sleeves", None) or {}
+    auto = str(getattr(coord, "execution_mode", "") or "") == "auto"
+    for sid, runner in getattr(sleeves, "items", lambda: [])():
+        spec = spec_by_id.get(sid) if hasattr(spec_by_id, "get") else None
+        if auto and (spec is None or str(getattr(spec, "execution_mode", "") or "") != "real"):
+            continue
+        broker = getattr(runner, "broker", None)
+        try:
+            size = int(getattr(broker, "position_size", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if size <= 0:
+            continue
+        side = getattr(broker, "position_side", None)
+        side_s = getattr(side, "value", side) or ""
+        kind = "real" if auto else "sim"
+        return f"{kind} {side_s} x{size} kept".strip()
+    return "position kept"
 
 
 def notify_restart_starting(coord, mode: str, session_key: str) -> None:
@@ -98,13 +132,17 @@ def notify_restart_starting(coord, mode: str, session_key: str) -> None:
         return
     try:
         method(bot="portfolio", session_key=session_key, mode=mode,
-               position_kept=kept, old_pid=os.getpid(), strategy="portfolio")
+               position_kept=kept, old_pid=os.getpid(), strategy="portfolio",
+               holding=_coord_holding(coord),
+               restart_count=restart_count_for_alert(
+                   str(getattr(coord, "state_dir", "") or ""), session_key))
     except Exception as exc:
         rb._log(f"[PORTFOLIO] restart-starting alert failed: "
                 f"[{type(exc).__name__}] {exc}")
 
 
-def notify_restart_skipped(mode: str, session_key: str, reason: str) -> None:
+def notify_restart_skipped(mode: str, session_key: str, reason: str,
+                           *, coord=None, state_dir: str = "") -> None:
     import run_backtest as rb
 
     rb._log(f"[PORTFOLIO] degraded auto-restart skipped ({reason}) "
@@ -113,11 +151,75 @@ def notify_restart_skipped(mode: str, session_key: str, reason: str) -> None:
     method = getattr(discord, "degraded_restart_skipped", None)
     if not callable(method) or not getattr(discord, "enabled", False):
         return
+    holding = _coord_holding(coord) if coord is not None else False
     try:
-        method(bot="portfolio", session_key=session_key, mode=mode, reason=reason)
+        method(bot="portfolio", session_key=session_key, mode=mode, reason=reason,
+               holding=holding,
+               restart_count=restart_count_for_alert(state_dir, session_key)
+               if state_dir else None)
     except Exception as exc:
         rb._log(f"[PORTFOLIO] restart-skipped alert failed: "
                 f"[{type(exc).__name__}] {exc}")
+
+
+def maybe_portfolio_operator_restart(app, coord, driver, *, mode: str,
+                                     raw_argv: list[str]) -> None:
+    """Honour ``RESTART`` in the portfolio state dir. Never writes STOP."""
+    from src.live.degraded_restart import DegradedRestartPolicy
+    from src.live.headless import clear_restart_keep, restart_keep_requested
+
+    if getattr(driver, "exit_code", None) is not None:
+        return
+    if not getattr(app, "_portfolio_book_taken", False):
+        return
+    if getattr(app, "_portfolio_stopping", False):
+        return
+    state_dir = str(coord.state_dir)
+    if not restart_keep_requested(state_dir):
+        return
+    policy = getattr(app, "_restart_policy", None)
+    if policy is None:
+        policy = DegradedRestartPolicy()
+        app._restart_policy = policy
+    session_key = policy._session_for(policy._now_dt())
+    watchdog = getattr(app, "_tick_watchdog", None)
+    order_symbol = getattr(watchdog, "order_symbol", None) if watchdog else None
+    try:
+        mins_left = policy._minutes_left(order_symbol)
+    except TypeError:
+        mins_left = policy._minutes_left()
+    if getattr(app, "_portfolio_coord", None) is None:
+        try:
+            app._portfolio_coord = coord
+        except Exception:
+            pass
+    blocked = operator_restart_block(
+        app, session_key=session_key, mins_left=mins_left)
+    if not blocked:
+        pending = coord._pending_order is not None or bool(coord.guard.fill_pending)
+        if pending:
+            blocked = "fill_pending"
+        elif coord.guard.halted:
+            blocked = "halted"
+    if blocked == "fill_pending":
+        import run_backtest as rb
+        rb._log("[PORTFOLIO] restart-keep deferred (fill_pending)")
+        return
+    if blocked:
+        clear_restart_keep(state_dir)
+        notify_restart_skipped(
+            mode, str(session_key or ""), blocked,
+            coord=coord, state_dir=state_dir)
+        return
+    clear_restart_keep(state_dir)
+    cmd = portfolio_restart_command(
+        list(raw_argv), mode=mode, old_pid=os.getpid())
+    save_auto_restart(
+        state_dir, str(session_key), old_pid=os.getpid(), operator=True)
+    notify_restart_starting(coord, mode, str(session_key))
+    app._pending_restart_cmd = cmd
+    _flush_auth_discord()
+    driver.finish(EXIT_OK, "operator restart-keep")
 
 
 def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
@@ -148,7 +250,10 @@ def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
     if isinstance(outcome, RestartDecision) and not halted:
         cmd = portfolio_restart_command(
             list(raw_argv), mode=mode, old_pid=os.getpid())
-        save_auto_restart(state_dir, outcome.session_key, old_pid=os.getpid())
+        save_auto_restart(
+            state_dir, outcome.session_key, old_pid=os.getpid(),
+            operator=getattr(outcome, "reason", "") == "operator_restart",
+        )
         notify_restart_starting(coord, mode, outcome.session_key)
         app._pending_restart_cmd = cmd
         _flush_auth_discord()
@@ -157,7 +262,9 @@ def maybe_portfolio_degraded_restart(app, coord, driver, *, mode: str,
     if isinstance(outcome, RestartDecision) and halted:
         outcome = AlertOnly(outcome.session_key, "halted")
     if isinstance(outcome, AlertOnly):
-        notify_restart_skipped(mode, outcome.session_key, outcome.reason)
+        notify_restart_skipped(
+            mode, outcome.session_key, outcome.reason,
+            coord=coord, state_dir=state_dir)
     from src.live.degraded_restart import auth_restart_refused
     if getattr(app, "_auth_expired", False) and auth_restart_refused(outcome):
         fail = getattr(app, "_fail_closed_auth_expired", None)

@@ -21,6 +21,7 @@ from src.portfolio.coordinator import PortfolioCoordinator
 from src.portfolio.models import PortfolioRiskConfig, SleeveSpec
 from src.portfolio.restart import (
     maybe_portfolio_degraded_restart,
+    maybe_portfolio_operator_restart,
     observe_portfolio,
     on_portfolio_ticks_live,
     portfolio_restart_command,
@@ -181,7 +182,8 @@ def test_halted_and_already_restarted_alert_and_do_not_spawn(tmp_path, monkeypat
     assert sent == []
     assert discord.started == []
     assert discord.skipped == [{
-        "bot": "portfolio", "session_key": SESSION, "mode": "auto", "reason": "halted",
+        "bot": "portfolio", "session_key": SESSION, "mode": "auto",
+        "reason": "halted", "holding": False, "restart_count": 0,
     }]
     assert not os.path.exists(dr.auto_restart_path(str(coord.state_dir)))
 
@@ -201,7 +203,7 @@ def test_halted_and_already_restarted_alert_and_do_not_spawn(tmp_path, monkeypat
     assert discord.started == []
     assert discord.skipped == [{
         "bot": "portfolio", "session_key": SESSION, "mode": "auto",
-        "reason": "already_restarted",
+        "reason": "already_restarted", "holding": False, "restart_count": 1,
     }]
     assert load_session(dr.auto_restart_path(str(coord.state_dir)))["session_key"] == SESSION
     coord.stop_all(keep_position=True)
@@ -485,3 +487,197 @@ def test_hidden_restart_flags_parse(capsys):
     assert "--wait-for-pid" not in help_text
     assert "--relogin-stagger" not in help_text
     assert "--resume" not in help_text
+
+
+def test_portfolio_restart_keep_keeps_position_and_never_writes_stop(
+        tmp_path, monkeypatch):
+    from src.live.headless import request_restart_keep, stop_file_path
+
+    sent = []
+    coord, runner = _coord(tmp_path, lambda intent: sent.append(intent) or "SEQ")
+    coord.start_all()
+    coord.current_real_net_qty = 1
+    runner.broker.position_size = 1
+    app = _app("auto")
+    policy = _Clock().policy()
+    app._restart_policy = policy
+    driver = _driver()
+    discord = _Discord()
+    monkeypatch.setattr(rb, "_discord", discord)
+    request_restart_keep(str(coord.state_dir))
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert sent == []
+    assert driver.exit_code == EXIT_OK
+    assert app._pending_restart_cmd and "--resume" in app._pending_restart_cmd
+    assert not os.path.exists(stop_file_path(str(coord.state_dir)))
+    marker = load_session(dr.auto_restart_path(str(coord.state_dir)))
+    assert marker["count"] == 0
+    assert coord.current_real_net_qty == 1
+    coord.stop_all(keep_position=True)
+
+
+def test_portfolio_restart_keep_refuses_closed_fill_and_semi_auto(
+        tmp_path, monkeypatch):
+    from src.live.headless import request_restart_keep, restart_keep_requested
+
+    coord, runner = _coord(tmp_path)
+    coord.start_all()
+    coord.current_real_net_qty = 1
+    runner.broker.position_size = 1
+    app = _app("auto")
+    monkeypatch.setattr(rb, "_discord", _Discord())
+    monkeypatch.setattr(rb, "_log", lambda *_a, **_k: None)
+
+    clock = _Clock()
+    clock.mins = 0
+    app._restart_policy = clock.policy()
+    # _Clock.policy hardcodes SESSION; closed is mins_left <= 0.
+    request_restart_keep(str(coord.state_dir))
+    driver = _driver()
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert driver.exit_code is None
+    assert app._pending_restart_cmd is None
+
+    app._restart_policy = _Clock().policy()
+    coord.guard.fill_pending = True
+    request_restart_keep(str(coord.state_dir))
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert driver.exit_code is None
+    assert restart_keep_requested(str(coord.state_dir))
+    coord.guard.fill_pending = False
+
+    app._trading_mode = "semi_auto"
+    request_restart_keep(str(coord.state_dir))
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="semi_auto",
+        raw_argv=["--config", "p.yaml", "--mode", "paper"])
+    assert driver.exit_code is None
+    assert app._pending_restart_cmd is None
+    assert coord.current_real_net_qty == 1
+    coord.stop_all(keep_position=True)
+
+
+def _sleeve(tmp_path, name):
+    return LiveRunner(
+        strategy=_AlwaysLong1m(), symbol="TMF00", point_value=10,
+        log_dir=str(tmp_path / "live"), bot_name=name,
+    )
+
+
+def _mixed_coord(tmp_path, *, mode="auto"):
+    paper = _sleeve(tmp_path, "paper1")
+    real = _sleeve(tmp_path, "real1")
+    coord = PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", point_value=10, enable_regime_overlay=False,
+        ),
+        specs=[
+            SleeveSpec("paper1", "AlwaysLong1m", execution_mode="paper"),
+            SleeveSpec("real1", "AlwaysLong1m", execution_mode="real"),
+        ],
+        sleeves={"paper1": paper, "real1": real},
+        state_dir=tmp_path / "state",
+        execution_mode=mode,
+        net_broker_executor=(lambda _intent: "SEQ") if mode == "auto" else None,
+    )
+    return coord, paper, real
+
+
+def _legacy_marker(state_dir, at="2026-11-19T09:00:00"):
+    os.makedirs(state_dir, exist_ok=True)
+    with open(dr.auto_restart_path(str(state_dir)), "w", encoding="utf-8") as fh:
+        json.dump({
+            "session_key": SESSION,
+            "at": at,
+            "old_pid": 9,
+            "pending_notify": False,
+        }, fh)
+
+
+def test_auto_paper_sleeve_does_not_count_as_holding(tmp_path):
+    from src.live.discord_notify import DiscordNotifier
+
+    coord, paper, real = _mixed_coord(tmp_path, mode="auto")
+    coord.start_all()
+    coord.current_real_net_qty = 0
+    paper.broker.position_size = 1
+    real.broker.position_size = 0
+    app = _app("auto")
+    app._portfolio_coord = coord
+    assert dr.holding_open_position(app) is True
+    assert dr.holding_real_position(app) is False
+
+    _legacy_marker(coord.state_dir)
+    policy = _Clock().policy()
+    _arm(policy)
+    out = observe_portfolio(policy, app, coord, str(coord.state_dir))
+    assert isinstance(out, dr.AlertOnly)
+    assert out.reason == "already_restarted"
+
+    sent = []
+    note = DiscordNotifier("token", "123", bot_name="portfolio", symbol="TMF00")
+    note._send = lambda content, channel_id="", *, priority=False: sent.append(content)
+    note.degraded_restart_skipped(
+        bot="portfolio", session_key=SESSION, mode="auto",
+        reason=out.reason, holding=dr.holding_real_position(app),
+        restart_count=1,
+    )
+    assert "有部位、無停損" not in sent[0]
+    coord.stop_all(keep_position=True)
+
+
+def test_auto_real_sleeve_or_net_uses_holding_budget(tmp_path):
+    coord, paper, real = _mixed_coord(tmp_path / "sleeve", mode="auto")
+    coord.start_all()
+    coord.current_real_net_qty = 0
+    paper.broker.position_size = 0
+    real.broker.position_size = 1
+    app = _app("auto")
+    app._portfolio_coord = coord
+    assert dr.holding_real_position(app) is True
+    _legacy_marker(coord.state_dir)
+    policy = _Clock().policy()
+    _arm(policy)
+    held = observe_portfolio(policy, app, coord, str(coord.state_dir))
+    assert isinstance(held, dr.RestartDecision)
+    coord.stop_all(keep_position=True)
+
+    coord2, paper2, real2 = _mixed_coord(tmp_path / "net", mode="auto")
+    coord2.start_all()
+    coord2.current_real_net_qty = 1
+    paper2.broker.position_size = 0
+    real2.broker.position_size = 0
+    app2 = _app("auto")
+    app2._portfolio_coord = coord2
+    assert dr.holding_real_position(app2) is True
+    _legacy_marker(coord2.state_dir)
+    policy2 = _Clock().policy()
+    _arm(policy2)
+    net_held = observe_portfolio(policy2, app2, coord2, str(coord2.state_dir))
+    assert isinstance(net_held, dr.RestartDecision)
+    coord2.stop_all(keep_position=True)
+
+
+def test_paper_mode_portfolio_holding_matches_master(tmp_path):
+    coord, paper, real = _mixed_coord(tmp_path, mode="paper")
+    coord.start_all()
+    coord.current_real_net_qty = 0
+    paper.broker.position_size = 1
+    real.broker.position_size = 0
+    app = _app("paper")
+    app._portfolio_coord = coord
+    assert dr.holding_real_position(app) is True
+    assert dr.holding_real_position(app) is dr.holding_open_position(app)
+    _legacy_marker(coord.state_dir)
+    policy = _Clock().policy()
+    _arm(policy)
+    out = observe_portfolio(policy, app, coord, str(coord.state_dir))
+    assert isinstance(out, dr.AlertOnly)
+    assert out.reason == "already_restarted"
+    coord.stop_all(keep_position=True)

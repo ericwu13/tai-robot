@@ -4,7 +4,7 @@
    created there when the frozen bundle did not collect it. Installed
    for the GUI and for CLI subcommands (deploy needs COM). Skipped for
    a multiprocessing spawn child, the key-free grid-smoke parent, and the
-   offline ``evolve-portfolio`` / ``scorecard`` jobs via
+   offline ``evolve-portfolio`` / ``scorecard`` / ``restart-keep`` jobs via
    src.paths.skips_gui_and_com — the same helper run_backtest uses.
 2. pythonnet: set PYTHONNET_PYDLL so Python.Runtime.dll finds the Python
    shared library in both the main process and multiprocessing children.
@@ -15,7 +15,7 @@ import sys
 
 
 def should_install_comtypes(argv=None) -> bool:
-    """False only for a spawn child, the grid-smoke parent, evolve-portfolio, or scorecard.
+    """False only for a spawn child, the grid-smoke parent, evolve-portfolio, scorecard, or restart-keep.
 
     CLI deploy/start and the GUI still return True so the gen cache is
     installed. The argv test lives in src.paths (one helper).

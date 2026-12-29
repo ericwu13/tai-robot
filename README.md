@@ -216,8 +216,9 @@ python run_bot_cli.py deploy --symbol TMF00 --bot regime1 --mode auto --regime \
     --news --news-directional --loss-limit 1500
 
 # stop: writes data/live/{symbol}_{bot}/STOP, the CLI bot force-closes,
-# saves the session, writes the daily report and exits
+# saves the session, writes the daily report and exits. restart-keep keeps the position.
 python run_bot_cli.py stop --symbol TMF00 --bot night1 --wait 60
+python run_bot_cli.py restart-keep --symbol TMF00 --bot night1
 
 # backtest from the shell (tv = TradingView download, api = Capital API login)
 python run_bot_cli.py backtest --symbol TX00 --strategy "1m SMA" \

@@ -9,6 +9,7 @@ does not restart again. ``semi_auto`` alerts only.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -1133,6 +1134,15 @@ def test_discord_methods_priority_and_wording():
     note.degraded_restart_skipped(
         bot="night1", session_key=SESSION, mode="semi_auto", reason="semi_auto",
     )
+    note.degraded_restart_skipped(
+        bot="night1", session_key=SESSION, mode="auto", reason="restart_cap",
+        holding=True, restart_count=3,
+    )
+    note.degraded_restart_starting(
+        bot="night1", session_key=SESSION, mode="auto",
+        position_kept="LONG x1 kept", old_pid=88, strategy="ShortOnly",
+        holding=True, restart_count=2,
+    )
     note.degraded_restart_failed("spawn failed", detail="OSError", bot="night1")
     note.degraded_restart_still_waiting(old_pid=55, waited_s=60, bot="night1")
     assert sent[0][1] is True
@@ -1142,12 +1152,18 @@ def test_discord_methods_priority_and_wording():
     assert "ShortOnly" in sent[1][0] and "SHORT x1" in sent[1][0]
     assert SESSION in sent[1][0] and "auto" in sent[1][0]
     assert "semi_auto" in sent[2][0] and SESSION in sent[2][0]
-    assert sent[3][1] is True
-    assert "spawn failed" in sent[3][0] and "OSError" in sent[3][0]
-    assert sent[4][1] is True
-    assert "Still waiting" in sent[4][0]
-    assert "仍在等待" in sent[4][0]
-    assert "55" in sent[4][0] and "60" in sent[4][0]
+    assert "有部位、無停損" not in sent[2][0]
+    assert "有部位、無停損" in sent[3][0]
+    assert "restart-keep" in sent[3][0]
+    assert "3" in sent[3][0]
+    assert "有部位、無停損" in sent[4][0]
+    assert "restart-keep" in sent[4][0]
+    assert sent[5][1] is True
+    assert "spawn failed" in sent[5][0] and "OSError" in sent[5][0]
+    assert sent[6][1] is True
+    assert "Still waiting" in sent[6][0]
+    assert "仍在等待" in sent[6][0]
+    assert "55" in sent[6][0] and "60" in sent[6][0]
 
 
 def _plant_pending(bot_dir: str) -> None:
@@ -2244,3 +2260,337 @@ def test_atexit_brackets_comtypes_shutdown(monkeypatch, capsys, tmp_path):
         log = logging.getLogger("comtypes")
         log.handlers[:] = [h for h in log.handlers
                            if h.__class__.__name__ != "_AppLogHandler"]
+
+
+# ── issue #548: holding may restart again; flat stays one-per-session ──
+
+
+class _HoldClock:
+    def __init__(self):
+        self.now = NOW
+        self.dt = DAY
+        self.session = SESSION
+        self.mins = 100
+
+    def policy(self, **kwargs):
+        return dr.DegradedRestartPolicy(
+            now=lambda: self.now,
+            now_dt=lambda: self.dt,
+            session_for_fn=lambda _dt: self.session,
+            minutes_left_fn=lambda _symbol=None: self.mins,
+            **kwargs,
+        )
+
+    def advance(self, seconds):
+        self.now += seconds
+        self.dt = self.dt + timedelta(seconds=seconds)
+
+    def stamp(self):
+        return self.dt.isoformat(timespec="seconds")
+
+
+def _holding_app(**kwargs):
+    opts = {"fresh": 0.0, "confirmed": True, "size": 1, "mode": "auto"}
+    opts.update(kwargs)
+    return _app_view(**opts)
+
+
+def _observe_armed(policy, app, bot):
+    _arm(policy, 300.0)
+    return policy.observe_app(app, bot_dir=bot)
+
+
+def test_second_quote_loss_while_holding_restarts_after_wait_and_spacing(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _holding_app()
+    bot = str(tmp_path)
+    first = _observe_armed(policy, app, bot)
+    assert isinstance(first, dr.RestartDecision)
+    saved = dr.save_auto_restart(bot, SESSION, old_pid=1, at=clock.stamp())
+    assert saved["count"] == 1
+
+    clock.advance(300.0)
+    policy.degraded_open_since = clock.now - 299.0
+    too_soon_wait = policy.observe_app(app, bot_dir=bot)
+    assert isinstance(too_soon_wait, dr.Noop)
+    assert too_soon_wait.reason == "waiting"
+
+    policy.degraded_open_since = clock.now - 300.0
+    second = policy.observe_app(app, bot_dir=bot)
+    assert isinstance(second, dr.RestartDecision)
+    assert second.session_key == SESSION
+    saved = dr.save_auto_restart(bot, SESSION, old_pid=2, at=clock.stamp())
+    assert saved["count"] == 2
+
+
+def test_fourth_holding_loss_alerts_and_does_not_restart(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _holding_app()
+    bot = str(tmp_path)
+    for i in range(3):
+        dr.save_auto_restart(bot, SESSION, old_pid=i + 1, at=clock.stamp())
+        clock.advance(300.0)
+    out = _observe_armed(policy, app, bot)
+    assert isinstance(out, dr.AlertOnly)
+    assert out.reason == "restart_cap"
+    from src.live.discord_notify import DiscordNotifier
+    sent = []
+    note = DiscordNotifier("token", "123", bot_name="night1", symbol="TMF00")
+    note._send = lambda content, channel_id="", *, priority=False: sent.append(content)
+    note.degraded_restart_skipped(
+        bot="night1", session_key=SESSION, mode="auto", reason=out.reason,
+        holding=True, restart_count=3,
+    )
+    assert "有部位、無停損" in sent[0]
+    assert "restart-keep" in sent[0]
+
+
+def test_holding_loss_within_five_minutes_does_not_restart(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _holding_app()
+    bot = str(tmp_path)
+    dr.save_auto_restart(bot, SESSION, old_pid=1, at=clock.stamp())
+    clock.advance(299.0)
+    out = _observe_armed(policy, app, bot)
+    assert isinstance(out, dr.AlertOnly)
+    assert out.reason == "restart_spacing"
+
+
+@pytest.mark.parametrize("size", [0])
+def test_flat_book_second_loss_is_already_restarted(tmp_path, size):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=0.0, size=size)
+    bot = str(tmp_path)
+    first = _observe_armed(policy, app, bot)
+    assert isinstance(first, dr.RestartDecision)
+    dr.save_auto_restart(bot, SESSION, old_pid=1, at=clock.stamp())
+    clock.advance(600.0)
+    again = _observe_armed(policy, app, bot)
+    assert isinstance(again, dr.AlertOnly)
+    assert again.reason == "already_restarted"
+
+
+def test_old_format_marker_counts_as_one_restart(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _holding_app()
+    bot = str(tmp_path)
+    path = dr.auto_restart_path(bot)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({
+            "session_key": SESSION,
+            "at": clock.stamp(),
+            "old_pid": 9,
+            "pending_notify": False,
+        }, fh)
+    clock.advance(300.0)
+    out = _observe_armed(policy, app, bot)
+    assert isinstance(out, dr.RestartDecision)
+    saved = dr.save_auto_restart(bot, SESSION, old_pid=2, at=clock.stamp())
+    assert saved["count"] == 2
+
+
+def test_garbled_marker_never_allows_more_restarts_than_master(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    bot = str(tmp_path)
+    with open(dr.auto_restart_path(bot), "w", encoding="utf-8") as fh:
+        fh.write("{not-json")
+    holding = _observe_armed(policy, _holding_app(), bot)
+    assert isinstance(holding, dr.AlertOnly)
+    assert holding.reason == "restart_cap"
+    policy._alerted.clear()
+    flat = _observe_armed(policy, _app_view(fresh=0.0), bot)
+    assert isinstance(flat, dr.AlertOnly)
+    assert flat.reason == "already_restarted"
+
+
+def test_holding_fill_pending_near_close_and_semi_auto_keep_master_guards(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    bot = str(tmp_path)
+    dr.save_auto_restart(bot, SESSION, old_pid=1, at=clock.stamp())
+    clock.advance(300.0)
+
+    pending = _holding_app(fill_pending=True)
+    deferred = _observe_armed(policy, pending, bot)
+    assert isinstance(deferred, dr.Defer)
+    assert deferred.reason == "fill_pending"
+    assert load_session(dr.auto_restart_path(bot))["count"] == 1
+
+    clock.mins = dr.MIN_MINUTES_LEFT_FOR_RESTART
+    near = _observe_armed(policy, _holding_app(), bot)
+    assert isinstance(near, dr.Noop)
+    assert near.reason == "closed_or_near_close"
+
+    clock.mins = 100
+    policy._alerted.clear()
+    semi = _observe_armed(policy, _holding_app(mode="semi_auto"), bot)
+    assert isinstance(semi, dr.AlertOnly)
+    assert semi.reason == "semi_auto"
+
+
+def test_new_session_resets_the_holding_restart_count(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _holding_app()
+    bot = str(tmp_path)
+    for i in range(3):
+        dr.save_auto_restart(bot, SESSION, old_pid=i + 1, at=clock.stamp())
+        clock.advance(300.0)
+    capped = _observe_armed(policy, app, bot)
+    assert isinstance(capped, dr.AlertOnly)
+    clock.session = NEXT_SESSION
+    nxt = _observe_armed(policy, app, bot)
+    assert isinstance(nxt, dr.RestartDecision)
+    assert nxt.session_key == NEXT_SESSION
+
+
+def test_operator_restart_keep_keeps_position_and_refuses_like_auto(
+        tmp_path, monkeypatch):
+    from src.live.headless import request_restart_keep, stop_file_path
+
+    runner = _runner(tmp_path, "auto")
+    app, _discord = _app(monkeypatch, runner, "auto")
+    driver = _poll_driver(tmp_path, app, monkeypatch, mode="auto",
+                          confirmed=True, size=1)
+    clock = _HoldClock()
+    driver._restart_policy = clock.policy()
+    request_restart_keep(driver.bot_dir)
+    driver._poll_once()
+    assert driver.exit_code == EXIT_OK
+    assert driver._pending_restart_cmd
+    assert "--resume" in driver._pending_restart_cmd
+    assert not os.path.exists(stop_file_path(driver.bot_dir))
+    marker = load_session(dr.auto_restart_path(driver.bot_dir))
+    assert marker["count"] == 0
+    assert marker["pending_notify"] is True
+    assert runner.broker.position_size == 1
+
+    runner2 = _runner(tmp_path / "b", "auto")
+    app2, _d2 = _app(monkeypatch, runner2, "auto")
+    closed = _poll_driver(tmp_path / "closed", app2, monkeypatch, mode="auto",
+                          confirmed=True, size=1)
+    clock2 = _HoldClock()
+    clock2.session = None
+    clock2.mins = None
+    closed._restart_policy = clock2.policy()
+    request_restart_keep(closed.bot_dir)
+    closed._poll_once()
+    assert closed._pending_restart_cmd is None
+    assert closed.exit_code is None
+    assert runner2.broker.position_size == 1
+
+    runner3 = _runner(tmp_path / "c", "auto")
+    app3, _d3 = _app(monkeypatch, runner3, "auto")
+    pending = _poll_driver(tmp_path / "pending", app3, monkeypatch, mode="auto",
+                           confirmed=True, size=1)
+    pending._restart_policy = _HoldClock().policy()
+    app3._trading_guard.fill_pending = True
+    request_restart_keep(pending.bot_dir)
+    pending._poll_once()
+    assert pending._pending_restart_cmd is None
+    assert os.path.isfile(os.path.join(pending.bot_dir, "RESTART"))
+    assert runner3.broker.position_size == 1
+
+    runner4 = _runner(tmp_path / "d", "semi_auto")
+    app4, _d4 = _app(monkeypatch, runner4, "semi_auto")
+    semi = _poll_driver(tmp_path / "semi", app4, monkeypatch, mode="semi_auto",
+                        confirmed=True, size=1)
+    semi._restart_policy = _HoldClock().policy()
+    request_restart_keep(semi.bot_dir)
+    semi._poll_once()
+    assert semi._pending_restart_cmd is None
+    assert runner4.broker.position_size == 1
+    assert not os.path.exists(stop_file_path(semi.bot_dir))
+
+
+def test_flat_operator_restart_does_not_consume_the_one_automatic_restart(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=0.0, size=0)
+    bot = str(tmp_path)
+    saved = dr.save_auto_restart(
+        bot, SESSION, old_pid=1, at=clock.stamp(), operator=True)
+    assert saved["count"] == 0
+    status, count, _at = dr.read_restart_budget(bot, SESSION)
+    assert status == "ok" and count == 0
+
+    first = _observe_armed(policy, app, bot)
+    assert isinstance(first, dr.RestartDecision)
+    assert first.session_key == SESSION
+    auto = dr.save_auto_restart(bot, SESSION, old_pid=2, at=clock.stamp())
+    assert auto["count"] == 1
+
+    second = _observe_armed(policy, app, bot)
+    assert isinstance(second, dr.AlertOnly)
+    assert second.reason == "already_restarted"
+
+
+def test_flat_operator_marker_does_not_fail_close_auth_expired(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=clock.now, size=0, mode="auto")
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    app._link_host = SimpleNamespace(snapshot=lambda: {"degraded": False})
+    bot = str(tmp_path)
+    saved = dr.save_auto_restart(
+        bot, SESSION, old_pid=1, at=clock.stamp(), operator=True)
+    assert saved["count"] == 0
+
+    decision = policy.observe_app(app, bot_dir=bot)
+    assert isinstance(decision, dr.RestartDecision)
+    assert decision.reason == "auth_expired_507"
+    assert dr.auth_restart_refused(decision) is False
+
+
+def test_legacy_marker_flat_is_already_restarted(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=0.0, size=0)
+    bot = str(tmp_path)
+    with open(dr.auto_restart_path(bot), "w", encoding="utf-8") as fh:
+        json.dump({
+            "session_key": SESSION,
+            "at": clock.stamp(),
+            "old_pid": 9,
+            "pending_notify": False,
+        }, fh)
+    status, count, _at = dr.read_restart_budget(bot, SESSION)
+    assert status == "ok" and count == 1
+    out = _observe_armed(policy, app, bot)
+    assert isinstance(out, dr.AlertOnly)
+    assert out.reason == "already_restarted"
+
+    with open(dr.auto_restart_path(bot), "w", encoding="utf-8") as fh:
+        fh.write("{not-json")
+    garbled_status, _garbled_count, _garbled_at = dr.read_restart_budget(
+        bot, SESSION)
+    assert garbled_status == "capped"
+    policy._alerted.clear()
+    garbled = _observe_armed(policy, app, bot)
+    assert isinstance(garbled, dr.AlertOnly)
+    assert garbled.reason == "already_restarted"
+
+
+def test_operator_restart_records_time_without_consuming_holding_budget(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _holding_app()
+    bot = str(tmp_path)
+    dr.save_auto_restart(bot, SESSION, old_pid=1, at=clock.stamp())
+    clock.advance(300.0)
+    saved = dr.save_auto_restart(
+        bot, SESSION, old_pid=2, at=clock.stamp(), operator=True)
+    assert saved["count"] == 1
+    too_soon = _observe_armed(policy, app, bot)
+    assert isinstance(too_soon, dr.AlertOnly)
+    assert too_soon.reason == "restart_spacing"
+    clock.advance(300.0)
+    later = _observe_armed(policy, app, bot)
+    assert isinstance(later, dr.RestartDecision)
