@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import inspect
 from abc import ABC, abstractmethod
+from datetime import date, datetime
 
 from ..market_data.models import Bar, Direction
 from ..market_data.data_store import DataStore
@@ -30,6 +32,39 @@ def _constructor_param_names(cls) -> frozenset[str]:
     return frozenset(names)
 
 
+_UNSAVABLE = object()
+
+
+def _encode_state_value(value):
+    """JSON form of one strategy value, or ``_UNSAVABLE``."""
+    if isinstance(value, OrderSide):
+        return {"__enum__": "OrderSide", "value": value.value}
+    if isinstance(value, datetime):
+        return {"__datetime__": value.isoformat()}
+    if isinstance(value, date):
+        return {"__date__": value.isoformat()}
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return _UNSAVABLE
+
+
+def _decode_state_value(value):
+    """The inverse of ``_encode_state_value``. Junk is ``_UNSAVABLE``."""
+    try:
+        if isinstance(value, dict):
+            if value.get("__enum__") == "OrderSide":
+                return OrderSide(value.get("value"))
+            if "__datetime__" in value:
+                return datetime.fromisoformat(value["__datetime__"])
+            if "__date__" in value:
+                return date.fromisoformat(value["__date__"])
+    except (ValueError, TypeError):
+        return _UNSAVABLE
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return _UNSAVABLE
+
+
 class BacktestStrategy(ABC):
     """Strategy interface for the backtesting engine.
 
@@ -51,8 +86,9 @@ class BacktestStrategy(ABC):
 
     # Runtime fields persisted across a restart. A subclass that sets
     # STATE_FIELDS persists only those names. Empty STATE_FIELDS falls
-    # back to IMPLICIT_STATE_FIELDS so a class that latches ``stop_points``
-    # on entry keeps that distance across a mid-position restart.
+    # back to IMPLICIT_STATE_FIELDS plus every value that changed since
+    # ``note_built``, so a class that keeps its own stop still has it
+    # after a mid-position restart (#418, #549).
     # Constructor knobs (``slow``, ``atr_stop_mult``, ``sl_offset``,
     # ``cooldown_bars``) stay out unless a subclass names them in
     # STATE_FIELDS, and even then ``restore_state`` refuses a constructor
@@ -63,6 +99,41 @@ class BacktestStrategy(ABC):
     def _effective_state_fields(self) -> tuple[str, ...]:
         """Declared ``STATE_FIELDS``, or ``IMPLICIT_STATE_FIELDS`` when none."""
         return self.STATE_FIELDS if self.STATE_FIELDS else self.IMPLICIT_STATE_FIELDS
+
+    def note_built(self) -> None:
+        """Remember the values as built. The live runner calls this once,
+        before the first bar, so ``get_state`` can tell what changed since."""
+        built = {}
+        for name, value in vars(self).items():
+            if name == "_built":
+                continue
+            try:
+                built[name] = copy.deepcopy(value)
+            except Exception:
+                built[name] = _UNSAVABLE  # never equal: counts as changed
+        self._built = built
+
+    def _changed_names(self) -> tuple[str, ...]:
+        """Values that changed since ``note_built``, or none of them.
+
+        One value that cannot be saved keeps all of them out: a strategy
+        must not resume with half of its values.
+        """
+        built = self.__dict__.get("_built")
+        if built is None:
+            return ()
+        blocked = _constructor_param_names(type(self))
+        names = []
+        for name, value in vars(self).items():
+            if name == "_built" or name in blocked:
+                continue
+            if (name in built and type(built[name]) is type(value)
+                    and built[name] == value):
+                continue
+            if _encode_state_value(value) is _UNSAVABLE:
+                return ()
+            names.append(name)
+        return tuple(names)
 
     @abstractmethod
     def on_bar(self, bar: Bar, data_store: DataStore, broker: BrokerContext) -> None:
@@ -89,18 +160,20 @@ class BacktestStrategy(ABC):
         """JSON-serializable runtime state for the effective field names.
 
         ``OrderSide`` values are encoded as ``{"__enum__": "OrderSide",
-        "value": ...}``. Constructor parameters are omitted. With empty
-        ``STATE_FIELDS``, only ``IMPLICIT_STATE_FIELDS`` are considered.
+        "value": ...}``, dates as ``{"__date__": ...}``. Constructor
+        parameters are omitted. With empty ``STATE_FIELDS``, the
+        ``IMPLICIT_STATE_FIELDS`` and the changed values are considered.
         """
         blocked = _constructor_param_names(type(self))
+        names = self._effective_state_fields()
+        if not self.STATE_FIELDS:
+            names = (*names, *self._changed_names())
         out: dict = {}
-        for name in self._effective_state_fields():
+        for name in names:
             if name in blocked or not hasattr(self, name):
                 continue
-            value = getattr(self, name)
-            if isinstance(value, OrderSide):
-                out[name] = {"__enum__": "OrderSide", "value": value.value}
-            elif value is None or isinstance(value, (bool, int, float, str)):
+            value = _encode_state_value(getattr(self, name))
+            if value is not _UNSAVABLE:
                 out[name] = value
         return out
 
@@ -108,21 +181,21 @@ class BacktestStrategy(ABC):
         """Set the effective state fields from ``get_state``.
 
         Every other key is ignored. A constructor parameter is never set,
-        even when it is listed in ``STATE_FIELDS``.
+        even when it is listed in ``STATE_FIELDS``. Without
+        ``STATE_FIELDS``, an instance that went through ``note_built``
+        takes every saved value: the caller has checked the class.
         """
         if not isinstance(state, dict):
             return
         allowed = set(self._effective_state_fields())
-        blocked = _constructor_param_names(type(self))
+        if not self.STATE_FIELDS and self.__dict__.get("_built") is not None:
+            allowed.update(state)
+        blocked = _constructor_param_names(type(self)) | {"_built"}
         for name, value in state.items():
             if name not in allowed or name in blocked:
                 continue
-            if isinstance(value, dict) and value.get("__enum__") == "OrderSide":
-                try:
-                    setattr(self, name, OrderSide(value.get("value")))
-                except (ValueError, TypeError):
-                    continue
-            elif value is None or isinstance(value, (bool, int, float, str)):
+            value = _decode_state_value(value)
+            if value is not _UNSAVABLE:
                 setattr(self, name, value)
 
 
