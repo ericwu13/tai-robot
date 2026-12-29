@@ -924,7 +924,7 @@ const I18N = {
     "rb.no_log": "找不到 net_orders.jsonl，無法列出委託",
     "rb.more": "顯示較早的 {p0} 筆",
     "rb.less": "收起較早的",
-    "rb.legend": "主表每列是一筆已平倉的帳戶來回（從空手到再空手，或反手平掉前一段）。未平倉的段落不列，其部分平倉損益等整段結束才計入。毛額＝（出場−進場）×方向×口數×點值；淨額再扣手續費與期交稅。缺價不估價、不計入合計。",
+    "rb.legend": "主表每列是一筆已平倉的 sleeve 實單，策略只標該 sleeve。價格來自該筆自己的進出場委託成交；對不到成交的一邊標未歸屬，不估價。帳戶來回合計維持不變；橋接＝該時段或當日的帳戶淨額減策略列淨額合計。毛額＝（出場−進場）×方向×口數×點值；淨額再扣手續費與期交稅。",
     "rb.ambiguous": "找到多個 portfolio_state.json，無法判斷哪個是實單帳本",
     "rb.entry_time": "進場時間",
     "rb.entry_px": "進場價",
@@ -939,6 +939,9 @@ const I18N = {
     "rb.loss_trip": "負",
     "rb.flat_trip": "平",
     "rb.missing_px": "缺價",
+    "rb.unattributed": "未歸屬",
+    "rb.bridge": "橋接 {p0}（帳戶淨額 {p1} − 策略列 {p2}）",
+    "rb.bridge_day": "當日橋接 {p0}（帳戶淨額 {p1} − 策略列 {p2}）",
     "rb.day": "時段",
     "rb.trades": "筆數",
     "rb.wins": "勝",
@@ -1605,7 +1608,7 @@ const I18N = {
     "rb.no_log": "net_orders.jsonl not found; orders cannot be listed",
     "rb.more": "Show {p0} earlier",
     "rb.less": "Hide earlier",
-    "rb.legend": "Each main row is one completed account round trip (flat to flat, or a flip that closes the prior trip). An open episode has no row; partial realized P&L on it is counted only after the net is flat again. Gross = (exit − entry) × side × lots × point value. Net also subtracts the fee and the transaction tax. A missing price is not guessed and is left out of totals.",
+    "rb.legend": "Each main row is one closed real sleeve trade, labelled with that sleeve only. Prices come from the broker fills on that trade's own entry and exit orders; a side with no matched fill is unattributed and is not guessed. Account episode totals stay as they are; the bridge is that session or trading day's account net minus the sum of strategy-row nets. Gross = (exit − entry) × side × lots × point value. Net also subtracts the fee and the transaction tax.",
     "rb.ambiguous": "More than one portfolio_state.json found; the real book cannot be chosen",
     "rb.entry_time": "Entry time",
     "rb.entry_px": "Entry",
@@ -1620,6 +1623,9 @@ const I18N = {
     "rb.loss_trip": "Loss",
     "rb.flat_trip": "Flat",
     "rb.missing_px": "No price",
+    "rb.unattributed": "Unattributed",
+    "rb.bridge": "Bridge {p0} (account net {p1} − strategy rows {p2})",
+    "rb.bridge_day": "Trading-day bridge {p0} (account net {p1} − strategy rows {p2})",
     "rb.day": "Sessions",
     "rb.trades": "Trades",
     "rb.wins": "Wins",
@@ -3649,7 +3655,9 @@ const App = {
     const currentName = dayName(b.current_night, currentDay, now);
     if ($("rb-range-today")) $("rb-range-today").textContent = currentName;
     const allTrips = b.trips || [];
-    const trips = allTrips.filter((r) => dayInBookRange(r.trading_day, currentDay, this.bookRange));
+    const hasSleeve = Array.isArray(b.sleeve_trips);
+    const allLedger = hasSleeve ? b.sleeve_trips : allTrips;
+    const trips = allLedger.filter((r) => dayInBookRange(r.trading_day, currentDay, this.bookRange));
     const period = b.period || {};
     const rangeSum = this.bookRange === "all" ? period : summarizeBookTrips(trips);
     const sumBits = [];
@@ -3669,9 +3677,22 @@ const App = {
       period.missing ? el("span", { class: "sub" }, t("rb.excluded", {p0: period.missing})) : null,
       period.estimated ? el("span", { class: "sub" }, t("rb.estimated_n", {p0: period.estimated})) : null,
     );
+    const bridge = b.bridge || {};
+    if (bridge.session) {
+      sumBits.push(el("span", { class: "sub" }, t("rb.bridge", {
+        p0: signedText(bridge.session.bridge_net),
+        p1: signedText(bridge.session.account_net),
+        p2: signedText(bridge.session.strategy_net)})));
+    }
+    if (bridge.trading_day) {
+      sumBits.push(el("span", { class: "sub" }, t("rb.bridge_day", {
+        p0: signedText(bridge.trading_day.bridge_net),
+        p1: signedText(bridge.trading_day.account_net),
+        p2: signedText(bridge.trading_day.strategy_net)})));
+    }
     $("rb-sum").replaceChildren(...sumBits.filter(Boolean));
     $("rb-legend").textContent = t("rb.legend");
-    if (!allTrips.length) {
+    if (!allLedger.length) {
       const periodHasTrips = (period.trips || period.trades || 0) > 0;
       tripsBody.replaceChildren(el("tr", null, el("td", { colspan: "10", class: "empty" },
         periodHasTrips ? t("rb.no_trips_range")
@@ -3684,7 +3705,7 @@ const App = {
     }
     const tripsMore = $("rb-trips-more");
     if (tripsMore) {
-      const showMore = this.bookRange === "all" && !!b.has_more;
+      const showMore = !hasSleeve && this.bookRange === "all" && !!b.has_more;
       tripsMore.hidden = !showMore;
       tripsMore.disabled = !!this._loadingMoreBook;
       tripsMore.textContent = t("rb.trips_more");
@@ -3714,10 +3735,12 @@ const App = {
   },
 
   tripRow(r) {
+    const blank = r.unattributed ? t("rb.unattributed") : t("rb.missing_px");
     const px = (v, missing, est) => missing || v == null
-      ? el("span", { class: "muted" }, t("rb.missing_px"))
+      ? el("span", { class: "muted" }, blank)
       : el("span", null, fmtInt(Math.round(Number(v))), est ? el("span", { class: "sub" }, " " + t("rb.est")) : null);
-    const result = r.missing ? t("rb.missing_px")
+    const result = r.unattributed ? t("rb.unattributed")
+      : r.missing ? t("rb.missing_px")
       : r.result === "win" ? t("rb.win") : r.result === "loss" ? t("rb.loss_trip")
       : r.result === "flat" ? t("rb.flat_trip") : "—";
     const side = r.side === "LONG" ? t("side.long") : r.side === "SHORT" ? t("side.short") : "—";
@@ -3728,8 +3751,8 @@ const App = {
       td(t("rb.exit_px"), px(r.exit_price, r.missing && r.exit_price == null, r.estimated), "num"),
       td(t("rb.trip_side"), el("span", { class: r.side === "LONG" ? "up" : r.side === "SHORT" ? "down" : "" }, side)),
       td(t("rb.qty"), String(r.lots || 0), "num"),
-      td(t("rb.gross"), r.missing ? el("span", { class: "muted" }, t("rb.missing_px")) : money(r.gross_pnl), "num"),
-      td(t("rb.net_est"), r.missing ? el("span", { class: "muted" }, t("rb.missing_px")) : money(r.net_pnl), "num"),
+      td(t("rb.gross"), r.missing ? el("span", { class: "muted" }, blank) : money(r.gross_pnl), "num"),
+      td(t("rb.net_est"), r.missing ? el("span", { class: "muted" }, blank) : money(r.net_pnl), "num"),
       td(t("rb.result"), el("span", null, result, r.estimated ? el("span", { class: "sub" }, " " + t("rb.est")) : null)),
       td(t("rb.strategy"), el("span", { class: "sub trunc", title: r.strategy || "" }, r.strategy || "—")),
     );
