@@ -2517,16 +2517,65 @@ def test_flat_operator_restart_does_not_consume_the_one_automatic_restart(tmp_pa
     saved = dr.save_auto_restart(
         bot, SESSION, old_pid=1, at=clock.stamp(), operator=True)
     assert saved["count"] == 0
+    status, count, _at = dr.read_restart_budget(bot, SESSION)
+    assert status == "ok" and count == 0
 
-    clock.advance(299.0)
-    soon = _observe_armed(policy, app, bot)
-    assert isinstance(soon, dr.AlertOnly)
-    assert soon.reason == "restart_spacing"
+    first = _observe_armed(policy, app, bot)
+    assert isinstance(first, dr.RestartDecision)
+    assert first.session_key == SESSION
+    auto = dr.save_auto_restart(bot, SESSION, old_pid=2, at=clock.stamp())
+    assert auto["count"] == 1
 
-    clock.advance(1.0)
-    later = _observe_armed(policy, app, bot)
-    assert isinstance(later, dr.RestartDecision)
-    assert later.session_key == SESSION
+    second = _observe_armed(policy, app, bot)
+    assert isinstance(second, dr.AlertOnly)
+    assert second.reason == "already_restarted"
+
+
+def test_flat_operator_marker_does_not_fail_close_auth_expired(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=clock.now, size=0, mode="auto")
+    app._auth_expired = True
+    app._auth_expired_code = 507
+    app._link_host = SimpleNamespace(snapshot=lambda: {"degraded": False})
+    bot = str(tmp_path)
+    saved = dr.save_auto_restart(
+        bot, SESSION, old_pid=1, at=clock.stamp(), operator=True)
+    assert saved["count"] == 0
+
+    decision = policy.observe_app(app, bot_dir=bot)
+    assert isinstance(decision, dr.RestartDecision)
+    assert decision.reason == "auth_expired_507"
+    assert dr.auth_restart_refused(decision) is False
+
+
+def test_legacy_marker_flat_is_already_restarted(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=0.0, size=0)
+    bot = str(tmp_path)
+    with open(dr.auto_restart_path(bot), "w", encoding="utf-8") as fh:
+        json.dump({
+            "session_key": SESSION,
+            "at": clock.stamp(),
+            "old_pid": 9,
+            "pending_notify": False,
+        }, fh)
+    status, count, _at = dr.read_restart_budget(bot, SESSION)
+    assert status == "ok" and count == 1
+    out = _observe_armed(policy, app, bot)
+    assert isinstance(out, dr.AlertOnly)
+    assert out.reason == "already_restarted"
+
+    with open(dr.auto_restart_path(bot), "w", encoding="utf-8") as fh:
+        fh.write("{not-json")
+    garbled_status, _garbled_count, _garbled_at = dr.read_restart_budget(
+        bot, SESSION)
+    assert garbled_status == "capped"
+    policy._alerted.clear()
+    garbled = _observe_armed(policy, app, bot)
+    assert isinstance(garbled, dr.AlertOnly)
+    assert garbled.reason == "already_restarted"
 
 
 def test_operator_restart_records_time_without_consuming_holding_budget(tmp_path):

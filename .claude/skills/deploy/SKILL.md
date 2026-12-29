@@ -138,7 +138,7 @@ tell the user to press 停止 in that window. After a clean stop the lock is
 gone, `session.json` `saved_at` is fresh, and a daily report was written.
 
 **Restart** = `stop --wait 120` → verify lock gone → `deploy … --detach`
-(resume is automatic; apply gate 1 to the mode).
+(resume is automatic; apply gate 1). To keep the position: `restart-keep --symbol <sym> --bot <name>`.
 
 ### Over ssh (Steven)
 
@@ -210,7 +210,7 @@ pattern (`--resume`); read its mode first (gate 1).
 - Stop: a `STOP` file in `data\portfolio_state`. It flattens the book
   first, EXCEPT while halted (it sends nothing) or when the flatten is not
   confirmed by the fill timeout: then it exits with the book open and a
-  priority alert. Always read OpenInterest after a STOP. Keep-position restart is `restart-keep --config portfolio.yaml` (`RESTART`, never STOP).
+  priority alert. Always read OpenInterest after a STOP. Keep-position restart is `restart-keep --config <root>\portfolio.yaml` (`RESTART`, never STOP).
 - Before an upgrade or rollback start, run
   `<root>\launch\preflight.py <root>\portfolio.yaml` with CWD `<root>\src`:
   it passes only when flat, not halted, and every sleeve session matches
