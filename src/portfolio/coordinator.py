@@ -466,6 +466,10 @@ class PortfolioCoordinator:
         self._exec_events = None
         self._record_quote: dict[str, Any] | None = None
         self._exec_send_meta: tuple | None = None
+        # Latest position-log fill waiting for one OpenInterest answer.
+        self._position_log_latest: dict[str, Any] | None = None
+        self._position_log_net_answered: bool = True
+        self._position_log_net_fail_logged: bool = False
 
     def _label_sleeve_modes(self) -> None:
         """``auto`` on the records of each enabled real sleeve of an auto
@@ -2695,6 +2699,51 @@ class PortfolioCoordinator:
         if seq not in parts and len(parts) >= 256:
             parts.pop(next(iter(parts)))
         parts[seq] = seen
+        # A newer fill overtakes any still-unanswered older fill.
+        self._position_log_latest = dict(rec)
+        self._position_log_net_answered = False
+
+    def answer_position_log_net(self, net: int, moment: datetime | None = None) -> None:
+        """Append one NET_UPDATE for the newest unanswered fill. Never read back.
+
+        The fill line itself is left byte for byte. A later fill that
+        arrived first leaves the older line unanswered. A second call
+        after the answer writes nothing.
+        """
+        latest = getattr(self, "_position_log_latest", None)
+        if not latest or getattr(self, "_position_log_net_answered", True):
+            return
+        stamp = moment if moment is not None else _now_tpe(None)
+        rec = {
+            "event": "NET_UPDATE",
+            "ts": stamp.isoformat(timespec="seconds"),
+            "bot_id": latest.get("bot_id", ""),
+            "account": "",
+            "product": latest.get("product", ""),
+            "order_seq": latest.get("order_seq", ""),
+            "side": latest.get("side", ""),
+            "qty": latest.get("qty", 0),
+            "fill_price": latest.get("fill_price"),
+            "price_source": latest.get("price_source", ""),
+            "action": latest.get("action", ""),
+            "net_position_after": int(net),
+            "net_status": "answered",
+            "bot_position_after": latest.get("bot_position_after"),
+        }
+        path = self.state_dir / "position_log.jsonl"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+        except Exception as exc:
+            if not getattr(self, "_position_log_net_fail_logged", False):
+                self._position_log_net_fail_logged = True
+                logger.warning(
+                    "[PORTFOLIO] position log net failed: [%s] %s",
+                    type(exc).__name__, exc,
+                )
+            return
+        self._position_log_net_answered = True
 
     def _append_net_order_log(
         self,

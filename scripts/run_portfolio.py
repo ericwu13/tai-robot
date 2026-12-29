@@ -603,7 +603,27 @@ def apply_portfolio_account_replies(app, symbol: str, clock) -> None:
     if not getattr(app, "_portfolio_reconcile", False):
         return
     pending = coord._pending_order is not None
-    reconcile_fresh_open_interest(coord, monitor, symbol)
+    decided = reconcile_fresh_open_interest(coord, monitor, symbol)
+    if decided is True or decided is False:
+        # First accepted OpenInterest reply after the newest fill answers
+        # that fill only. Stale/rejected (None) writes nothing.
+        try:
+            from src.live.account_monitor import FUTURES_OI_MARKET
+            oi_net = monitor.get_signed_position(
+                portfolio_order_prefix(symbol), market=FUTURES_OI_MARKET)
+            coord._guarded(
+                "position log net",
+                coord.answer_position_log_net,
+                int(oi_net),
+                clock(),
+            )
+        except Exception as exc:
+            if not getattr(coord, "_position_log_net_fail_logged", False):
+                coord._position_log_net_fail_logged = True
+                logger.warning(
+                    "[PORTFOLIO] position log net failed: [%s] %s",
+                    type(exc).__name__, exc,
+                )
     if release_portfolio_fill_wait(coord, app._portfolio_fill_poller, was_pending=pending):
         app._cancel_portfolio_fill_poll()
 
