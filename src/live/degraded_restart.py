@@ -1,4 +1,4 @@
-"""One headless restart per open session when the quote link is a zombie.
+"""Headless restart when the quote link is a zombie.
 
 A bot is restarted only while its session is open, with more than
 ``MIN_MINUTES_LEFT_FOR_RESTART`` minutes left before the close, ``DEGRADED``,
@@ -8,8 +8,16 @@ and with no fresh quote tick for ``restart_after_s`` (default 300s). An
 can flatten. A flat book still skips the window. The
 fresh-tick clock is ``BacktestApp._last_fresh_tick_at`` (wall clock), never
 the watchdog's ``last_tick_time``. A fill in flight defers the restart and
-does not consume the once-per-session budget. ``semi_auto`` alerts once
+does not consume the session budget. ``semi_auto`` alerts once
 and is not restarted.
+
+A flat book keeps one automatic restart per session. While a position is
+open, up to ``MAX_HOLDING_AUTO_RESTARTS`` automatic restarts may run in
+the same session, each at least ``RESTART_SPACING_S`` after the previous
+restart's recorded time, and each keeps the position. An operator
+``restart-keep`` uses the same resume handoff, does not consume that
+budget, and still records its time so the spacing applies to the next
+automatic restart.
 
 The budget lives in ``{bot_dir}/auto_restart.json``. The relogin slot is
 an OS file lock under the deploy root so a crash cannot leave a holder.
@@ -39,6 +47,12 @@ _snapshot_error: str | None = None
 AUTO_RESTART_FILENAME = "auto_restart.json"
 RELOGIN_SLOT_NAME = ".relogin.slot"
 DEFAULT_RESTART_AFTER_S = 300.0
+MAX_HOLDING_AUTO_RESTARTS = 3
+RESTART_SPACING_S = 300.0
+OPERATOR_RESTART_COMMAND = (
+    "restart-keep (keeps the position; portfolio: "
+    "restart-keep --config portfolio.yaml)"
+)
 # One login slot for the whole fleet: 13 bots, 45s each.
 DEFAULT_RELOGIN_WAIT_S = 13 * 45
 PID_WAIT_S = 60.0
@@ -85,8 +99,12 @@ def auth_restart_refused(outcome) -> bool:
 
     ``Noop`` (market closed, waiting) and ``Defer`` (fill pending) are
     not refusals. Fail-close runs only for ``AlertOnly``.
+    ``restart_spacing`` is a wait, not a session refusal: the next poll
+    may restart once five minutes have passed.
     """
-    return isinstance(outcome, AlertOnly)
+    if not isinstance(outcome, AlertOnly):
+        return False
+    return outcome.reason != "restart_spacing"
 
 
 def _taipei_now() -> datetime:
@@ -97,16 +115,91 @@ def auto_restart_path(bot_dir: str) -> str:
     return os.path.join(bot_dir, AUTO_RESTART_FILENAME)
 
 
+def _parse_marker_time(value) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_TZ_TAIPEI)
+    return parsed
+
+
+def _as_taipei(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=_TZ_TAIPEI)
+    return dt.astimezone(_TZ_TAIPEI)
+
+
+def read_restart_budget(bot_dir: str, session_key: str) -> tuple[str, int, str | None]:
+    """``(status, count, at)`` for ``session_key``.
+
+    ``none`` — no marker, or a readable marker for another session.
+    ``ok`` — current session, count and last-restart time are usable.
+    ``capped`` — the file exists but cannot be trusted; treat as the cap.
+    An old marker with only ``session_key`` / ``at`` counts as 1 at ``at``.
+    """
+    path = auto_restart_path(bot_dir)
+    if not os.path.isfile(path):
+        return "none", 0, None
+    data = load_auto_restart(bot_dir)
+    if not isinstance(data, dict):
+        return "capped", MAX_HOLDING_AUTO_RESTARTS, None
+    key = data.get("session_key")
+    if key != session_key:
+        if isinstance(key, str) and key:
+            return "none", 0, None
+        return "capped", MAX_HOLDING_AUTO_RESTARTS, None
+    at = data.get("at")
+    if _parse_marker_time(at) is None:
+        return "capped", MAX_HOLDING_AUTO_RESTARTS, None
+    if "count" not in data:
+        return "ok", 1, str(at)
+    raw = data.get("count")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return "capped", MAX_HOLDING_AUTO_RESTARTS, str(at)
+    return "ok", int(raw), str(at)
+
+
+def restart_count_for_alert(bot_dir: str, session_key: str) -> int:
+    status, count, _at = read_restart_budget(bot_dir, session_key)
+    if status == "none":
+        return 0
+    return int(count)
+
+
 def save_auto_restart(bot_dir: str, session_key: str, *,
                       old_pid: int | None = None,
                       pending_notify: bool = True,
-                      at: str | None = None) -> dict:
-    """Atomically write the once-per-session marker (``os.replace``)."""
+                      at: str | None = None,
+                      operator: bool = False) -> dict:
+    """Atomically write the session marker (``os.replace``).
+
+    An automatic restart increments ``count``. An operator ``restart-keep``
+    leaves ``count`` unchanged and only records ``at``.
+    """
+    status, prev_count, _prev_at = read_restart_budget(bot_dir, session_key)
+    if operator:
+        if status == "capped":
+            count = MAX_HOLDING_AUTO_RESTARTS
+        elif status == "ok":
+            count = prev_count
+        else:
+            count = 0
+    elif status == "ok":
+        count = prev_count + 1
+    elif status == "capped":
+        count = MAX_HOLDING_AUTO_RESTARTS
+    else:
+        count = 1
     payload = {
         "session_key": session_key,
         "at": at or _taipei_now().isoformat(timespec="seconds"),
         "old_pid": int(old_pid if old_pid is not None else os.getpid()),
         "pending_notify": bool(pending_notify),
+        "count": int(count),
     }
     os.makedirs(bot_dir, exist_ok=True)
     save_session(auto_restart_path(bot_dir), payload)
@@ -356,6 +449,48 @@ def _fill_is_pending(app) -> bool:
     return getattr(app, "_exit_fill_retry_ctx", None) is not None
 
 
+def holding_restart_block(bot_dir: str, session_key: str, now_dt: datetime,
+                          *, holding: bool) -> str:
+    """Empty when the session budget still allows an automatic restart."""
+    status, count, at = read_restart_budget(bot_dir, session_key)
+    if status == "none":
+        return ""
+    if not holding:
+        return "already_restarted"
+    if status == "capped" or count >= MAX_HOLDING_AUTO_RESTARTS:
+        return "restart_cap"
+    parsed = _parse_marker_time(at)
+    if parsed is None:
+        return "restart_cap"
+    elapsed = (_as_taipei(now_dt) - parsed).total_seconds()
+    if elapsed < RESTART_SPACING_S:
+        return "restart_spacing"
+    return ""
+
+
+def operator_restart_block(app, *, session_key, mins_left) -> str:
+    """Empty when an operator keep-position restart may proceed.
+
+    Same closed-session, fill-pending and semi_auto refusals as the
+    automatic path. Does not use the automatic restart budget.
+    """
+    if session_key is None or mins_left is None or mins_left <= 0:
+        return "market_closed"
+    auth_expired = bool(getattr(app, "_auth_expired", False))
+    if (not auth_expired
+            and mins_left <= MIN_MINUTES_LEFT_FOR_RESTART):
+        return "closed_or_near_close"
+    if (auth_expired and mins_left <= MIN_MINUTES_LEFT_FOR_RESTART
+            and not holding_open_position(app)):
+        return "near_close_flat"
+    if _fill_is_pending(app):
+        return "fill_pending"
+    mode = str(getattr(app, "_trading_mode", "") or "")
+    if mode != "paper" and mode != "auto":
+        return "semi_auto" if mode == "semi_auto" else "not_restartable"
+    return ""
+
+
 class DegradedRestartPolicy:
     """Injectable clock. ``degraded_open_since`` is the only timer."""
 
@@ -423,9 +558,12 @@ class DegradedRestartPolicy:
             # parser only accepts paper and auto, so this cannot escalate.
             reason = "semi_auto" if mode == "semi_auto" else "not_restartable"
             return self._alert_once(session_key, reason)
-        recorded = load_auto_restart(bot_dir)
-        if recorded is not None and recorded.get("session_key") == session_key:
-            return self._alert_once(session_key, "already_restarted")
+        blocked = holding_restart_block(
+            bot_dir, session_key, self._now_dt(),
+            holding=holding_open_position(app),
+        )
+        if blocked:
+            return self._alert_once(session_key, blocked)
         if (auth_expired and mins_left <= MIN_MINUTES_LEFT_FOR_RESTART
                 and not holding_open_position(app)):
             # Flat and inside the handoff window: refuse, do not wait.

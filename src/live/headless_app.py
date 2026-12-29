@@ -36,16 +36,18 @@ from src.backtest.report import export_trades_csv, format_report
 from src.live.deploy_request import DeployRequest
 from src.live.degraded_restart import (
     AlertOnly, Defer, DegradedRestartPolicy, RestartDecision,
-    auth_restart_refused, save_auto_restart,
+    auth_restart_refused, holding_open_position, operator_restart_block,
+    restart_count_for_alert, save_auto_restart,
 )
 from src.live.headless import (
     EXIT_BACKTEST_FAILED, EXIT_BOT_STOPPED, EXIT_DEPLOY_REFUSED, EXIT_LOGIN,
     EXIT_NO_COM, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE,
     HeadlessConfigError, HeadlessPolicy, apply_control_command,
-    build_deploy_request, clear_stop_file, cli_stdout_path, consume_control_file,
-    control_fingerprint, policy_from_args, quarantine_stale_control,
-    remove_headless_marker_if_ours, request_stop, resolve_strategy_name,
-    restart_command, spawn_detached, stop_requested, write_headless_marker,
+    build_deploy_request, clear_restart_keep, clear_stop_file, cli_stdout_path,
+    consume_control_file, control_fingerprint, policy_from_args,
+    quarantine_stale_control, remove_headless_marker_if_ours, request_stop,
+    resolve_strategy_name, restart_command, restart_keep_requested,
+    spawn_detached, stop_requested, write_headless_marker,
 )
 from src.live.live_runner import LiveRunner, arm_headless_file_guard
 from src.live import mode_request as mreq
@@ -284,6 +286,7 @@ class DeployDriver(_Driver):
 
     def _deploy(self) -> None:
         clear_stop_file(self.bot_dir)  # a stale STOP would stop us instantly
+        clear_restart_keep(self.bot_dir)
         # Quarantine before the runner starts. A failed rename is an
         # OSError inside quarantine_stale_control; it must not escape
         # after the bot is already trading.
@@ -375,6 +378,13 @@ class DeployDriver(_Driver):
             self.finish(EXIT_BOT_STOPPED, "bot stopped on its own — see the debug log")
             return
         try:
+            self._maybe_operator_restart()
+        except Exception as e:
+            rb._log(f"[HEADLESS] operator restart-keep failed: "
+                    f"[{type(e).__name__}] {e}")
+        if self.exit_code is not None:
+            return
+        try:
             self._maybe_degraded_restart()
         except Exception as e:
             rb._log(f"[HEADLESS] degraded-restart check failed: "
@@ -450,8 +460,62 @@ class DeployDriver(_Driver):
         rb._log(f"[HEADLESS] degraded-restart policy: {key[0]}/{reason} "
                 f"mode={getattr(self.app, '_trading_mode', '')}")
 
+    def _maybe_operator_restart(self) -> None:
+        """Honour a ``RESTART`` file with the same keep-position handoff."""
+        if self.exit_code is not None:
+            return
+        if not restart_keep_requested(self.bot_dir):
+            return
+        app = self.app
+        if getattr(app, "_live_runner", None) is None:
+            return
+        policy = self._restart_policy_or_new()
+        session_key = policy._session_for(policy._now_dt())
+        runner = getattr(app, "_live_runner", None)
+        watchdog = getattr(app, "_tick_watchdog", None)
+        order_symbol = None
+        if watchdog is not None and getattr(watchdog, "order_symbol", None):
+            order_symbol = watchdog.order_symbol
+        elif runner is not None:
+            order_symbol = getattr(runner, "symbol", None)
+        try:
+            mins_left = policy._minutes_left(order_symbol)
+        except TypeError:
+            mins_left = policy._minutes_left()
+        blocked = operator_restart_block(
+            app, session_key=session_key, mins_left=mins_left)
+        coord = getattr(app, "_portfolio_coord", None)
+        if not blocked and coord is not None:
+            if getattr(getattr(coord, "guard", None), "halted", False):
+                blocked = "halted"
+            elif (getattr(coord, "_pending_order", None) is not None
+                  or bool(getattr(getattr(coord, "guard", None),
+                                  "fill_pending", False))):
+                blocked = "fill_pending"
+        if blocked == "fill_pending":
+            rb._log("[HEADLESS] restart-keep deferred (fill_pending)")
+            return
+        if blocked:
+            clear_restart_keep(self.bot_dir)
+            rb._log(f"[HEADLESS] restart-keep refused ({blocked})")
+            self._alert_restart_skipped(
+                AlertOnly(str(session_key or ""), blocked))
+            return
+        halted = bool(
+            getattr(app, "_auth_expired_halted", False)
+            or getattr(getattr(app, "_trading_guard", None), "halted", False)
+        )
+        if halted:
+            clear_restart_keep(self.bot_dir)
+            rb._log("[HEADLESS] restart-keep refused (halted)")
+            self._alert_restart_skipped(AlertOnly(str(session_key), "halted"))
+            return
+        clear_restart_keep(self.bot_dir)
+        self._begin_degraded_restart(
+            RestartDecision(str(session_key), reason="operator_restart"))
+
     def _maybe_degraded_restart(self) -> None:
-        """One keep-position restart per open session, or one alert."""
+        """Keep-position restart on a quote-zombie, or one alert."""
         if self.exit_code is not None:
             return
         app = self.app
@@ -505,13 +569,22 @@ class DeployDriver(_Driver):
             old_pid=os.getpid(),
             keep_confirmed_real_position=keep,
         )
-        save_auto_restart(self.bot_dir, decision.session_key, old_pid=os.getpid())
+        save_auto_restart(
+            self.bot_dir, decision.session_key, old_pid=os.getpid(),
+            operator=getattr(decision, "reason", "") == "operator_restart",
+        )
         self._notify_restart_starting(decision, keep)
         _flush_discord(getattr(rb, "_discord", None))
         app._stop_live(keep_position=True)
         self._pending_restart_cmd = cmd
         reason = getattr(decision, "reason", "") or "degraded auto-restart"
-        self.finish(EXIT_OK, reason if reason == "auth_expired_507" else "degraded auto-restart")
+        if reason == "auth_expired_507":
+            finish_reason = reason
+        elif reason == "operator_restart":
+            finish_reason = "operator restart-keep"
+        else:
+            finish_reason = "degraded auto-restart"
+        self.finish(EXIT_OK, finish_reason)
 
     def _reopen_unfilled_real_exit(self) -> None:
         """Put back a sim close whose real exit order was never accepted."""
@@ -569,6 +642,9 @@ class DeployDriver(_Driver):
                 position_kept=self._position_kept_text(keep),
                 old_pid=os.getpid(),
                 strategy=self._strategy_label(),
+                holding=holding_open_position(app),
+                restart_count=restart_count_for_alert(
+                    self.bot_dir, decision.session_key),
             )
         except Exception as exc:
             rb._log(f"[HEADLESS] restart-starting alert failed: "
@@ -590,6 +666,9 @@ class DeployDriver(_Driver):
                 session_key=outcome.session_key,
                 mode=mode,
                 reason=outcome.reason,
+                holding=holding_open_position(app),
+                restart_count=restart_count_for_alert(
+                    self.bot_dir, outcome.session_key),
             )
         except Exception as exc:
             rb._log(f"[HEADLESS] restart-skipped alert failed: "

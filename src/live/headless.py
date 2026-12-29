@@ -36,11 +36,12 @@ HEADLESS_MODES = ("paper", "auto")
 # or any other first token stays on the GUI (run_backtest.main). Keep this
 # in lockstep with build_parser's subparsers — tests assert equality.
 CLI_COMMANDS = frozenset({
-    "deploy", "stop", "list", "status", "strategies", "backtest",
+    "deploy", "stop", "restart-keep", "list", "status", "strategies", "backtest",
     "evolve-portfolio", "scorecard",
 })
 
 STOP_FILENAME = "STOP"
+RESTART_KEEP_FILENAME = "RESTART"
 CONTROL_FILENAME = "CONTROL"
 CONTROL_ACK_FILENAME = "CONTROL.ack"
 CONTROL_STALE_FILENAME = "CONTROL.stale"
@@ -202,6 +203,34 @@ def request_stop(bot_dir: str, reason: str = "cli stop") -> str:
 def clear_stop_file(bot_dir: str) -> None:
     try:
         os.remove(stop_file_path(bot_dir))
+    except OSError:
+        pass
+
+
+def restart_keep_path(bot_dir: str) -> str:
+    return os.path.join(bot_dir, RESTART_KEEP_FILENAME)
+
+
+def restart_keep_requested(bot_dir: str) -> bool:
+    return os.path.isfile(restart_keep_path(bot_dir))
+
+
+def request_restart_keep(bot_dir: str, reason: str = "cli restart-keep") -> str:
+    """Ask the running process to restart and keep the position.
+
+    Writes ``RESTART``, never ``STOP``. Portfolio STOP flattens first;
+    this file does not.
+    """
+    os.makedirs(bot_dir, exist_ok=True)
+    path = restart_keep_path(bot_dir)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"{datetime.now().isoformat(timespec='seconds')} {reason}\n")
+    return path
+
+
+def clear_restart_keep(bot_dir: str) -> None:
+    try:
+        os.remove(restart_keep_path(bot_dir))
     except OSError:
         pass
 
@@ -1034,6 +1063,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--bot", required=True)
     s.add_argument("--wait", type=int, default=0,
                    help="seconds to wait for the lock to clear")
+
+    rk = sub.add_parser(
+        "restart-keep",
+        help="restart a live bot or the portfolio and keep the open position",
+        epilog=("Writes a RESTART file. The running process uses the same "
+                "resume handoff as the quote-zombie restart. Does not write "
+                "STOP and does not flatten. Refused when the session is "
+                "closed, a fill is pending, or the mode is semi_auto."),
+    )
+    rk.add_argument("--symbol", default="", help="with --bot: a headless bot")
+    rk.add_argument("--bot", default="", help="with --symbol: a headless bot")
+    rk.add_argument("--config", default="",
+                    help="portfolio.yaml; writes RESTART in its state_dir")
 
     ls = sub.add_parser("list", help="list bot directories and their state")
     ls.add_argument("--symbol", default=None)

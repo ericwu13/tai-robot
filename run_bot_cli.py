@@ -10,6 +10,8 @@ Examples (source / oreopie):
   python run_bot_cli.py deploy --symbol TMF00 --bot regime1 --regime \\
       --long-strategy "H4 Bollinger Long" --short-strategy "AI: SomeShort" --news
   python run_bot_cli.py stop --symbol TMF00 --bot night1 --wait 60
+  python run_bot_cli.py restart-keep --symbol TMF00 --bot night1
+  python run_bot_cli.py restart-keep --config ../portfolio.yaml
   python run_bot_cli.py list
   python run_bot_cli.py status --symbol TMF00 --bot night1 --json
   python run_bot_cli.py backtest --symbol TX00 --strategy "1m SMA" --start 20260101 --end 20260301
@@ -55,8 +57,8 @@ for _path in (project_root(), bundle_root()):
 from src.live.headless import (  # noqa: E402
     EXIT_BOT_STOPPED, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE, HeadlessConfigError,
     bot_info, bots_as_json, build_parser, child_command, cli_stdout_path,
-    format_bot_table, list_bots, parse_yyyymmdd, request_stop, spawn_detached,
-    tail_lines, wait_for_ready,
+    format_bot_table, list_bots, parse_yyyymmdd, request_restart_keep,
+    request_stop, spawn_detached, tail_lines, wait_for_ready,
 )
 
 
@@ -81,6 +83,33 @@ def cmd_status(args) -> int:
     else:
         print(format_bot_table([info]))
         print(f"dir: {info.bot_dir}")
+    return EXIT_OK
+
+
+def cmd_restart_keep(args) -> int:
+    """Write RESTART so the live process resumes and keeps the position."""
+    config = str(getattr(args, "config", "") or "")
+    symbol = str(getattr(args, "symbol", "") or "")
+    bot = str(getattr(args, "bot", "") or "")
+    if config:
+        from src.portfolio.config_loader import load_portfolio_config
+        _risk, _specs, _regime, opts = load_portfolio_config(config)
+        state_dir = str(opts["state_dir"])
+        path = request_restart_keep(state_dir, "cli restart-keep portfolio")
+        print(f"restart-keep requested for portfolio: {path}")
+        print("keeps the open position; does not write STOP and does not flatten")
+        return EXIT_OK
+    if not symbol or not bot:
+        print("error: restart-keep needs --symbol and --bot, or --config",
+              file=sys.stderr)
+        return EXIT_USAGE
+    info = bot_info(_base_dir(), symbol, bot)
+    if not info.running:
+        print(f"{symbol}_{bot} is not running (no live .lock)")
+        return EXIT_USAGE
+    path = request_restart_keep(info.bot_dir)
+    print(f"restart-keep requested for {symbol}_{bot} (PID {info.pid}): {path}")
+    print("keeps the open position; does not write STOP and does not flatten")
     return EXIT_OK
 
 
@@ -190,6 +219,7 @@ def cmd_backtest(args) -> int:
 COMMANDS = {
     "deploy": cmd_deploy,
     "stop": cmd_stop,
+    "restart-keep": cmd_restart_keep,
     "list": cmd_list,
     "status": cmd_status,
     "strategies": cmd_strategies,

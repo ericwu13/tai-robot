@@ -210,7 +210,7 @@ pattern (`--resume`); read its mode first (gate 1).
 - Stop: a `STOP` file in `data\portfolio_state`. It flattens the book
   first, EXCEPT while halted (it sends nothing) or when the flatten is not
   confirmed by the fill timeout: then it exits with the book open and a
-  priority alert. Always read OpenInterest after a STOP.
+  priority alert. Always read OpenInterest after a STOP. Keep-position restart is `restart-keep --config portfolio.yaml` (`RESTART`, never STOP).
 - Before an upgrade or rollback start, run
   `<root>\launch\preflight.py <root>\portfolio.yaml` with CWD `<root>\src`:
   it passes only when flat, not halted, and every sleeve session matches

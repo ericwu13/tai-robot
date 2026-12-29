@@ -653,16 +653,25 @@ class DiscordNotifier:
 
     def degraded_restart_starting(self, *, bot: str, session_key: str,
                                   mode: str, position_kept: str, old_pid: int,
-                                  strategy: str = "") -> None:
+                                  strategy: str = "", holding: bool = False,
+                                  restart_count: int | None = None) -> None:
         """Headless quote-zombie restart is about to stop this process."""
         strat = f"\n策略 Strategy: `{strategy}`" if strategy else ""
+        held = ""
+        if holding:
+            from src.live.degraded_restart import OPERATOR_RESTART_COMMAND
+            count = "?" if restart_count is None else int(restart_count)
+            held = (
+                f"\n有部位、無停損 | 本時段重啟 {count} 次 | "
+                f"{OPERATOR_RESTART_COMMAND}"
+            )
         self._send(
             f"{self._header()}\n"
             f"🔁 **報價僵死，準備重啟 Quote zombie — restarting**\n"
             f"機器人 Bot: `{bot}` | 時段 Session: `{session_key}` | "
             f"模式 Mode: {mode}\n"
             f"持倉 Position kept: {position_kept} | 舊行程 old pid: {old_pid}"
-            f"{strat}",
+            f"{strat}{held}",
             priority=True,
         )
 
@@ -677,23 +686,38 @@ class DiscordNotifier:
         )
 
     def degraded_restart_skipped(self, *, bot: str, session_key: str,
-                                 mode: str, reason: str) -> None:
+                                 mode: str, reason: str, holding: bool = False,
+                                 restart_count: int | None = None) -> None:
         """DEGRADED long enough, but this session will not restart again."""
+        from src.live.degraded_restart import OPERATOR_RESTART_COMMAND
         if reason == "semi_auto":
             why = ("半自動不自動重啟，模式維持 semi_auto。請停止後 "
                    "--resume 重新部署。semi_auto does not auto-restart.")
         elif reason == "already_restarted":
             why = ("本時段已自動重啟過，只通知不再重啟。Already restarted "
                    "this session — alert only.")
+        elif reason == "restart_cap":
+            why = ("本時段自動重啟次數已滿，只通知不再重啟。Restart cap "
+                   "reached this session — alert only.")
+        elif reason == "restart_spacing":
+            why = ("距上次重啟未滿 5 分鐘，只通知暫不重啟。Less than 5 "
+                   "minutes since the previous restart — alert only.")
         else:
             why = ("此模式不自動重啟。This mode is not auto-restarted; "
-                   "stop and redeploy --resume.")
+                   f"{OPERATOR_RESTART_COMMAND}.")
+        held = ""
+        if holding:
+            count = "?" if restart_count is None else int(restart_count)
+            held = (
+                f"\n有部位、無停損 | 本時段重啟 {count} 次 | "
+                f"{OPERATOR_RESTART_COMMAND}"
+            )
         self._send(
             f"{self._header()}\n"
             f"⚠️ **報價僵死，不重啟 Quote zombie — not restarting**\n"
             f"機器人 Bot: `{bot}` | 時段 Session: `{session_key}` | "
             f"模式 Mode: {mode}\n"
-            f"{why}",
+            f"{why}{held}",
             priority=True,
         )
 

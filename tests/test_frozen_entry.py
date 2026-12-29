@@ -19,8 +19,8 @@ from src.live import headless as hl
 from src import paths
 
 REPO = Path(__file__).resolve().parent.parent
-CLI_COMMANDS = ("deploy", "stop", "list", "status", "strategies", "backtest",
-                "evolve-portfolio", "scorecard")
+CLI_COMMANDS = ("deploy", "stop", "restart-keep", "list", "status", "strategies",
+                "backtest", "evolve-portfolio", "scorecard")
 
 
 # ── route_argv ───────────────────────────────────────────────────────

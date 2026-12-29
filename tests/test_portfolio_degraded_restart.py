@@ -21,6 +21,7 @@ from src.portfolio.coordinator import PortfolioCoordinator
 from src.portfolio.models import PortfolioRiskConfig, SleeveSpec
 from src.portfolio.restart import (
     maybe_portfolio_degraded_restart,
+    maybe_portfolio_operator_restart,
     observe_portfolio,
     on_portfolio_ticks_live,
     portfolio_restart_command,
@@ -181,7 +182,8 @@ def test_halted_and_already_restarted_alert_and_do_not_spawn(tmp_path, monkeypat
     assert sent == []
     assert discord.started == []
     assert discord.skipped == [{
-        "bot": "portfolio", "session_key": SESSION, "mode": "auto", "reason": "halted",
+        "bot": "portfolio", "session_key": SESSION, "mode": "auto",
+        "reason": "halted", "holding": False, "restart_count": 0,
     }]
     assert not os.path.exists(dr.auto_restart_path(str(coord.state_dir)))
 
@@ -201,7 +203,7 @@ def test_halted_and_already_restarted_alert_and_do_not_spawn(tmp_path, monkeypat
     assert discord.started == []
     assert discord.skipped == [{
         "bot": "portfolio", "session_key": SESSION, "mode": "auto",
-        "reason": "already_restarted",
+        "reason": "already_restarted", "holding": False, "restart_count": 1,
     }]
     assert load_session(dr.auto_restart_path(str(coord.state_dir)))["session_key"] == SESSION
     coord.stop_all(keep_position=True)
@@ -485,3 +487,77 @@ def test_hidden_restart_flags_parse(capsys):
     assert "--wait-for-pid" not in help_text
     assert "--relogin-stagger" not in help_text
     assert "--resume" not in help_text
+
+
+def test_portfolio_restart_keep_keeps_position_and_never_writes_stop(
+        tmp_path, monkeypatch):
+    from src.live.headless import request_restart_keep, stop_file_path
+
+    sent = []
+    coord, runner = _coord(tmp_path, lambda intent: sent.append(intent) or "SEQ")
+    coord.start_all()
+    coord.current_real_net_qty = 1
+    runner.broker.position_size = 1
+    app = _app("auto")
+    policy = _Clock().policy()
+    app._restart_policy = policy
+    driver = _driver()
+    discord = _Discord()
+    monkeypatch.setattr(rb, "_discord", discord)
+    request_restart_keep(str(coord.state_dir))
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert sent == []
+    assert driver.exit_code == EXIT_OK
+    assert app._pending_restart_cmd and "--resume" in app._pending_restart_cmd
+    assert not os.path.exists(stop_file_path(str(coord.state_dir)))
+    marker = load_session(dr.auto_restart_path(str(coord.state_dir)))
+    assert marker["count"] == 0
+    assert coord.current_real_net_qty == 1
+    coord.stop_all(keep_position=True)
+
+
+def test_portfolio_restart_keep_refuses_closed_fill_and_semi_auto(
+        tmp_path, monkeypatch):
+    from src.live.headless import request_restart_keep, restart_keep_requested
+
+    coord, runner = _coord(tmp_path)
+    coord.start_all()
+    coord.current_real_net_qty = 1
+    runner.broker.position_size = 1
+    app = _app("auto")
+    monkeypatch.setattr(rb, "_discord", _Discord())
+    monkeypatch.setattr(rb, "_log", lambda *_a, **_k: None)
+
+    clock = _Clock()
+    clock.mins = 0
+    app._restart_policy = clock.policy()
+    # _Clock.policy hardcodes SESSION; closed is mins_left <= 0.
+    request_restart_keep(str(coord.state_dir))
+    driver = _driver()
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert driver.exit_code is None
+    assert app._pending_restart_cmd is None
+
+    app._restart_policy = _Clock().policy()
+    coord.guard.fill_pending = True
+    request_restart_keep(str(coord.state_dir))
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="auto",
+        raw_argv=["--config", "p.yaml", "--mode", "auto"])
+    assert driver.exit_code is None
+    assert restart_keep_requested(str(coord.state_dir))
+    coord.guard.fill_pending = False
+
+    app._trading_mode = "semi_auto"
+    request_restart_keep(str(coord.state_dir))
+    maybe_portfolio_operator_restart(
+        app, coord, driver, mode="semi_auto",
+        raw_argv=["--config", "p.yaml", "--mode", "paper"])
+    assert driver.exit_code is None
+    assert app._pending_restart_cmd is None
+    assert coord.current_real_net_qty == 1
+    coord.stop_all(keep_position=True)

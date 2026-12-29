@@ -875,6 +875,10 @@ def pause_portfolio_feed(app) -> None:
 
 def clear_stale_portfolio_stop(state_dir, log) -> None:
     from src.live.headless import clear_stop_file
+    from src.live.headless import clear_restart_keep, restart_keep_requested
+    if restart_keep_requested(str(state_dir)):
+        log("[PORTFOLIO] warning: removing stale RESTART from an earlier run")
+        clear_restart_keep(str(state_dir))
     if not (Path(state_dir) / "STOP").exists():
         return
     log("[PORTFOLIO] warning: removing stale STOP from an earlier run")
@@ -2051,12 +2055,18 @@ def _run_live_single_skcom(
 
     def _restart_tick():
         # Same 2s cadence as the headless STOP poll. A STOP flatten owns the exit.
-        from src.portfolio.restart import RESTART_POLL_MS, maybe_portfolio_degraded_restart
+        from src.portfolio.restart import (
+            RESTART_POLL_MS, maybe_portfolio_degraded_restart,
+            maybe_portfolio_operator_restart,
+        )
         if driver.exit_code is not None or stop_wait["active"]:
             return
         try:
-            maybe_portfolio_degraded_restart(
+            maybe_portfolio_operator_restart(
                 app, coord, driver, mode=mode_override, raw_argv=raw_argv)
+            if driver.exit_code is None and not stop_wait["active"]:
+                maybe_portfolio_degraded_restart(
+                    app, coord, driver, mode=mode_override, raw_argv=raw_argv)
         except Exception as exc:
             rb._log(f"[PORTFOLIO] degraded-restart check failed: "
                     f"[{type(exc).__name__}] {exc}")
