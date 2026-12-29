@@ -161,6 +161,9 @@ def _net_fill(
     when it reduces a book whose average is unknown (0.0): nothing is
     realized then, as booking against 0 would add the whole contract
     value as profit.
+
+    Live booking and late-deal replay use :func:`_fifo_fill` instead.
+    This signature stays for any caller that still books average-cost.
     """
     avg_known = avg > 0
     reducing = _is_reduce_fill(cur, delta)
@@ -184,9 +187,121 @@ def _net_fill(
     return new_avg, realized
 
 
+def _seed_open_lots(net: int, avg: float) -> list[dict[str, Any]]:
+    """One lot block at ``avg`` when the book is open, else no lots.
+
+    A resume mid-position has only the saved average, so the open book
+    starts as that single block — master's basis until a later fill.
+    """
+    qty = abs(int(net))
+    if qty == 0:
+        return []
+    return [{"qty": qty, "price": float(avg)}]
+
+
+def _copy_lots(lots: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for lot in lots or []:
+        qty = int(lot.get("qty") or 0)
+        if qty <= 0:
+            continue
+        out.append({"qty": qty, "price": float(lot.get("price") or 0.0)})
+    return out
+
+
+def _lots_qty(lots: list[dict[str, Any]] | None) -> int:
+    return sum(int(lot.get("qty") or 0) for lot in (lots or []))
+
+
+def _avg_from_lots(lots: list[dict[str, Any]]) -> float:
+    qty = _lots_qty(lots)
+    if qty <= 0:
+        return 0.0
+    return sum(float(lot["price"]) * int(lot["qty"]) for lot in lots) / qty
+
+
+def _take_fifo(
+    lots: list[dict[str, Any]], qty: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Consume ``qty`` lots oldest first. Returns ``(consumed, remaining)``."""
+    left = max(0, int(qty))
+    remaining = _copy_lots(lots)
+    consumed: list[dict[str, Any]] = []
+    while left > 0 and remaining:
+        head = remaining[0]
+        take = min(int(head["qty"]), left)
+        consumed.append({"qty": take, "price": float(head["price"])})
+        head["qty"] = int(head["qty"]) - take
+        left -= take
+        if head["qty"] <= 0:
+            remaining.pop(0)
+    return consumed, remaining
+
+
+def _fifo_fill(
+    lots: list[dict[str, Any]],
+    cur: int,
+    avg: float,
+    delta: int,
+    price: float,
+    pv: int,
+    cost_rt: float,
+) -> tuple[list[dict[str, Any]], float, float | None]:
+    """FIFO booking of one net fill: ``(remaining lots, new average, realized)``.
+
+    A reducing fill consumes the oldest open lots. ``avg_real_entry_price``
+    is the average of the lots left. Realized P&L uses those same consumed
+    lots. ``realized`` is None when the book average is unknown (0.0),
+    matching :func:`_net_fill`. A flip opens the remainder at the fill
+    price. Costs per closed lot match master: ``cost_rt`` per lot.
+    """
+    avg_known = avg > 0
+    reducing = _is_reduce_fill(cur, delta)
+    realized: float | None = 0.0
+    new_lots = _copy_lots(lots)
+    if reducing:
+        closed = min(abs(cur), abs(delta))
+        consumed, new_lots = _take_fifo(new_lots, closed)
+        if not avg_known:
+            realized = None
+        else:
+            direction = 1 if cur > 0 else -1
+            realized = 0.0
+            for lot in consumed:
+                realized += (
+                    (price - float(lot["price"])) * direction * int(lot["qty"]) * pv
+                )
+            realized -= cost_rt / 2.0 * 2 * closed
+        remainder = abs(int(delta)) - closed
+        if remainder > 0:
+            new_lots = [{"qty": remainder, "price": float(price)}]
+    elif delta != 0:
+        new_lots.append({"qty": abs(int(delta)), "price": float(price)})
+    new_net = cur + delta
+    if new_net == 0:
+        new_avg = 0.0
+        new_lots = []
+    elif cur == 0 or (cur > 0 and new_net < 0) or (cur < 0 and new_net > 0):
+        new_avg = float(price)
+    elif not avg_known:
+        new_avg = 0.0
+    else:
+        new_avg = _avg_from_lots(new_lots)
+    return new_lots, new_avg, realized
+
+
 def _new_fill_segment(net: int = 0, avg: float = 0.0) -> dict[str, Any]:
-    """Net fills since the book was last flat (or since a resume)."""
-    return {"start_net": int(net), "start_avg": float(avg), "fills": []}
+    """Net fills since the book was last flat (or since a resume).
+
+    ``lots`` is the open book in fill order. Memory only: nothing here is
+    written to ``portfolio_state.json``.
+    """
+    return {
+        "start_net": int(net),
+        "start_avg": float(avg),
+        "fills": [],
+        "lots": _seed_open_lots(net, avg),
+    }
 
 
 def _is_risk_reducing(current_net: int, target_net: int) -> bool:
@@ -1460,21 +1575,23 @@ class PortfolioCoordinator:
         if delta_qty == 0:
             return
         cur = self.current_real_net_qty
-        self._record_segment_fill(cur, delta_qty, fill_price, seq=seq, estimated=estimated)
-        if fill_price <= 0:
-            return
-        new_avg, realized = _net_fill(
-            cur, self._avg_real_entry_price, delta_qty, fill_price,
-            int(self.risk_cfg.point_value), float(self.risk_cfg.cost_per_rt_twd),
-        )
-        if realized is None:
-            logger.warning(
-                "[PORTFOLIO] avg entry unknown for book %+d; close at %d not realized",
-                cur, fill_price,
+        self._align_segment_lots(cur, self._avg_real_entry_price)
+        if fill_price > 0:
+            new_lots, new_avg, realized = _fifo_fill(
+                self._fill_segment.get("lots") or [],
+                cur, self._avg_real_entry_price, delta_qty, fill_price,
+                int(self.risk_cfg.point_value), float(self.risk_cfg.cost_per_rt_twd),
             )
-        elif _is_reduce_fill(cur, delta_qty):
-            self._book_realized(realized)
-        self._avg_real_entry_price = new_avg
+            self._fill_segment["lots"] = new_lots
+            if realized is None:
+                logger.warning(
+                    "[PORTFOLIO] avg entry unknown for book %+d; close at %d not realized",
+                    cur, fill_price,
+                )
+            elif _is_reduce_fill(cur, delta_qty):
+                self._book_realized(realized)
+            self._avg_real_entry_price = new_avg
+        self._record_segment_fill(cur, delta_qty, fill_price, seq=seq, estimated=estimated)
 
     def _book_realized(self, pnl: float) -> None:
         self._realized_net_pnl_twd += pnl
@@ -1487,6 +1604,29 @@ class PortfolioCoordinator:
                 f"[PORTFOLIO DD THROTTLE] {prev_thr:.2f}x -> {new_thr:.2f}x "
                 f"(dd={self.overlay.current_drawdown_twd:,.0f} NTD)",
             )
+
+    def _align_segment_lots(self, cur: int, avg: float) -> None:
+        """Keep the open segment's lots in step with the live book.
+
+        A resume already seeds one block at the saved average. When the
+        live net moved without a priced booking (an unpriced fill, or a
+        book whose net was set without a fill), rebuild one block at the
+        current average — master's basis.
+        """
+        seg = self._fill_segment
+        lots = seg.get("lots")
+        if not isinstance(lots, list):
+            lots = []
+            seg["lots"] = lots
+        if _lots_qty(lots) == abs(int(cur)):
+            return
+        if not seg["fills"]:
+            seeded = _new_fill_segment(cur, avg)
+            seg["start_net"] = seeded["start_net"]
+            seg["start_avg"] = seeded["start_avg"]
+            seg["lots"] = seeded["lots"]
+            return
+        seg["lots"] = _seed_open_lots(cur, avg)
 
     def _record_segment_fill(
         self, cur: int, delta: int, price: int, *, seq: str, estimated: bool,
@@ -1505,20 +1645,29 @@ class PortfolioCoordinator:
             self._closed_segment = seg
             self._fill_segment = _new_fill_segment()
 
-    def _replay_segment(self, seg: dict[str, Any]) -> tuple[float, float]:
-        """Realized P&L and final average of one segment, as booked."""
+    def _replay_segment_book(
+        self, seg: dict[str, Any],
+    ) -> tuple[float, float, list[dict[str, Any]]]:
+        """Realized P&L, final average, and remaining lots of one segment."""
         cur, avg = int(seg["start_net"]), float(seg["start_avg"])
+        lots = _seed_open_lots(cur, avg)
         pv = int(self.risk_cfg.point_value)
         cost_rt = float(self.risk_cfg.cost_per_rt_twd)
         total = 0.0
         for fill in seg["fills"]:
             delta = int(fill["delta"])
             if fill["price"] > 0:
-                new_avg, realized = _net_fill(cur, avg, delta, fill["price"], pv, cost_rt)
+                lots, avg, realized = _fifo_fill(
+                    lots, cur, avg, delta, fill["price"], pv, cost_rt,
+                )
                 if realized is not None and _is_reduce_fill(cur, delta):
                     total += realized
-                avg = new_avg
             cur += delta
+        return total, avg, lots
+
+    def _replay_segment(self, seg: dict[str, Any]) -> tuple[float, float]:
+        """Realized P&L and final average of one segment, as booked."""
+        total, avg, _lots = self._replay_segment_book(seg)
         return total, avg
 
     def note_late_deal(
@@ -1577,12 +1726,13 @@ class PortfolioCoordinator:
             fill["price"] = (fill["price_sum"] + booked * unpriced) / total
         if unpriced <= 0:
             fill["estimated"] = False
-        new_realized, new_avg = self._replay_segment(seg)
+        new_realized, new_avg, new_lots = self._replay_segment_book(seg)
         correction = new_realized - old_realized
         if abs(correction) > 1e-9:
             self._book_realized(correction)
         if seg is self._fill_segment:
             self._avg_real_entry_price = new_avg
+            seg["lots"] = new_lots
         filled_qty = abs(int(fill.get("delta") or 0))
         self._guarded("sleeve fill price", self._price_order_legs,
                       seq, price, fill_dt, moment, filled_qty, True)
