@@ -14,6 +14,7 @@ Examples (source / oreopie):
   python run_bot_cli.py status --symbol TMF00 --bot night1 --json
   python run_bot_cli.py backtest --symbol TX00 --strategy "1m SMA" --start 20260101 --end 20260301
   python run_bot_cli.py evolve-portfolio --config ../portfolio.yaml --dry-run --no-discord
+  python run_bot_cli.py scorecard --config ../portfolio.yaml --day 2026-12-21
 
 Packaged EXE (no Python on PATH), from the install folder:
   tai_backtest.exe list
@@ -173,6 +174,12 @@ def cmd_evolve_portfolio(args) -> int:
     return evolve_main(args)
 
 
+def cmd_scorecard(args) -> int:
+    # Offline: files only. Never imports COM, never logs in.
+    from src.scorecard.generate import cli_main
+    return cli_main(args)
+
+
 def cmd_backtest(args) -> int:
     parse_yyyymmdd(args.start)
     parse_yyyymmdd(args.end)
@@ -188,6 +195,7 @@ COMMANDS = {
     "strategies": cmd_strategies,
     "backtest": cmd_backtest,
     "evolve-portfolio": cmd_evolve_portfolio,
+    "scorecard": cmd_scorecard,
 }
 
 
