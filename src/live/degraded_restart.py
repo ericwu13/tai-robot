@@ -51,7 +51,7 @@ MAX_HOLDING_AUTO_RESTARTS = 3
 RESTART_SPACING_S = 300.0
 OPERATOR_RESTART_COMMAND = (
     "restart-keep (keeps the position; portfolio: "
-    "restart-keep --config portfolio.yaml)"
+    "restart-keep --config <root>\\portfolio.yaml)"
 )
 # One login slot for the whole fleet: 13 bots, 45s each.
 DEFAULT_RELOGIN_WAIT_S = 13 * 45
@@ -439,6 +439,39 @@ def holding_open_position(app) -> bool:
     return _confirmed_close_never_sent(app)
 
 
+def holding_real_position(app) -> bool:
+    """True when a real position is open for the restart budget and alerts.
+
+    Auto portfolio: non-zero real net, or an open sleeve whose spec is
+    ``execution_mode == "real"``. Paper sleeves never count. A paper-mode
+    portfolio and a single bot keep master's ``holding_open_position``.
+    """
+    coord = getattr(app, "_portfolio_coord", None)
+    if coord is None:
+        return holding_open_position(app)
+    mode = str(getattr(coord, "execution_mode", "") or "")
+    if mode != "auto":
+        return holding_open_position(app)
+    try:
+        if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    spec_by_id = getattr(coord, "_spec_by_id", None) or {}
+    sleeves = getattr(coord, "sleeves", None) or {}
+    for sid, runner in getattr(sleeves, "items", lambda: [])():
+        spec = spec_by_id.get(sid) if hasattr(spec_by_id, "get") else None
+        if spec is None or str(getattr(spec, "execution_mode", "") or "") != "real":
+            continue
+        broker = getattr(runner, "broker", None)
+        try:
+            if int(getattr(broker, "position_size", 0) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def _fill_is_pending(app) -> bool:
     guard = getattr(app, "_trading_guard", None)
     if getattr(guard, "fill_pending", False):
@@ -560,9 +593,15 @@ class DegradedRestartPolicy:
             # parser only accepts paper and auto, so this cannot escalate.
             reason = "semi_auto" if mode == "semi_auto" else "not_restartable"
             return self._alert_once(session_key, reason)
+        holding = holding_real_position(app)
+        coord = getattr(app, "_portfolio_coord", None)
+        if (coord is not None
+                and str(getattr(coord, "execution_mode", "") or "") != "auto"):
+            # Paper portfolio keeps master's one restart per session.
+            holding = False
         blocked = holding_restart_block(
             bot_dir, session_key, self._now_dt(),
-            holding=holding_open_position(app),
+            holding=holding,
         )
         if blocked:
             return self._alert_once(session_key, blocked)

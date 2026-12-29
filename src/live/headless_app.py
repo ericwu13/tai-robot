@@ -36,7 +36,7 @@ from src.backtest.report import export_trades_csv, format_report
 from src.live.deploy_request import DeployRequest
 from src.live.degraded_restart import (
     AlertOnly, Defer, DegradedRestartPolicy, RestartDecision,
-    auth_restart_refused, holding_open_position, operator_restart_block,
+    auth_restart_refused, holding_real_position, operator_restart_block,
     restart_count_for_alert, save_auto_restart,
 )
 from src.live.headless import (
@@ -642,7 +642,7 @@ class DeployDriver(_Driver):
                 position_kept=self._position_kept_text(keep),
                 old_pid=os.getpid(),
                 strategy=self._strategy_label(),
-                holding=holding_open_position(app),
+                holding=holding_real_position(app),
                 restart_count=restart_count_for_alert(
                     self.bot_dir, decision.session_key),
             )
@@ -666,7 +666,7 @@ class DeployDriver(_Driver):
                 session_key=outcome.session_key,
                 mode=mode,
                 reason=outcome.reason,
-                holding=holding_open_position(app),
+                holding=holding_real_position(app),
                 restart_count=restart_count_for_alert(
                     self.bot_dir, outcome.session_key),
             )

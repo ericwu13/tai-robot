@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+from types import SimpleNamespace
 
 from src.live.degraded_restart import (
     DEFAULT_RELOGIN_WAIT_S,
@@ -21,6 +22,7 @@ from src.live.degraded_restart import (
     RestartDecision,
     acquire_relogin_slot,
     clear_pending_notify,
+    holding_real_position,
     load_auto_restart,
     operator_restart_block,
     poll_old_pid_until_exit_or_budget,
@@ -80,29 +82,42 @@ def portfolio_restart_command(raw_argv: list[str], *, mode: str, old_pid: int) -
     )
 
 
-def _position_kept(coord) -> str:
-    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
-    if net == 0:
-        return "flat"
-    side = "LONG" if net > 0 else "SHORT"
-    return f"real {side} x{abs(net)} kept"
+def _coord_app(coord):
+    return SimpleNamespace(_portfolio_coord=coord)
 
 
 def _coord_holding(coord) -> bool:
-    try:
-        if int(getattr(coord, "current_real_net_qty", 0) or 0) != 0:
-            return True
-    except (TypeError, ValueError):
-        pass
+    if coord is None:
+        return False
+    return holding_real_position(_coord_app(coord))
+
+
+def _position_kept(coord) -> str:
+    if not _coord_holding(coord):
+        return "flat"
+    net = int(getattr(coord, "current_real_net_qty", 0) or 0)
+    if net != 0:
+        side = "LONG" if net > 0 else "SHORT"
+        return f"real {side} x{abs(net)} kept"
+    spec_by_id = getattr(coord, "_spec_by_id", None) or {}
     sleeves = getattr(coord, "sleeves", None) or {}
-    for runner in getattr(sleeves, "values", lambda: [])():
+    auto = str(getattr(coord, "execution_mode", "") or "") == "auto"
+    for sid, runner in getattr(sleeves, "items", lambda: [])():
+        spec = spec_by_id.get(sid) if hasattr(spec_by_id, "get") else None
+        if auto and (spec is None or str(getattr(spec, "execution_mode", "") or "") != "real"):
+            continue
         broker = getattr(runner, "broker", None)
         try:
-            if int(getattr(broker, "position_size", 0) or 0) > 0:
-                return True
+            size = int(getattr(broker, "position_size", 0) or 0)
         except (TypeError, ValueError):
             continue
-    return False
+        if size <= 0:
+            continue
+        side = getattr(broker, "position_side", None)
+        side_s = getattr(side, "value", side) or ""
+        kind = "real" if auto else "sim"
+        return f"{kind} {side_s} x{size} kept".strip()
+    return "position kept"
 
 
 def notify_restart_starting(coord, mode: str, session_key: str) -> None:
