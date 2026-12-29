@@ -1262,6 +1262,10 @@ def build_trips(
     trips = pre + coord
     trips.sort(key=lambda r: (r.get("exit_time") or "", r.get("entry_time") or ""))
     summary = summarize_trips(trips, now, hooks=hooks)
+    sleeve_trips = build_sleeve_trips(
+        base_dir, orders, pre, boundary=boundary, point_value=pv,
+        cost_rt=cost, sleeve_strategies=sleeve_strategies, hooks=hooks)
+    bridge = summarize_bridge(trips, sleeve_trips, now, hooks=hooks)
     notes = ["open_episode_omitted", "pre_cutover_sessions_only"]
     if pre_meta["pre_cutover_trips"] == 0:
         notes.append("no_pre_cutover_recovered")
@@ -1276,6 +1280,8 @@ def build_trips(
     }
     return {
         "trips": list(reversed(trips)),
+        "sleeve_trips": list(reversed(sleeve_trips)),
+        "bridge": bridge,
         "open_episode": open_ep,
         "point_value": pv,
         "cost_per_rt_twd": cost,
@@ -1283,6 +1289,262 @@ def build_trips(
         **summary,
         "history": history,
         "_settled_orders": settled,
+    }
+
+
+def _order_fill_prices(order: dict) -> list:
+    fills = order.get("_fill_prices")
+    if isinstance(fills, list) and fills:
+        return [p for p in fills if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0]
+    price = order.get("price")
+    if isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0:
+        return [price]
+    return []
+
+
+def _price_token(value) -> int | float | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        return None
+    return int(value) if value == int(value) else value
+
+
+def match_sleeve_fill(seq, recorded, orders_by_seq: dict[str, dict]) -> tuple:
+    """``(price, estimated, time)`` from the broker order named by ``seq``.
+
+    One distinct fill price on that order is the price. Several fill
+    prices keep ``recorded`` only when it is one of those fills. No
+    matched fill returns ``(None, False, "")`` — never a guessed price
+    and never the order average of a split.
+    """
+    key = str(seq or "").strip()
+    if not key:
+        return None, False, ""
+    order = orders_by_seq.get(key)
+    if not isinstance(order, dict) or _is_paper(order):
+        return None, False, ""
+    fills = [_price_token(p) for p in _order_fill_prices(order)]
+    fills = [p for p in fills if p is not None]
+    if not fills:
+        return None, False, ""
+    estimated = order.get("estimated") is True
+    when = str(order.get("time") or "")
+    uniq = []
+    for price in fills:
+        if price not in uniq:
+            uniq.append(price)
+    if len(uniq) == 1:
+        return uniq[0], estimated, when
+    rec = _price_token(recorded)
+    if rec is not None and rec in uniq:
+        return rec, estimated, when
+    rec_i = _int(recorded)
+    if rec_i > 0:
+        for price in uniq:
+            if _int(price) == rec_i:
+                return rec_i, estimated, when
+    return None, False, ""
+
+
+def _sleeve_lots(trade: dict) -> int:
+    lots = trade.get("real_lots")
+    if lots is not None and lots != "":
+        qty = _int(lots)
+        return qty if qty > 0 else 0
+    qty = trade.get("qty")
+    try:
+        n = int(qty) if qty not in (None, "") else 1
+    except (TypeError, ValueError):
+        n = 1
+    return n if n > 0 else 1
+
+
+def _sleeve_side(trade: dict) -> str:
+    side = str(trade.get("side") or "").upper()
+    return side if side in ("LONG", "SHORT") else ""
+
+
+def _sleeve_row(trade: dict, strategy: str, orders_by_seq: dict[str, dict],
+                point_value: int | None, cost_rt: float, *, hooks=None) -> dict:
+    lots = _sleeve_lots(trade)
+    side = _sleeve_side(trade)
+    entry, entry_est, entry_when = match_sleeve_fill(
+        trade.get("entry_order_seq"), trade.get("real_entry_price"), orders_by_seq)
+    exit_, exit_est, exit_when = match_sleeve_fill(
+        trade.get("exit_order_seq"), trade.get("real_exit_price"), orders_by_seq)
+    entry_time = (str(trade.get("real_entry_dt") or "").strip()
+                  or entry_when
+                  or str(trade.get("entry_dt") or ""))[:19]
+    exit_time = (str(trade.get("real_exit_dt") or "").strip()
+                 or exit_when
+                 or str(trade.get("exit_dt") or ""))[:19]
+    unattributed = entry is None or exit_ is None or not side or lots <= 0
+    missing = unattributed or point_value is None
+    gross = None
+    net = None
+    if not missing:
+        sign = 1 if side == "LONG" else -1
+        gross = _as_pnl((exit_ - entry) * sign * lots * point_value)
+        net = round(gross - trade_cost(
+            point_value, entry, exit_, lots, cost_rt,
+            fee_per_side=_hook_fees(hooks)), 2)
+    result = ""
+    if gross is not None:
+        result = "win" if gross > 0 else "loss" if gross < 0 else "flat"
+    estimated = (entry_est or exit_est) and not missing
+    return {
+        "entry_time": entry_time,
+        "exit_time": exit_time,
+        "entry_price": entry,
+        "exit_price": exit_,
+        "side": side,
+        "lots": lots if lots > 0 else 0,
+        "gross_pnl": gross,
+        "net_pnl": net,
+        "result": result,
+        "estimated": estimated,
+        "missing": missing,
+        "unattributed": unattributed,
+        "strategy": clean_strategy(strategy, hooks=hooks),
+        "trading_day": _day_key(exit_time, hooks=hooks),
+        "era": "coordinator",
+    }
+
+
+def build_sleeve_trips(
+    base_dir: str,
+    orders: list[dict],
+    pre_cutover: list[dict],
+    *,
+    boundary: datetime | None,
+    point_value: int | None,
+    cost_rt: float,
+    sleeve_strategies: dict[str, str] | None = None,
+    hooks=None,
+) -> list[dict]:
+    """Closed real sleeve trades, oldest first.
+
+    Pre-cutover rows stay the session trades already recovered for the
+    account book. Coordinator-era rows come from each listed sleeve's
+    closed trades, priced from the broker fills on that trade's own
+    ``entry_order_seq`` and ``exit_order_seq``.
+    """
+    rows: list[dict] = []
+    for row in pre_cutover:
+        copied = dict(row)
+        copied.setdefault("unattributed", False)
+        rows.append(copied)
+    status, _path, state = find_state(base_dir)
+    if state is None:
+        rows.sort(key=lambda r: (r.get("exit_time") or "", r.get("entry_time") or ""))
+        return rows
+    orders_by_seq = {}
+    seqs = set()
+    for order in orders:
+        seq = str(order.get("seq") or "").strip()
+        if seq:
+            orders_by_seq[seq] = order
+            seqs.add(seq)
+    names = sleeve_strategies or {}
+    seen: set[tuple] = set()
+    for path, sid, strategy in _sleeve_dirs(base_dir, state, hooks=hooks):
+        sess = _hook_read_session(hooks)(path)
+        if not strategy:
+            strategy = names.get(sid) or ""
+        if not strategy:
+            strategy = _hook_strategy_label(hooks)(sess) or str(sess.get("strategy") or "")
+        label = clean_strategy(strategy, hooks=hooks)
+        broker = sess.get("broker") if isinstance(sess.get("broker"), dict) else {}
+        trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
+        bot_name = str(sess.get("bot_name") or os.path.basename(path))
+        for trade in trades:
+            if not isinstance(trade, dict) or not is_real_order(trade):
+                continue
+            if not str(trade.get("exit_dt") or "").strip():
+                continue
+            lots = _sleeve_lots(trade)
+            if lots <= 0:
+                continue
+            entry_seq = str(trade.get("entry_order_seq") or "").strip()
+            exit_seq = str(trade.get("exit_order_seq") or "").strip()
+            in_log = (entry_seq and entry_seq in seqs) or (exit_seq and exit_seq in seqs)
+            exit_dt = _parse_when(trade.get("exit_dt"), hooks=hooks)
+            if not in_log:
+                if boundary is None or exit_dt is None or exit_dt < boundary:
+                    continue
+            fp = _session_fingerprint(bot_name, label, trade)
+            if fp in seen:
+                continue
+            seen.add(fp)
+            rows.append(_sleeve_row(
+                trade, label, orders_by_seq, point_value, cost_rt, hooks=hooks))
+    rows.sort(key=lambda r: (r.get("exit_time") or "", r.get("entry_time") or ""))
+    return rows
+
+
+def _counted_net(rows: list[dict]) -> int | float:
+    return round(sum((r.get("net_pnl") or 0) for r in rows
+                     if r.get("gross_pnl") is not None), 2)
+
+
+def _bridge_bucket(account_rows: list[dict], sleeve_rows: list[dict]) -> dict:
+    account_net = _counted_net(account_rows)
+    strategy_net = _counted_net(sleeve_rows)
+    return {
+        "account_net": account_net,
+        "strategy_net": strategy_net,
+        "bridge_net": round(account_net - strategy_net, 2),
+        "account_gross": sum(r["gross_pnl"] for r in account_rows
+                             if r.get("gross_pnl") is not None),
+        "strategy_gross": sum(r["gross_pnl"] for r in sleeve_rows
+                              if r.get("gross_pnl") is not None),
+    }
+
+
+def _rows_since(rows: list[dict], start: datetime, *, hooks=None) -> list[dict]:
+    out = []
+    for row in rows:
+        at = _parse_when(row.get("exit_time"), hooks=hooks)
+        if at is not None and _as_tpe(at) >= start:
+            out.append(row)
+    return out
+
+
+def summarize_bridge(account_trips: list[dict], sleeve_trips: list[dict],
+                     now: datetime, *, hooks=None) -> dict:
+    """Account net minus strategy-row nets, per session and trading day.
+
+    Compared over a TAIFEX session or trading day, not over one
+    flat-to-flat account episode: the account can be flat while two
+    sleeves still offset.
+    """
+    today_key = taifex_trading_date(now, hooks=hooks)
+    start = _hook_session_start(hooks)(now)
+    session = _bridge_bucket(
+        _rows_since(account_trips, start, hooks=hooks),
+        _rows_since(sleeve_trips, start, hooks=hooks))
+    session["trading_day"] = today_key
+    today_account = [r for r in account_trips if r.get("trading_day") == today_key]
+    today_sleeve = [r for r in sleeve_trips if r.get("trading_day") == today_key]
+    trading_day = _bridge_bucket(today_account, today_sleeve)
+    trading_day["trading_day"] = today_key
+    by_day: dict[str, dict[str, list]] = {}
+    for row in account_trips:
+        key = row.get("trading_day") or ""
+        by_day.setdefault(key, {"account": [], "sleeve": []})["account"].append(row)
+    for row in sleeve_trips:
+        key = row.get("trading_day") or ""
+        by_day.setdefault(key, {"account": [], "sleeve": []})["sleeve"].append(row)
+    days = []
+    for key in sorted(by_day, reverse=True):
+        bucket = _bridge_bucket(by_day[key]["account"], by_day[key]["sleeve"])
+        bucket["trading_day"] = key
+        days.append(bucket)
+    period = _bridge_bucket(account_trips, sleeve_trips)
+    return {
+        "session": session,
+        "trading_day": trading_day,
+        "days": days,
+        "period": period,
     }
 
 
@@ -1522,6 +1784,9 @@ def _settle_price(order: dict) -> None:
     else:
         order["price_source"] = "estimate"
     order["estimated"] = order["price_source"] == "estimate"
+    # Individual fill prices stay off the public order row (``_`` prefix).
+    # A multi-lot split keeps each sleeve on the price it was filled at.
+    order["_fill_prices"] = [p for p, _q in priced]
 
 
 def _sleeve_dirs(base_dir: str, state: dict, *, hooks=None) -> list[tuple[str, str, str]]:
@@ -1792,6 +2057,16 @@ def apply_book_range(payload: dict, *, book_range: str, offset: int = 0,
     out["trips"] = page
     out["days"] = days
     out["orders"] = orders
+    if "sleeve_trips" in out:
+        out["sleeve_trips"] = [
+            row for row in (out.get("sleeve_trips") or [])
+            if _day_in_bounds(str(row.get("trading_day") or ""), bounds)]
+    if isinstance(out.get("bridge"), dict):
+        bridge = dict(out["bridge"])
+        bridge["days"] = [
+            row for row in (bridge.get("days") or [])
+            if _day_in_bounds(str(row.get("trading_day") or ""), bounds)]
+        out["bridge"] = bridge
     out["range"] = book_range
     out["offset"] = offset
     out["limit"] = limit if limit is not None else trips_total
@@ -1907,6 +2182,8 @@ def _build_full_book(now, base_dir, status, path, state, orders_path, day_start,
             "orders_today": sum(1 for r in rows if r["today"]),
             "trading_day_start": day_start.strftime("%Y-%m-%d %H:%M"),
             "trips": built["trips"],
+            "sleeve_trips": built["sleeve_trips"],
+            "bridge": built["bridge"],
             "open_episode": built["open_episode"],
             "point_value": built["point_value"],
             "cost_per_rt_twd": built["cost_per_rt_twd"],
