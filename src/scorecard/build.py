@@ -628,8 +628,7 @@ def build_scorecard(
             mix_key = tag or "unknown"
             exit_mix[mix_key] = exit_mix.get(mix_key, 0) + 1
 
-            is_real = book.is_real_order(trade) or mode == "real" and str(trade.get("source") or "") == "real"
-            if mode != "real" and not book.is_real_order(trade):
+            if not book.is_real_order(trade):
                 quality["paper"] += 1
                 continue
             real, classified = _real_row(trade, point_value)

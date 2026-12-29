@@ -17,8 +17,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from src.live.session_store import save_session
-from src.scorecard.book import trade_cost
+from src.backtest.broker import BrokerContext, OrderSide
+from src.backtest.strategy import BacktestStrategy
+from src.live.live_runner import LiveRunner
+from src.live.session_store import load_session, save_session
+from src.market_data.models import Bar
+from src.portfolio.coordinator import PortfolioCoordinator
+from src.portfolio.models import PortfolioRiskConfig, SleeveSpec
+from src.scorecard.book import classify, trade_cost
 from src.scorecard.build import build_scorecard, night_open_date
 from src.scorecard.events import start_recorder
 from src.scorecard.generate import (
@@ -482,3 +488,220 @@ def test_cli_route_and_offline_flag():
     args = hl.build_parser().parse_args(
         ["scorecard", "--config", "p.yaml", "--day", "2026-12-21"])
     assert (args.config, args.day) == ("p.yaml", "2026-12-21")
+
+
+# ── #493 capped paper leg vs a real order that is not classify-real ──
+
+_CAP_DAY = datetime(2026, 12, 22)
+_CAP_ENTRY = 38645
+_CAP_EXIT = 38737  # +92 pt → 920 gross; TMF trade_cost 46 → 874 net
+
+
+class _Plan(BacktestStrategy):
+    kline_type = 0
+    kline_minute = 1
+
+    def __init__(self, plan: dict[int, str]) -> None:
+        self.plan = plan
+        self.n = 0
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        self.n += 1
+        act = self.plan.get(self.n)
+        if act == "long" and broker.position_size == 0:
+            broker.entry("L", OrderSide.LONG, qty=1)
+        elif act == "exit" and broker.position_size > 0:
+            broker.close("L", tag="X")
+
+
+class _Alpha(_Plan):
+    display_name = "Alpha"
+
+
+class _Beta(_Plan):
+    display_name = "Beta"
+
+
+def _cap_bar(hour: int, minute: int, price: int) -> tuple[Bar, datetime]:
+    when = _CAP_DAY.replace(hour=hour, minute=minute)
+    return Bar("TMF00", when, price, price + 10, price - 10, price, 50, 60), when
+
+
+def _freeze_live_clock(monkeypatch, clock: dict) -> None:
+    """LiveRunner stamps trade exit_dt from TPE wall clock. Pin that clock."""
+    real = datetime
+
+    class _Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            stamp = clock["t"]
+            if tz is None:
+                return stamp.replace(tzinfo=None)
+            if stamp.tzinfo is None:
+                return stamp.replace(tzinfo=tz)
+            return stamp.astimezone(tz)
+
+    monkeypatch.setattr("src.live.live_runner.datetime", _Frozen)
+
+
+def _cap_coord(tmp_path: Path, strategies: dict, order: tuple[str, ...]):
+    sent = []
+
+    def _exec(intent):
+        sent.append(intent)
+        return f"536{len(sent):010d}"
+
+    sleeves = {
+        sid: LiveRunner(
+            strategy=strategies[sid], symbol="TMF00", point_value=PV,
+            log_dir=str(tmp_path / "live"), bot_name=sid,
+        )
+        for sid in order
+    }
+    specs = [
+        SleeveSpec(sid, type(strategies[sid]).__name__,
+                   family="pullback_long", execution_mode="real")
+        for sid in order
+    ]
+    coord = PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", point_value=PV, max_net_lots=1,
+            max_gross_lots=6, max_same_strategy_lots=2,
+            enable_regime_overlay=False,
+        ),
+        specs=specs,
+        sleeves=sleeves,
+        state_dir=tmp_path / "portfolio",
+        execution_mode="auto",
+        net_broker_executor=_exec,
+    )
+    coord.start_all()
+    return coord, sent
+
+
+def _fill_pending(coord, price: int, when: datetime) -> None:
+    pending = coord._pending_order
+    assert pending is not None
+    assert coord.note_seq_fill(
+        pending["seq"], price, qty=abs(int(pending["delta"])),
+        now=when, fill_dt=when.strftime("%Y%m%d %H:%M:%S"))
+
+
+def _write_rights_and_config(tmp_path: Path, day: str) -> dict:
+    state = tmp_path / "portfolio"
+    rec = start_recorder(str(state))
+    assert rec is not None
+    try:
+        rec.enqueue("rights", {
+            "realized_pnl": "874", "fee": "30", "tax": "16",
+            "float_pnl": "0", "equity": "100000", "oi_net": 0,
+            "read_at": f"{day}T13:50:00+08:00",
+        })
+        rec.flush(timeout=2.0)
+    finally:
+        rec.stop()
+    config = tmp_path / "portfolio.yaml"
+    config.write_text(yaml.safe_dump({
+        "portfolio": {
+            "symbol": "TMF00", "point_value": 10, "execution_mode": "auto",
+            "log_dir": str(tmp_path / "live"),
+            "state_dir": str(state),
+        },
+        "risk": {"max_net_lots": 1},
+        "sleeves": [
+            {"id": "beta", "strategy": "Beta", "mode": "real"},
+            {"id": "alpha", "strategy": "Alpha", "mode": "real"},
+        ],
+    }), encoding="utf-8")
+    return resolve_runtime_paths(str(config))
+
+
+def test_capped_paper_leg_does_not_null_real_metrics(tmp_path, monkeypatch):
+    """#493: a real sleeve can close a capped paper leg beside a real trade.
+
+    ``max_net_lots=1``, two real sleeves. Alpha's first round trip is the
+    real fill (920 / 46 / 874). The later shared entry is capped, so alpha
+    also closes a paper leg with ``real_lots: 0``. That paper row is not a
+    real order and must not mark the day incomplete.
+    """
+    clock = {"t": _CAP_DAY.replace(hour=9, minute=16)}
+    _freeze_live_clock(monkeypatch, clock)
+    coord, _sent = _cap_coord(
+        tmp_path,
+        {
+            "beta": _Beta({3: "long", 4: "exit"}),
+            "alpha": _Alpha({1: "long", 2: "exit", 3: "long", 4: "exit"}),
+        },
+        ("beta", "alpha"),
+    )
+    steps = ((9, 16, _CAP_ENTRY), (9, 46, _CAP_EXIT),
+             (10, 16, _CAP_ENTRY), (10, 46, _CAP_EXIT))
+    for hour, minute, price in steps:
+        bar, when = _cap_bar(hour, minute, price)
+        clock["t"] = when
+        coord.on_1m_bar(bar, now=when)
+        _fill_pending(coord, price, when)
+    # note_seq_fill clears the guard after the booking persist; save again
+    # so portfolio_state.json matches the confirmed book.
+    coord.persist_state(now=when)
+
+    alpha_trades = load_session(coord.sleeves["alpha"]._session_path)["broker"]["trades"]
+    assert len(alpha_trades) == 2
+    real_trade, paper_trade = alpha_trades
+    assert real_trade["source"] == "real" and real_trade["real_lots"] == 1
+    assert paper_trade["source"] == "paper" and paper_trade["real_lots"] == 0
+    assert not paper_trade.get("entry_order_seq")
+    assert classify(paper_trade, PV)["status"] == ""
+    assert trade_cost(PV, real_trade["real_entry_price"],
+                      real_trade["real_exit_price"], 1) == 46
+
+    runtime = _write_rights_and_config(tmp_path, "2026-12-22")
+    written = generate_due(runtime, now=_tpe("2026-12-22 14:00"))
+    assert "2026-12-22" in written
+    json_path, _fills = scorecard_paths(runtime["log_dir"], "2026-12-22")
+    doc = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    assert doc["status"] == "complete", doc["incomplete_reasons"]
+    alpha = next(row for row in doc["sleeves"] if row["sleeve_id"] == "alpha")
+    assert alpha["real"]["gross"] == 920
+    assert alpha["real"]["cost"] == 46
+    assert alpha["real"]["net"] == 874
+    assert alpha["real_quality"]["paper"] == 1
+    assert alpha["real_quality"]["real"] == 1
+    assert "real_trade_not_real:alpha" not in doc["incomplete_reasons"]
+
+
+def test_real_order_without_trusted_price_stays_incomplete(tmp_path, monkeypatch):
+    """A real-mode trade with an order seq but no trusted real price is incomplete."""
+    clock = {"t": _CAP_DAY.replace(hour=9, minute=16)}
+    _freeze_live_clock(monkeypatch, clock)
+    coord, _sent = _cap_coord(
+        tmp_path,
+        {"alpha": _Alpha({1: "long", 2: "exit"}),
+         "beta": _Beta({})},
+        ("beta", "alpha"),
+    )
+    bar, when = _cap_bar(9, 16, _CAP_ENTRY)
+    clock["t"] = when
+    coord.on_1m_bar(bar, now=when)
+    _fill_pending(coord, _CAP_ENTRY, when)
+
+    bar, when = _cap_bar(9, 46, _CAP_EXIT)
+    clock["t"] = when
+    coord.on_1m_bar(bar, now=when)
+    # Exit order is accepted (seq stamped) but the fill is never confirmed.
+    assert coord._pending_order is not None
+    trade = load_session(coord.sleeves["alpha"]._session_path)["broker"]["trades"][-1]
+    assert trade.get("exit_order_seq")
+    assert classify(trade, PV)["status"] != "real"
+
+    runtime = _write_rights_and_config(tmp_path, "2026-12-22")
+    generate_due(runtime, now=_tpe("2026-12-22 14:00"))
+    json_path, _fills = scorecard_paths(runtime["log_dir"], "2026-12-22")
+    doc = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    assert doc["status"] == "incomplete"
+    assert "real_trade_not_real:alpha" in doc["incomplete_reasons"]
+    alpha = next(row for row in doc["sleeves"] if row["sleeve_id"] == "alpha")
+    assert alpha["real"]["gross"] is None
