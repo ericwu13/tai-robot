@@ -61,7 +61,7 @@ class _KnobStrategy(BacktestStrategy):
 
 
 class _ShortOnly(BacktestStrategy):
-    """No STATE_FIELDS. Behaves as master: nothing is persisted."""
+    """No STATE_FIELDS. Changed public simple values are persisted (#549)."""
 
     def __init__(self, sl_offset=20):
         self.sl_offset = sl_offset
@@ -161,17 +161,21 @@ def test_knobs_are_never_saved_or_restored():
 
     short = _ShortOnly(sl_offset=15)
     short.side = OrderSide.SHORT
-    assert short.get_state() == {}
+    # #549: a no-STATE_FIELDS class saves public simple values that changed
+    # since construction. Constructor knobs stay out.
+    assert short.get_state() == {
+        "side": {"__enum__": "OrderSide", "value": "SHORT"},
+    }
     short.restore_state({"side": {"__enum__": "OrderSide", "value": "LONG"}, "sl_offset": 1})
-    assert short.side == OrderSide.SHORT
+    assert short.side == OrderSide.LONG
     assert short.sl_offset == 15
 
 
 def test_no_state_fields_keeps_master_restart(tmp_path):
     """A no-STATE_FIELDS class persists implicit stop_points across restart.
 
-    Undeclared attributes stay out of the snapshot. A missing, empty, or
-    null strategy_state leaves the instance unchanged.
+    Unchanged undeclared attributes stay out of the snapshot. A missing,
+    empty, or null strategy_state leaves the instance unchanged.
     """
 
     class _NoStateShort(BacktestStrategy):

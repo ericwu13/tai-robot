@@ -981,9 +981,11 @@ class RegimeSwitchingRunner(LiveRunner):
         # gates per leg.
         if self._news_enabled:
             self._sync_news_idle()
-        # The leg swap above replaces the strategy instance. Re-arm exits
-        # against THAT instance's exit_levels(), not the one super() saw.
+        # The leg swap above replaces the strategy instance. Restore that
+        # instance's state before re-arming exits, so the rebuilt order
+        # uses the strategy's own (moved) stop.
         if self._restored_open_position:
+            self._apply_strategy_state_blob(final=True)
             self._reconcile_restored_exits(alert=False)
         return n
 

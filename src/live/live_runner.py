@@ -638,6 +638,10 @@ class LiveRunner:
         self._saved_exit_levels: dict | None = None
         self._restore_alerted: bool = False
         self._awaiting_restore_tick: bool = False
+        # True after a no-STATE_FIELDS restore applied keys beyond
+        # IMPLICIT_STATE_FIELDS. The rebuilt exit then keeps the stop and
+        # drops ``exit_levels()["limit"]``, which is a display value.
+        self._implicit_extra_state_restored: bool = False
         # Optional TradingGuard.to_dict. The guard stays on the app — the
         # fill poller holds that instance — so the runner only snapshots it.
         self._guard_state_provider: Callable[[], dict] | None = None
@@ -2109,6 +2113,21 @@ class LiveRunner:
             "entry_bar_index": self.broker.entry_bar_index,
         }
 
+    def _limit_for_restored_exit(self, display_limit, existing) -> int | None:
+        """Limit to install on a rebuilt exit.
+
+        A real pending broker limit stays. After implicit runtime state
+        was restored, ``exit_levels()["limit"]`` is display-only and must
+        not become an order: the strategy manages its own exits again.
+        Master's rebuild is unchanged when nothing beyond
+        ``IMPLICIT_STATE_FIELDS`` was restored.
+        """
+        if not getattr(self, "_implicit_extra_state_restored", False):
+            return display_limit
+        if existing is not None and existing.limit is not None:
+            return existing.limit
+        return None
+
     def _strategy_reported_levels(self) -> dict:
         """Stop/limit from ``strategy.exit_levels()``, if that method exists.
 
@@ -2243,15 +2262,24 @@ class LiveRunner:
         reported = self._strategy_reported_levels()
         if reported.get("stop") is not None:
             existing = self._non_synthetic_exit()
+            limit = self._limit_for_restored_exit(
+                reported.get("limit"), existing)
             if existing is None or existing.stop is None:
                 self._install_exit(
                     tag="restored_exit",
                     stop=reported.get("stop"),
-                    limit=reported.get("limit"),
+                    limit=limit,
+                )
+            remembered_limit = reported.get("limit")
+            if getattr(self, "_implicit_extra_state_restored", False):
+                remembered_limit = (
+                    existing.limit if existing is not None
+                    and existing.stop is not None
+                    else limit
                 )
             self._remember_exit(
                 stop=reported.get("stop"),
-                limit=reported.get("limit"),
+                limit=remembered_limit,
                 tag="restored_exit",
                 from_entry=self.broker.entry_tag or "",
             )
@@ -2272,10 +2300,12 @@ class LiveRunner:
                     from_entry=existing.from_entry,
                 )
             else:
+                limit = self._limit_for_restored_exit(
+                    _coerce_price(saved.get("limit")), existing)
                 self._install_exit(
                     tag=str(saved.get("tag") or "restored_exit"),
                     stop=saved_stop,
-                    limit=_coerce_price(saved.get("limit")),
+                    limit=limit,
                 )
             self.restored_without_stop = False
             self._protective_stop_only = False
@@ -2631,9 +2661,11 @@ class LiveRunner:
         self._strategy_state_blob = None
         self._strategy_state_applied_id = None
         if not self._restored_open_position:
+            self._implicit_extra_state_restored = False
             return
         saved = session_data.get("strategy_state")
         if not isinstance(saved, dict) or not saved:
+            self._implicit_extra_state_restored = False
             return
         self._strategy_state_blob = (
             saved, session_data.get("strategy_state_class"))
@@ -2677,8 +2709,19 @@ class LiveRunner:
                 getattr(self, "bot_name", ""))
             # One failure per instance. The next bar must not retry it.
             self._strategy_state_applied_id = id(self.strategy)
+            self._implicit_extra_state_restored = False
             return
         self._strategy_state_applied_id = id(self.strategy)
+        self._implicit_extra_state_restored = self._saved_implicit_extra(saved)
+
+    def _saved_implicit_extra(self, saved: dict) -> bool:
+        """True when a no-STATE_FIELDS snapshot carried more than master's fields."""
+        fields = getattr(type(self.strategy), "STATE_FIELDS", ()) or ()
+        if fields:
+            return False
+        implicit = set(getattr(
+            type(self.strategy), "IMPLICIT_STATE_FIELDS", ("stop_points",)))
+        return any(name not in implicit for name in saved)
 
     # Emit a progress tick every N bars during reload so the GUI can keep
     # the Tkinter event loop pumping (issue #79 — long-lookback strategies
