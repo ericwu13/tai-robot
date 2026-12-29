@@ -2259,9 +2259,9 @@ class PortfolioCoordinator:
         if not live:
             return
         try:
-            from scripts.dashboard import real_book
+            from src.scorecard.book import real_book
             aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=_TZ_TPE)
-            book = real_book.real_book(aware, live)
+            book = real_book(aware, live)
         except Exception:
             logger.warning("[PORTFOLIO] real P&L report read failed", exc_info=True)
             return
