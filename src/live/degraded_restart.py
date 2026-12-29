@@ -456,8 +456,12 @@ def holding_restart_block(bot_dir: str, session_key: str, now_dt: datetime,
     if status == "none":
         return ""
     if not holding:
-        return "already_restarted"
-    if status == "capped" or count >= MAX_HOLDING_AUTO_RESTARTS:
+        # Operator restart-keep writes count 0. That marker records time
+        # for the 5-minute spacing, and does not use the flat book's one
+        # automatic restart. A garbled marker still counts as used.
+        if status == "capped" or count >= 1:
+            return "already_restarted"
+    elif status == "capped" or count >= MAX_HOLDING_AUTO_RESTARTS:
         return "restart_cap"
     parsed = _parse_marker_time(at)
     if parsed is None:

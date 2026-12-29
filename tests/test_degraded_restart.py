@@ -2509,6 +2509,26 @@ def test_operator_restart_keep_keeps_position_and_refuses_like_auto(
     assert not os.path.exists(stop_file_path(semi.bot_dir))
 
 
+def test_flat_operator_restart_does_not_consume_the_one_automatic_restart(tmp_path):
+    clock = _HoldClock()
+    policy = clock.policy()
+    app = _app_view(fresh=0.0, size=0)
+    bot = str(tmp_path)
+    saved = dr.save_auto_restart(
+        bot, SESSION, old_pid=1, at=clock.stamp(), operator=True)
+    assert saved["count"] == 0
+
+    clock.advance(299.0)
+    soon = _observe_armed(policy, app, bot)
+    assert isinstance(soon, dr.AlertOnly)
+    assert soon.reason == "restart_spacing"
+
+    clock.advance(1.0)
+    later = _observe_armed(policy, app, bot)
+    assert isinstance(later, dr.RestartDecision)
+    assert later.session_key == SESSION
+
+
 def test_operator_restart_records_time_without_consuming_holding_budget(tmp_path):
     clock = _HoldClock()
     policy = clock.policy()
