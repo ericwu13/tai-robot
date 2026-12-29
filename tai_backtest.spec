@@ -150,6 +150,8 @@ a = Analysis(
         'src.evolution.grid_smoke',
         # Utils
         'src.utils.time_utils',
+        # Scorecard book (deferred import from the portfolio coordinator)
+        'src.scorecard', 'src.scorecard.book',
         # Self-update
         'src.updater',
         # Tk workbench theme / widgets / labels (Phase 1 UI modernization)

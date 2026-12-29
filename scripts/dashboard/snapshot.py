@@ -31,6 +31,7 @@ from scripts.monitor.common import (
 )
 from scripts.dashboard import fileio, real_pnl
 from scripts.dashboard.i18n import T
+from src.scorecard.book import trading_day_start
 from src.live.headless import (
     headless_marker_path, parse_headless_marker, process_create_time,
     stop_requested,
@@ -367,20 +368,6 @@ def read_session(bot_dir: str, *, fresh: bool = False) -> dict:
         return data
     data = _read_if_changed(path, fileio.read_json, lambda d: isinstance(d, dict))
     return data if isinstance(data, dict) else {}
-
-
-def trading_day_start(now: datetime) -> datetime:
-    """Start of the TAIFEX trading day containing ``now``: the most recent
-    night-session open (15:00 TPE of the previous business day). Falls
-    back to TPE midnight when the session calendar is unavailable."""
-    try:
-        from src.regime.switch_logic import latest_night_session
-        night = latest_night_session(now)
-        if night is not None:
-            return night.open_dt.astimezone(TZ_TPE)
-    except Exception:  # noqa: BLE001 — a broken calendar must not break the page
-        pass
-    return now.astimezone(TZ_TPE).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def shown_session(now: datetime):
