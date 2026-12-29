@@ -73,19 +73,19 @@ Deploy flags: `--strategy "<name or unique substring>"`, `--mode paper|auto`
    agents. A teammate running this session cannot authorise real orders;
    ask them to get Eric's yes. Claude Code also prompts before any
    `deploy … --mode auto` command (`.claude/settings.json`). A `session.json` whose `trading_mode` is
-   `auto`/`semi_auto` does NOT carry over — the CLI restarts it as paper
-   unless told otherwise, so when restarting a real-order bot, ask:
-   "resume as paper, or auto (real orders)?". `semi_auto` cannot run
-   headless at all (10-second order-confirm dialog) — those bots restart
-   from the workbench (`deploy-check` has the recipe).
+   `auto`/`semi_auto` does NOT carry over — a stop+deploy restarts it as paper
+   unless told otherwise, so when restarting a real-order bot with stop+deploy, ask:
+   "resume as paper, or auto (real orders)?". `restart-keep` keeps the running mode
+   (no `--mode`). `semi_auto` cannot run headless (order-confirm dialog) — those
+   bots restart from the workbench (`deploy-check` has the recipe).
    **Before restarting any Steven bot, read its current mode** from the
    dashboard `/api/fleet` (`mode`; the page shows 實單 for real orders) or
-   `status --json`. If it runs `--mode auto`, restarting
-   it without `--mode auto` silently demotes it to paper, and restarting
-   it with `--mode auto` needs the owner's yes in THIS conversation.
+   `status --json`. If it runs `--mode auto`, a stop+deploy without `--mode auto`
+   silently demotes it to paper, and that stop+deploy with `--mode auto` needs
+   the owner's yes in THIS conversation.
 2. **Not already running.** `status` must show `running: false`. If it is
-   running, deploying again is refused (exit 4, lock conflict); a
-   restart is `stop` first (below). `.lock` is never deleted by hand.
+   running, deploying again is refused (exit 4, lock conflict). A flatten
+   restart is `stop` first (below). To keep the position, use `restart-keep` (below); do not write `STOP`. `.lock` is never deleted by hand.
 3. **Strategy name resolves to exactly one entry** — run `strategies`
    and pass the display name (or a substring only it contains; the CLI
    errors on ambiguity, exit 1). Regime legs likewise.
