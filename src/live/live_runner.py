@@ -71,6 +71,16 @@ def _position_is_open(broker) -> bool:
     return size > 0
 
 
+def note_strategy_built(strategy) -> None:
+    """Call once on a new strategy instance, before its first bar.
+
+    getattr: a test double need not derive from ``BacktestStrategy``.
+    """
+    note = getattr(strategy, "note_built", None)
+    if callable(note):
+        note()
+
+
 def _saved_side_agrees(state: dict, broker) -> bool:
     """True when a saved ``side`` matches the broker, or no side was saved.
 
@@ -544,6 +554,7 @@ class LiveRunner:
         strategy_display_name: str = "",
     ):
         self.strategy = strategy
+        note_strategy_built(strategy)
         self.symbol = symbol
         self.point_value = point_value
         self.bot_name = bot_name
@@ -1145,6 +1156,7 @@ class LiveRunner:
 
         # Atomic swap
         self.strategy = new_strategy
+        note_strategy_built(new_strategy)
         self.strategy_display_name = display_name
         self.broker.strategy_label = display_name
         # Clear stale orders from the outgoing strategy
@@ -2244,11 +2256,17 @@ class LiveRunner:
         if reported.get("stop") is not None:
             existing = self._non_synthetic_exit()
             if existing is None or existing.stop is None:
+                # The strategy has its stop back, so it takes its own
+                # profit again. Its reported limit may be for the display
+                # only (#549). A limit that was already resting stays.
                 self._install_exit(
                     tag="restored_exit",
                     stop=reported.get("stop"),
-                    limit=reported.get("limit"),
+                    limit=existing.limit if existing is not None else None,
                 )
+            elif existing.tag == "restored_exit":
+                # Installed before the strategy had its values back.
+                existing.limit = None
             self._remember_exit(
                 stop=reported.get("stop"),
                 limit=reported.get("limit"),

@@ -54,7 +54,10 @@ from ..regime.switch_logic import (
     last_completed_night,
 )
 from .bar_aggregator import BarAggregator, aggregate_bars
-from .live_runner import LiveRunner, _INTERVAL_SECONDS, _mode_to_source, load_1m_bars_from_csvs
+from .live_runner import (
+    LiveRunner, _INTERVAL_SECONDS, _mode_to_source, load_1m_bars_from_csvs,
+    note_strategy_built,
+)
 from .session_store import save_session
 
 if TYPE_CHECKING:                       # pragma: no cover
@@ -956,6 +959,7 @@ class RegimeSwitchingRunner(LiveRunner):
             if name in self._strategies_registry:
                 cls = self._strategies_registry[name]
                 self.strategy = cls()
+                note_strategy_built(self.strategy)
                 self.strategy_display_name = name
                 self.broker.strategy_label = name
                 self._active_leg = saved_leg
@@ -984,6 +988,7 @@ class RegimeSwitchingRunner(LiveRunner):
         # The leg swap above replaces the strategy instance. Re-arm exits
         # against THAT instance's exit_levels(), not the one super() saw.
         if self._restored_open_position:
+            self._apply_strategy_state_blob(final=True)
             self._reconcile_restored_exits(alert=False)
         return n
 
