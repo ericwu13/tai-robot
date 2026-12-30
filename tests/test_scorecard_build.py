@@ -327,7 +327,8 @@ def test_win_rate_null_with_no_trades_and_quiet_day_complete(tmp_path):
     recon = doc["reconciliation"]
     assert isinstance(recon, dict)
     assert recon["band_twd"] == 20
-    assert recon["status"] in ("ok", "mismatch", "unavailable")
+    assert recon["status"] == "ok"
+    assert recon["mismatches"] == []
 
 
 @pytest.mark.parametrize("kind,reason", [

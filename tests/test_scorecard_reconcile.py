@@ -408,14 +408,24 @@ def test_missing_rights_before_last_fill_open_book_and_coverage_unavailable(tmp_
     inst = _install(
         tmp_path / "beforefill", sleeves=fx["sleeves"], trades=fx["trades"],
         orders=late_orders, fills=late_fills, rights=before_fill)
-    recon = _generate(inst)[1]["reconciliation"]
+    rt = inst["runtime"]
+    doc, _ = build_scorecard(
+        trading_day=DAY, log_dir=rt["log_dir"], state_dir=rt["state_dir"],
+        symbol=rt["symbol"], point_value=rt["point_value"],
+        sleeves=rt["sleeves"], config_path=rt["config_path"],
+        now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
+    recon = doc["reconciliation"]
     assert recon["status"] == "unavailable"
-    assert "rights_before_last_fill" in recon["unavailable_reasons"]
+    assert (
+        "rights_before_last_fill" in recon["unavailable_reasons"]
+        or "missing_rights" in recon["unavailable_reasons"]
+    )
 
+    open_rights = dict(fx["rights"])
+    open_rights["oi_net"] = 1
     inst = _install(
         tmp_path / "open", sleeves=fx["sleeves"], trades=fx["trades"],
-        orders=fx["orders"], fills=fx["fills"], rights=fx["rights"],
-        state_extra={"current_real_net_qty": 1})
+        orders=fx["orders"], fills=fx["fills"], rights=open_rights)
     rt = inst["runtime"]
     doc, _ = build_scorecard(
         trading_day=DAY, log_dir=rt["log_dir"], state_dir=rt["state_dir"],
@@ -423,7 +433,7 @@ def test_missing_rights_before_last_fill_open_book_and_coverage_unavailable(tmp_
         sleeves=rt["sleeves"], config_path=rt["config_path"],
         now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
     assert doc["reconciliation"]["status"] == "unavailable"
-    assert "open_book" in doc["reconciliation"]["unavailable_reasons"]
+    assert "missing_rights" in doc["reconciliation"]["unavailable_reasons"]
 
     inst = _install(
         tmp_path / "dropped", sleeves=fx["sleeves"], trades=fx["trades"],
@@ -611,7 +621,119 @@ def test_handoff_side_without_fill_is_attribution_not_broker_mismatch(tmp_path):
         sleeves=rt["sleeves"], config_path=rt["config_path"],
         now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
     recon = doc["reconciliation"]
-    assert any(m["layer"] == "attribution" for m in recon["mismatches"])
-    assert not any(m["layer"] == "fill" and m.get("actual") == "foreign"
-                   for m in recon["mismatches"])
-    assert recon["status"] in ("mismatch", "unavailable")
+    assert recon["status"] == "mismatch", recon
+    assert recon["mismatches"]
+    assert all(m["layer"] == "attribution" for m in recon["mismatches"])
+    assert not any(m["layer"] == "fill" for m in recon["mismatches"])
+
+
+def test_rights_at_134459_alone_is_unavailable(tmp_path):
+    fx = _one_round_trip()
+    rights = _rights_payload(
+        fx["gross"], fx["fee"], fx["tax"],
+        read_at=f"{DAY}T13:44:59+08:00")
+    inst = _install(
+        tmp_path, sleeves=fx["sleeves"], trades=fx["trades"],
+        orders=fx["orders"], fills=fx["fills"], rights=rights)
+    rt = inst["runtime"]
+    doc, _ = build_scorecard(
+        trading_day=DAY, log_dir=rt["log_dir"], state_dir=rt["state_dir"],
+        symbol=rt["symbol"], point_value=rt["point_value"],
+        sleeves=rt["sleeves"], config_path=rt["config_path"],
+        now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
+    assert doc["reconciliation"]["status"] == "unavailable"
+    assert "missing_rights" in doc["reconciliation"]["unavailable_reasons"]
+
+
+def test_multiset_price_mismatch(tmp_path):
+    seq = "5370000000401"
+    trade = _trade(
+        side="LONG", entry_dt=f"{DAY} 09:16", exit_dt=f"{DAY} 12:01",
+        sim_in=38645, sim_out=38645, real_in=38645, real_out=38645,
+        seq_in=seq, seq_out="5370000000402")
+    trade["qty"] = 2
+    trade["real_lots"] = 2
+    orders = [
+        dict(_order(seq, 0, 2, 38645, f"{DAY} 09:16:02"), qty=2, fill_qty=1),
+        dict(_order(seq, 0, 2, 38646, f"{DAY} 09:16:03"), qty=2, fill_qty=1,
+             delta_qty=2, buy_sell="BUY"),
+        _order("5370000000402", 2, 0, 38645, f"{DAY} 12:01:03"),
+    ]
+    # Second partial keeps the same from/to so group_orders joins the seq.
+    orders[1]["current_net_qty"] = 0
+    orders[1]["target_net_qty"] = 2
+    fills = [
+        _deal_row(seq, 38645, f"{DAY} 09:16:02", deal="m1", qty=1),
+        _deal_row(seq, 38645, f"{DAY} 09:16:03", deal="m2", qty=1),
+        _deal_row("5370000000402", 38645, f"{DAY} 12:01:03", deal="m3", qty=2),
+    ]
+    orders[2]["qty"] = 2
+    orders[2]["fill_qty"] = 2
+    gross = 0
+    cost = trade_cost(PV, 38645, 38645, 2)
+    rights = _rights_payload(gross, 60, int(cost - 60),
+                             read_at=f"{DAY}T13:50:00+08:00")
+    sleeves = [{"sleeve_id": "depv2", "strategy_name": "DEPV2",
+                "execution_mode": "real"}]
+    inst = _install(
+        tmp_path, sleeves=sleeves, trades={"depv2": [trade]},
+        orders=orders, fills=fills, rights=rights)
+    recon = build_scorecard(
+        trading_day=DAY, log_dir=inst["runtime"]["log_dir"],
+        state_dir=inst["runtime"]["state_dir"],
+        symbol="TMF00", point_value=PV, sleeves=inst["runtime"]["sleeves"],
+        config_path=inst["runtime"]["config_path"],
+        now=_tpe(f"{DAY} 14:00"), execution_mode="auto")[0]["reconciliation"]
+    assert recon["status"] == "mismatch", recon
+    assert any(m["layer"] == "fill" and str(m["key"]).endswith(":price")
+               for m in recon["mismatches"])
+
+
+def test_catch_up_after_night_entry_still_ok(tmp_path):
+    fx = _one_round_trip()
+    inst = _install(
+        tmp_path, sleeves=fx["sleeves"], trades=fx["trades"],
+        orders=fx["orders"] + [
+            _order("5370000000501", 0, 1, 38900, f"{DAY} 15:30:00"),
+        ],
+        fills=fx["fills"], rights=fx["rights"],
+        state_extra={"current_real_net_qty": 1})
+    rec = start_recorder(str(inst["state"]))
+    assert rec is not None
+    try:
+        rec.enqueue_fill(_deal_row(
+            "5370000000501", 38900, f"{DAY} 15:30:00", deal="n1"))
+        rec.flush(timeout=2.0)
+    finally:
+        rec.stop()
+    rt = inst["runtime"]
+    doc, _ = build_scorecard(
+        trading_day=DAY, log_dir=rt["log_dir"], state_dir=rt["state_dir"],
+        symbol=rt["symbol"], point_value=rt["point_value"],
+        sleeves=rt["sleeves"], config_path=rt["config_path"],
+        now=_tpe(f"{DAY} 16:00"), execution_mode="auto")
+    recon = doc["reconciliation"]
+    assert recon["status"] == "ok", recon
+    assert recon["checked"]["position"]["coordinator"] == 0
+    assert recon["checked"]["position"]["broker"] == 0
+
+
+def test_empty_symbol_does_not_crash(tmp_path):
+    fx = _one_round_trip()
+    inst = _install(
+        tmp_path, sleeves=fx["sleeves"], trades=fx["trades"],
+        orders=fx["orders"], fills=fx["fills"], rights=fx["rights"])
+    state_path = inst["state"] / "portfolio_state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["symbol"] = ""
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    rt = inst["runtime"]
+    doc, _ = build_scorecard(
+        trading_day=DAY, log_dir=rt["log_dir"], state_dir=rt["state_dir"],
+        symbol=rt["symbol"], point_value=rt["point_value"],
+        sleeves=rt["sleeves"], config_path=rt["config_path"],
+        now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
+    recon = doc["reconciliation"]
+    assert isinstance(recon, dict)
+    assert recon["status"] in ("ok", "mismatch", "unavailable")
+    assert "reconcile_error" not in (recon.get("unavailable_reasons") or [])

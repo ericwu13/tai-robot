@@ -16,6 +16,7 @@ flat book, or an unreadable money input is ``unavailable``, never a pass.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -27,7 +28,7 @@ BAND_TWD = 20
 TZ_TPE = timezone(timedelta(hours=8))
 DAY_CLOSE_HOUR = 13
 DAY_CLOSE_MINUTE = 45
-# Same closed afternoon window as loss_baseline: [13:45, 15:00] TPE.
+# Closed afternoon window: 13:45 <= read_at < 15:00 TPE.
 # note_rights latches on trading_day_key, which rolls at 15:00, so the
 # recorder writes a second snapshot the same calendar evening. That
 # night-session reading belongs to the next TAIFEX day.
@@ -149,6 +150,67 @@ def _order_netted(order: dict, action: str) -> bool:
             or (act == "exit" and abs(net_to) > abs(net_from)))
 
 
+def _price_counter_from_fills(fills: list[dict], booked_qty: int) -> Counter:
+    counts: Counter = Counter()
+    for event in fills:
+        price = _as_int(event.get("price"), 0) or 0
+        qty = _fill_qty(event, booked_qty or 1)
+        if price > 0 and qty > 0:
+            counts[price] += qty
+    return counts
+
+
+def _booked_price_counter(order: dict) -> Counter | None:
+    """Lot-expanded fill prices for one booking. None when qty cannot be split."""
+    filled = int(order.get("filled") or order.get("qty") or 0)
+    prices = []
+    for part in order.get("_fill_prices") or []:
+        px = _as_int(part)
+        if px:
+            prices.append(px)
+    if not prices:
+        px = _as_int(order.get("price"))
+        if px and filled > 0:
+            return Counter({px: filled})
+        return Counter()
+    if filled > 0 and len(prices) == filled:
+        return Counter(prices)
+    if filled > 0 and len(set(prices)) == 1:
+        return Counter({prices[0]: filled})
+    if filled > 0 and len(prices) != filled:
+        return None
+    return Counter(prices)
+
+
+def _close_net_from_orders(orders: list[dict], trading_day: str) -> int | None:
+    """Coordinator net at day close from recorded bookings, not live state."""
+    try:
+        close = datetime.strptime(trading_day + " 13:45:00", "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=TZ_TPE)
+    except ValueError:
+        return None
+    last = None
+    last_when = None
+    for order in orders:
+        if book._is_paper(order):
+            continue
+        when = _parse_when(order.get("time"))
+        if when is None or when > close:
+            continue
+        if last_when is None or when >= last_when:
+            last = order
+            last_when = when
+    if last is None:
+        return 0
+    net_to = last.get("net_to")
+    if net_to is None or net_to == "":
+        return None
+    try:
+        return int(net_to)
+    except (TypeError, ValueError):
+        return None
+
+
 def _fill_qty(event: dict, booked_qty: int) -> int:
     qty = _as_int(event.get("qty"), 0) or 0
     # fill_report books a qty-0 deal row as the 1-lot fill.
@@ -192,10 +254,25 @@ def _last_fill_when(fills: list[dict], orders: list[dict]) -> datetime | None:
     return latest
 
 
-def _rights_after_close(events: list[dict], trading_day: str) -> dict | None:
-    """Last rights reading in [13:45, 15:00] TPE on ``trading_day``."""
+def rights_after_close(events: list[dict], trading_day: str) -> dict | None:
+    """Last eligible close-window ``rights`` snapshot for ``trading_day``.
+
+    Eligible means calendar date ``trading_day``,
+    ``13:45 <= read_at < 15:00`` TPE, after that day's last broker fill,
+    and a flat book (``oi_net == 0``). Later same-calendar-day night
+    snapshots are ignored. Shared by the builder and reconciliation.
+    """
+    last_fill = None
+    for event in events or []:
+        if event.get("event") != "broker_fill":
+            continue
+        when = _parse_when(event.get("deal_ts")) or _parse_when(event.get("recv_at"))
+        if when is None or not _on_trading_day(when, trading_day):
+            continue
+        if last_fill is None or when > last_fill:
+            last_fill = when
     found = None
-    for event in events:
+    for event in events or []:
         if event.get("event") != "rights":
             continue
         when = _parse_when(event.get("read_at"))
@@ -206,7 +283,12 @@ def _rights_after_close(events: list[dict], trading_day: str) -> dict | None:
         clock = (when.hour, when.minute, when.second)
         if clock < (DAY_CLOSE_HOUR, DAY_CLOSE_MINUTE, 0):
             continue
-        if clock > (RIGHTS_WINDOW_END_HOUR, RIGHTS_WINDOW_END_MINUTE, 0):
+        if clock >= (RIGHTS_WINDOW_END_HOUR, RIGHTS_WINDOW_END_MINUTE, 0):
+            continue
+        if last_fill is not None and when <= last_fill:
+            continue
+        oi_net = _as_int(event.get("oi_net"), None)
+        if oi_net is None or oi_net != 0:
             continue
         found = event
     return found
@@ -270,7 +352,7 @@ def _sleeve_lots_by_seq(log_dir: str, state: dict) -> dict[str, int]:
 
     symbol = str(state.get("symbol") or "").strip()
     if not symbol:
-        return lots
+        return {}
     for row in state.get("sleeves") or []:
         if not isinstance(row, dict):
             continue
@@ -490,29 +572,19 @@ def _reconcile_day(
         if order is None:
             mismatches.append(_mismatch("fill", seq or "(no-seq)", "booking", "foreign"))
             continue
-        booked_price = order.get("price")
-        fill_prices = []
-        for part in order.get("_fill_prices") or []:
-            px = _as_int(part)
-            if px:
-                fill_prices.append(px)
-        if not fill_prices:
-            px = _as_int(booked_price)
-            if px:
-                fill_prices.append(px)
-        if broker_qty > booked_qty:
+        if broker_qty != booked_qty:
             mismatches.append(_mismatch("fill", seq, booked_qty, broker_qty))
-        elif broker_qty < booked_qty:
-            mismatches.append(_mismatch("fill", seq, booked_qty, broker_qty))
-        elif broker_qty != booked_qty:
-            mismatches.append(_mismatch("fill", seq, booked_qty, broker_qty))
-        for event in seq_fills:
-            price = _as_int(event.get("price"), 0) or 0
-            if fill_prices and price not in fill_prices:
-                expected = fill_prices[0] if len(fill_prices) == 1 else fill_prices
-                mismatches.append(_mismatch("fill", f"{seq}:price", expected, price))
-            elif not fill_prices and price:
-                mismatches.append(_mismatch("fill", f"{seq}:price", booked_price, price))
+        booked_prices = _booked_price_counter(order)
+        broker_prices = _price_counter_from_fills(seq_fills, booked_qty)
+        if booked_prices is None:
+            mismatches.append(_mismatch(
+                "fill", f"{seq}:price", "booked fills", dict(broker_prices)))
+        elif booked_prices != broker_prices:
+            mismatches.append(_mismatch(
+                "fill", f"{seq}:price",
+                dict(sorted(booked_prices.items())),
+                dict(sorted(broker_prices.items())),
+            ))
 
     for seq, order in orders_by_seq.items():
         if seq not in fills_by_seq:
@@ -555,8 +627,8 @@ def _reconcile_day(
             key = f"{row.get('strategy') or 'sleeve'}:{row.get('exit_time') or ''}"
             mismatches.append(_mismatch("attribution", key, "attributed", "unattributed"))
 
-    rights = _rights_after_close(events, trading_day)
-    coord_net = _as_int(state.get("current_real_net_qty"), 0) or 0
+    rights = rights_after_close(events, trading_day)
+    close_net = _close_net_from_orders(grouped, trading_day)
     oi_net = _as_int(rights.get("oi_net"), None) if rights else None
     last_fill = _last_fill_when(day_fills, day_orders)
     rights_when = _parse_when(rights.get("read_at")) if rights else None
@@ -568,13 +640,15 @@ def _reconcile_day(
             reasons.append("missing_rights")
         elif last_fill is not None and rights_when <= last_fill:
             reasons.append("rights_before_last_fill")
-        if coord_net != 0 or (oi_net is not None and oi_net != 0):
+        if close_net is None:
+            reasons.append("close_net_unknown")
+        elif close_net != 0 or (oi_net is not None and oi_net != 0):
             reasons.append("open_book")
         if oi_net is None:
             reasons.append("missing_oi_net")
 
-    if oi_net is not None and oi_net != coord_net:
-        mismatches.append(_mismatch("position", "eod_net", coord_net, oi_net))
+    if oi_net is not None and close_net is not None and oi_net != close_net:
+        mismatches.append(_mismatch("position", "eod_net", close_net, oi_net))
 
     score_cost, score_net, money_missing = _account_day_money(trips, trading_day)
     rights_fee = rights_tax = rights_net = None
@@ -590,7 +664,7 @@ def _reconcile_day(
     checked = {
         "fills": len(day_fills),
         "bookings": len(day_orders),
-        "position": {"broker": oi_net, "coordinator": coord_net},
+        "position": {"broker": oi_net, "coordinator": close_net},
         "bridge": bridge,
     }
 
@@ -605,6 +679,7 @@ def _reconcile_day(
         and "open_book" not in reasons
         and "missing_rights" not in reasons
         and "missing_oi_net" not in reasons
+        and "close_net_unknown" not in reasons
     )
     if money_ready:
         rights_cost = int(rights_fee) + int(rights_tax)

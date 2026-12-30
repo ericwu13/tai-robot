@@ -23,14 +23,17 @@ from src.regime.switch_logic import holiday_calendar_degraded
 from src.scorecard import book
 from src.scorecard.context import STATUS_ERROR, refresh_context, resolve_news_paths
 from src.scorecard.events import dedupe_broker_fills
-from src.scorecard.reconcile import broker_new_close, reconcile_day, unavailable_result
+from src.scorecard.reconcile import (
+    broker_new_close,
+    reconcile_day,
+    rights_after_close,
+    unavailable_result,
+)
 from src.utils import fileio
 from src.utils.sleeve_book import sleeve_view
 
 SCHEMA_VERSION = 1
 TZ_TPE = timezone(timedelta(hours=8))
-DAY_CLOSE_HOUR = 13
-DAY_CLOSE_MINUTE = 45
 
 _EVENT_TIME_KEYS = (
     "recv_at", "read_at", "sent_at", "ack_at", "deal_ts", "fill_dt",
@@ -287,23 +290,6 @@ def load_exec_events(state_dir: str) -> tuple[list[dict] | None, str, int]:
             status = "malformed"
         rows.extend(loaded)
     return rows, status, skipped
-
-
-def rights_after_close(events: list[dict], trading_day: str) -> dict | None:
-    """The post-13:45 ``rights`` snapshot for ``trading_day``, if present."""
-    found = None
-    for event in events:
-        if event.get("event") != "rights":
-            continue
-        when = _parse_when(event.get("read_at")) or _event_when(event)
-        if when is None:
-            continue
-        if when.strftime("%Y-%m-%d") != trading_day:
-            continue
-        if (when.hour, when.minute) < (DAY_CLOSE_HOUR, DAY_CLOSE_MINUTE):
-            continue
-        found = event
-    return found
 
 
 def _load_settings_news(config_path: str) -> dict[str, str]:
