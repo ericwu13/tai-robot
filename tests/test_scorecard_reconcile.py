@@ -237,6 +237,48 @@ def test_matching_day_reconciles(tmp_path):
     assert fill["effect"] == "open"
 
 
+def test_night_session_rights_after_1500_do_not_replace_close_window(tmp_path):
+    """note_rights latches on trading_day_key, which rolls at 15:00.
+
+    A later same-calendar-day snapshot is the next night, not this day's
+    close. Catch-up / CLI rebuild after 15:00 must keep the 13:50 reading.
+    """
+    fx = _one_round_trip()
+    inst = _install(tmp_path, sleeves=fx["sleeves"], trades=fx["trades"],
+                    orders=fx["orders"], fills=fx["fills"], rights=fx["rights"])
+    rec = start_recorder(str(inst["state"]))
+    assert rec is not None
+    try:
+        rec.enqueue("rights", _rights_payload(
+            fx["gross"] + 400, fx["fee"] + 40, fx["tax"],
+            read_at=f"{DAY}T15:30:00+08:00"))
+        rec.flush(timeout=2.0)
+    finally:
+        rec.stop()
+    written, doc = _generate(inst, now=_tpe(f"{DAY} 16:00"))
+    assert DAY in written
+    recon = doc["reconciliation"]
+    assert recon["status"] == "ok", recon
+    assert recon["checked"]["fees_tax"]["delta"] == 0
+    assert recon["checked"]["net_pnl"]["delta"] == 0
+
+    # A night-only snapshot is not a close-window reading.
+    inst2 = _install(
+        tmp_path / "night_only", sleeves=fx["sleeves"], trades=fx["trades"],
+        orders=fx["orders"], fills=fx["fills"],
+        rights=_rights_payload(
+            fx["gross"], fx["fee"], fx["tax"],
+            read_at=f"{DAY}T15:30:00+08:00"))
+    rt = inst2["runtime"]
+    doc2, _ = build_scorecard(
+        trading_day=DAY, log_dir=rt["log_dir"], state_dir=rt["state_dir"],
+        symbol=rt["symbol"], point_value=rt["point_value"],
+        sleeves=rt["sleeves"], config_path=rt["config_path"],
+        now=_tpe(f"{DAY} 16:00"), execution_mode="auto")
+    assert doc2["reconciliation"]["status"] == "unavailable"
+    assert "missing_rights" in doc2["reconciliation"]["unavailable_reasons"]
+
+
 def test_fees_and_net_band_20_passes_21_fails(tmp_path):
     fx = _one_round_trip()
     for delta, expect in ((20, "ok"), (21, "mismatch"), (-20, "ok"), (-21, "mismatch")):

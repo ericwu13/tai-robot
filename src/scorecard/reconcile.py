@@ -9,8 +9,8 @@ the match key — orders are sent as the continuous symbol (``TM0000``).
 
 Login-replayed fills drop on the existing deal identity
 (``events.deal_identity``). Missing capture, a rights reading that is
-not a post-close flat-book snapshot after the last fill, or an
-unreadable money input is ``unavailable``, never a pass.
+not in the closed window 13:45–15:00 TPE after the last fill with a
+flat book, or an unreadable money input is ``unavailable``, never a pass.
 """
 
 from __future__ import annotations
@@ -27,6 +27,12 @@ BAND_TWD = 20
 TZ_TPE = timezone(timedelta(hours=8))
 DAY_CLOSE_HOUR = 13
 DAY_CLOSE_MINUTE = 45
+# Same closed afternoon window as loss_baseline: [13:45, 15:00] TPE.
+# note_rights latches on trading_day_key, which rolls at 15:00, so the
+# recorder writes a second snapshot the same calendar evening. That
+# night-session reading belongs to the next TAIFEX day.
+RIGHTS_WINDOW_END_HOUR = 15
+RIGHTS_WINDOW_END_MINUTE = 0
 
 _UNAVAILABLE = "unavailable"
 _OK = "ok"
@@ -187,6 +193,7 @@ def _last_fill_when(fills: list[dict], orders: list[dict]) -> datetime | None:
 
 
 def _rights_after_close(events: list[dict], trading_day: str) -> dict | None:
+    """Last rights reading in [13:45, 15:00] TPE on ``trading_day``."""
     found = None
     for event in events:
         if event.get("event") != "rights":
@@ -196,7 +203,10 @@ def _rights_after_close(events: list[dict], trading_day: str) -> dict | None:
             continue
         if when.strftime("%Y-%m-%d") != trading_day:
             continue
-        if (when.hour, when.minute) < (DAY_CLOSE_HOUR, DAY_CLOSE_MINUTE):
+        clock = (when.hour, when.minute, when.second)
+        if clock < (DAY_CLOSE_HOUR, DAY_CLOSE_MINUTE, 0):
+            continue
+        if clock > (RIGHTS_WINDOW_END_HOUR, RIGHTS_WINDOW_END_MINUTE, 0):
             continue
         found = event
     return found
