@@ -161,6 +161,7 @@ def test_spec_hiddenimports_scorecard_event_modules():
             "src.scorecard.context",
             "src.scorecard.build",
             "src.scorecard.generate",
+            "src.scorecard.reconcile",
         )
         if name not in hidden
     ]

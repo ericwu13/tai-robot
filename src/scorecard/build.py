@@ -23,6 +23,7 @@ from src.regime.switch_logic import holiday_calendar_degraded
 from src.scorecard import book
 from src.scorecard.context import STATUS_ERROR, refresh_context, resolve_news_paths
 from src.scorecard.events import dedupe_broker_fills
+from src.scorecard.reconcile import broker_new_close, reconcile_day, unavailable_result
 from src.utils import fileio
 from src.utils.sleeve_book import sleeve_view
 
@@ -661,6 +662,15 @@ def build_scorecard(
                 matched = legs_index.get(seq) or []
                 shared = len({str(leg.get("sleeve") or "") for leg in matched}) > 1
                 order = orders_by_seq.get(seq) or {}
+                new_close = None
+                effect = ""
+                if order:
+                    try:
+                        new_close = broker_new_close(
+                            int(order.get("net_from")), int(order.get("net_to")))
+                    except (TypeError, ValueError):
+                        new_close = None
+                    effect = str(order.get("effect") or "")
                 fill_rows.append({
                     "trading_day": trading_day,
                     "sleeve": sid,
@@ -673,6 +683,13 @@ def build_scorecard(
                     "slippage": slip,
                     "shared": shared,
                     "netted": _order_netted(order, action) if order else False,
+                    "sNewClose": new_close,
+                    "broker_new_close": (
+                        "new" if new_close == 0 else
+                        "close" if new_close == 1 else
+                        "auto" if new_close == 2 else ""
+                    ),
+                    "effect": effect,
                 })
 
         sim_metrics = _metrics_from_nets(sim_nets, sim_lots, sim_gross, sim_cost) if day_trades else _empty_metrics()
@@ -765,8 +782,23 @@ def build_scorecard(
         "incomplete_reasons": reasons,
         "sleeves": sleeve_rows,
         "account": account,
-        "reconciliation": "unavailable",
+        "reconciliation": unavailable_result(reasons=["not_run"]),
     }
+    try:
+        doc["reconciliation"] = reconcile_day(
+            trading_day=trading_day,
+            log_dir=log_dir,
+            state_dir=state_dir,
+            symbol=symbol,
+            state=state if isinstance(state, dict) else {},
+            orders=grouped,
+            events=events,
+            event_status=event_status,
+            event_skipped=event_skipped,
+            now=moment,
+        )
+    except Exception:
+        doc["reconciliation"] = unavailable_result(reasons=["reconcile_error"])
     return doc, fill_rows
 
 

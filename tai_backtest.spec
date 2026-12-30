@@ -173,6 +173,7 @@ a = Analysis(
         'src.scorecard.context',
         'src.scorecard.build',
         'src.scorecard.generate',
+        'src.scorecard.reconcile',
     ],
     hookspath=[],
     hooksconfig={},
