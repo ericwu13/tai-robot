@@ -23,6 +23,13 @@ The sim trade an exit belongs to has always closed before the order is
 sent, and a sim trade can also close before its own entry fill arrives.
 A leg names its trade by the entry bar index and time, so a price lands
 on that trade whether it is still open or already closed.
+
+A same-side handoff (#555) sends no order: one real sleeve goes flat
+and another opens the same side and qty on that bar. The transferred
+lot keeps the closing sleeve's recorded real entry price, written as
+that sleeve's real exit and the opening sleeve's real entry, with the
+``handoff`` marker. Anything that cannot be priced that way writes
+nothing.
 """
 
 from __future__ import annotations
@@ -34,6 +41,9 @@ from ..backtest.broker import OrderSide
 
 # (entry_bar_index, entry_dt) of an open sim position.
 EntryId = tuple[int, str]
+
+# Persisted on the handoff sides. ``book.py`` matches it when the seq is empty.
+HANDOFF_MARK = "handoff"
 
 
 @dataclass
@@ -443,3 +453,111 @@ def mark_unallocated_paper(broker: Any, leg: SleeveLeg, seq: str) -> None:
         trade.exit_order_seq = ""
         trade.real_exit_price = 0
         trade.real_exit_dt = ""
+
+
+def handoff_marked(value) -> bool:
+    """True when ``value`` is the persisted same-side handoff marker."""
+    return str(value or "").strip() == HANDOFF_MARK
+
+
+def detect_same_side_handoff(
+    book: LegBook, brokers: dict[str, Any],
+) -> tuple[str, str, EntryId, int] | None:
+    """``(closer, opener, closer entry, qty)`` for one unambiguous handoff.
+
+    Books only when exactly one real sleeve goes from a position to flat
+    and exactly one other real sleeve goes from flat to a position, on
+    the same side and the same qty, and every other real sleeve is
+    unchanged. A size change that is not flat-to-position, two closers
+    or two openers, a qty mismatch, or an opposite-side move returns
+    None: the handed-off qty cannot be priced from one recorded cost.
+    """
+    closers: list[tuple[str, int]] = []
+    openers: list[tuple[str, int]] = []
+    sids = list(book.positions)
+    for sid in brokers:
+        if sid not in book.positions:
+            sids.append(sid)
+    for sid in sids:
+        before = int(book.positions.get(sid, 0) or 0)
+        broker = brokers.get(sid)
+        after = signed_position(broker) if broker is not None else 0
+        if before == after:
+            continue
+        if before != 0 and after == 0:
+            closers.append((sid, before))
+        elif before == 0 and after != 0:
+            openers.append((sid, after))
+        else:
+            return None
+    if len(closers) != 1 or len(openers) != 1:
+        return None
+    closer_id, closer_pos = closers[0]
+    opener_id, opener_pos = openers[0]
+    if _sign(closer_pos) != _sign(opener_pos):
+        return None
+    qty = abs(int(closer_pos))
+    if qty <= 0 or qty != abs(int(opener_pos)):
+        return None
+    entry = book.entries.get(closer_id)
+    if entry is None:
+        return None
+    return closer_id, opener_id, entry, qty
+
+
+def apply_same_side_handoff(
+    closer: Any,
+    opener: Any,
+    entry: EntryId,
+    qty: int,
+    fill_dt: str,
+) -> int:
+    """Write the closer's recorded real entry as both handoff prices.
+
+    Returns the price written, or 0 when nothing was written. Never
+    guesses: a missing recorded real price, a qty the closer's trade
+    does not hold as real, or a side that already has a price or a seq
+    leaves both sleeves unchanged.
+    """
+    qty = int(qty or 0)
+    if qty <= 0 or closer is None or opener is None:
+        return 0
+    trade = _closed_trade(closer, entry)
+    if trade is None or open_entry_id(closer) == entry:
+        return 0
+    price = int(getattr(trade, "real_entry_price", 0) or 0)
+    if price <= 0:
+        return 0
+    if int(getattr(trade, "qty", 0) or 0) != qty:
+        return 0
+    lots = _trade_real_lots(trade)
+    if lots is not None and lots != qty:
+        return 0
+    if int(getattr(trade, "real_exit_price", 0) or 0) != 0:
+        return 0
+    if str(getattr(trade, "exit_order_seq", "") or "").strip():
+        return 0
+    if handoff_marked(getattr(trade, "exit_handoff", "")):
+        return 0
+    if signed_position(opener) == 0 or abs(signed_position(opener)) != qty:
+        return 0
+    if int(getattr(opener, "real_entry_price", 0) or 0) != 0:
+        return 0
+    if str(getattr(opener, "entry_order_seq", "") or "").strip():
+        return 0
+    if handoff_marked(getattr(opener, "entry_handoff", "")):
+        return 0
+    when = str(fill_dt or "")
+    trade.real_exit_price = price
+    trade.real_exit_dt = when
+    trade.real_exit_estimated = False
+    trade.exit_handoff = HANDOFF_MARK
+    if not opener.try_set_real_entry_price(
+            price, int(getattr(opener, "entry_bar_index", 0) or 0), when):
+        trade.real_exit_price = 0
+        trade.real_exit_dt = ""
+        trade.exit_handoff = ""
+        return 0
+    opener.real_lots = qty
+    opener.entry_handoff = HANDOFF_MARK
+    return price

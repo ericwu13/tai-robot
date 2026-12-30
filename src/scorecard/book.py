@@ -236,14 +236,27 @@ CONFIGURED_COST = {50: 175, 200: 350}
 
 
 def trade_cost(point_value: int, entry: float, exit_: float, lots: int,
-               default: float | None = None, *, fee_per_side=None) -> float:
-    """Fee and tax for ``lots`` round trips, in NTD (0 when nothing is known)."""
+               default: float | None = None, *, fee_per_side=None,
+               charge_entry: bool = True, charge_exit: bool = True) -> float:
+    """Fee and tax for ``lots`` round trips, in NTD (0 when nothing is known).
+
+    A handoff side is not a broker trade (#555): pass ``charge_entry`` or
+    ``charge_exit`` False to leave that side out. Both True is the
+    round-trip cost every other caller already uses.
+    """
     table = FEE_PER_SIDE if fee_per_side is None else fee_per_side
     fee = table.get(point_value)
+    sides = []
+    if charge_entry:
+        sides.append(entry)
+    if charge_exit:
+        sides.append(exit_)
+    if not sides:
+        return 0.0
     if fee is None:
         per_lot = default if default is not None else CONFIGURED_COST.get(point_value, 0)
-        return per_lot * lots
-    return lots * sum(fee + int(price * point_value * TAX_RATE + 0.5) for price in (entry, exit_))
+        return per_lot * lots * len(sides) / 2
+    return lots * sum(fee + int(price * point_value * TAX_RATE + 0.5) for price in sides)
 
 
 def _int(value) -> int:
@@ -314,13 +327,33 @@ def is_real_order(trade: dict) -> bool:
     return bool(_int(trade.get("real_entry_price")) or _int(trade.get("real_exit_price")))
 
 
+def _handoff_marked(value) -> bool:
+    return str(value or "").strip() == "handoff"
+
+
+def _seq_or_handoff_price(trade: dict, price_key: str, seq_key: str,
+                          marker_key: str) -> int:
+    """Recorded real price, or 0 when a seq-tracked side has neither seq nor marker."""
+    price = _int(trade.get(price_key))
+    if price <= 0:
+        return 0
+    if trade.get("seq_tracked") is True:
+        seq = str(trade.get(seq_key) or "").strip()
+        if not seq and not _handoff_marked(trade.get(marker_key)):
+            return 0
+    return price
+
+
 def classify(trade: dict, point_value: int) -> dict:
     """``{"status", "real_pnl", "slippage", "reason"}`` for one trade."""
     out = {"status": "", "real_pnl": None, "real_net": None, "slippage": None, "reason": ""}
     if not is_real_order(trade):
         return out
     sim_entry, sim_exit = _int(trade.get("entry_price")), _int(trade.get("exit_price"))
-    real_entry, real_exit = _int(trade.get("real_entry_price")), _int(trade.get("real_exit_price"))
+    real_entry = _seq_or_handoff_price(
+        trade, "real_entry_price", "entry_order_seq", "entry_handoff")
+    real_exit = _seq_or_handoff_price(
+        trade, "real_exit_price", "exit_order_seq", "exit_handoff")
     if not real_entry and not real_exit:
         out.update(status="missing", reason="no recorded fill price")
         return out
@@ -359,8 +392,13 @@ def classify(trade: dict, point_value: int) -> dict:
     else:
         qty = _int(trade.get("qty")) or 1
     real_pnl = (exit_ - entry) * sign * qty * point_value
+    charge_entry = not _handoff_marked(trade.get("entry_handoff"))
+    charge_exit = not _handoff_marked(trade.get("exit_handoff"))
     out.update(status="real" if real_entry and real_exit else "estimated",
-               real_pnl=real_pnl, real_net=real_pnl - trade_cost(point_value, entry, exit_, qty),
+               real_pnl=real_pnl,
+               real_net=real_pnl - trade_cost(
+                   point_value, entry, exit_, qty,
+                   charge_entry=charge_entry, charge_exit=charge_exit),
                slippage=real_pnl - _int(trade.get("pnl")))
     if replaced:
         out["reason"] = (f"{' and '.join(replaced)} price recorded before #92 "
@@ -1345,6 +1383,22 @@ def match_sleeve_fill(seq, recorded, orders_by_seq: dict[str, dict]) -> tuple:
     return None, False, ""
 
 
+def _sleeve_side_price(seq, recorded, marker, orders_by_seq: dict[str, dict]) -> tuple:
+    """Broker fill for ``seq``, or the recorded handoff price when seq is empty.
+
+    An empty seq with no matching marker stays unmatched: never a guessed
+    price. The marker alone is not enough; the recorded price must be > 0.
+    """
+    key = str(seq or "").strip()
+    if key:
+        return match_sleeve_fill(seq, recorded, orders_by_seq)
+    if _handoff_marked(marker):
+        price = _price_token(recorded)
+        if price is not None:
+            return price, False, ""
+    return None, False, ""
+
+
 def _sleeve_lots(trade: dict) -> int:
     lots = trade.get("real_lots")
     if lots is not None and lots != "":
@@ -1367,10 +1421,12 @@ def _sleeve_row(trade: dict, strategy: str, orders_by_seq: dict[str, dict],
                 point_value: int | None, cost_rt: float, *, hooks=None) -> dict:
     lots = _sleeve_lots(trade)
     side = _sleeve_side(trade)
-    entry, entry_est, entry_when = match_sleeve_fill(
-        trade.get("entry_order_seq"), trade.get("real_entry_price"), orders_by_seq)
-    exit_, exit_est, exit_when = match_sleeve_fill(
-        trade.get("exit_order_seq"), trade.get("real_exit_price"), orders_by_seq)
+    entry, entry_est, entry_when = _sleeve_side_price(
+        trade.get("entry_order_seq"), trade.get("real_entry_price"),
+        trade.get("entry_handoff"), orders_by_seq)
+    exit_, exit_est, exit_when = _sleeve_side_price(
+        trade.get("exit_order_seq"), trade.get("real_exit_price"),
+        trade.get("exit_handoff"), orders_by_seq)
     entry_time = (str(trade.get("real_entry_dt") or "").strip()
                   or entry_when
                   or str(trade.get("entry_dt") or ""))[:19]
@@ -1384,9 +1440,16 @@ def _sleeve_row(trade: dict, strategy: str, orders_by_seq: dict[str, dict],
     if not missing:
         sign = 1 if side == "LONG" else -1
         gross = _as_pnl((exit_ - entry) * sign * lots * point_value)
+        charge_entry = not (
+            _handoff_marked(trade.get("entry_handoff"))
+            and not str(trade.get("entry_order_seq") or "").strip())
+        charge_exit = not (
+            _handoff_marked(trade.get("exit_handoff"))
+            and not str(trade.get("exit_order_seq") or "").strip())
         net = round(gross - trade_cost(
             point_value, entry, exit_, lots, cost_rt,
-            fee_per_side=_hook_fees(hooks)), 2)
+            fee_per_side=_hook_fees(hooks),
+            charge_entry=charge_entry, charge_exit=charge_exit), 2)
     result = ""
     if gross is not None:
         result = "win" if gross > 0 else "loss" if gross < 0 else "flat"
@@ -1426,7 +1489,9 @@ def build_sleeve_trips(
     Pre-cutover rows stay the session trades already recovered for the
     account book. Coordinator-era rows come from each listed sleeve's
     closed trades, priced from the broker fills on that trade's own
-    ``entry_order_seq`` and ``exit_order_seq``.
+    ``entry_order_seq`` and ``exit_order_seq``. A same-side handoff
+    (#555) has an empty seq; that side is priced from the recorded
+    handoff marker and never from a guess.
     """
     rows: list[dict] = []
     for row in pre_cutover:
