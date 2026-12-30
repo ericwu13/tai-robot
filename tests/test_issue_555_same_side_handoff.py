@@ -2,7 +2,8 @@
 
 Dec 31 TPE night: V3 short @38655, then on the 01:01 bar V3 takes profit
 and ShortOnly enters short. Account net stays -1, so no order is sent.
-The transferred lot is booked at V3's recorded real entry (38655).
+The transferred lot is booked at V3's recorded real entry (38655) in
+ledger-only handoff fields. Live real_* prices and stops stay as master.
 Fixtures go through the real PortfolioCoordinator, sleeve brokers,
 session.json save/load and the real_book loader. Seqs are synthetic.
 """
@@ -39,8 +40,10 @@ def _at(hour: int, minute: int) -> datetime:
     return NIGHT.replace(hour=hour, minute=minute)
 
 
-def _bar(dt: datetime, close: int) -> Bar:
-    return Bar("TMF00", dt, close, close + 10, close - 10, close, 50, 60)
+def _bar(dt: datetime, close: int, *, high: int | None = None,
+         low: int | None = None) -> Bar:
+    return Bar("TMF00", dt, close, close + 10 if high is None else high,
+               close - 10 if low is None else low, close, 50, 60)
 
 
 def _clear_caches():
@@ -262,31 +265,39 @@ class TestDec31Fixture:
         assert coord.current_real_net_qty == -1
 
         v3_trade = coord.sleeves["v3"].broker.trades[-1]
-        assert v3_trade.real_exit_price == ENTRY_PX
+        assert v3_trade.real_exit_price == 0
         assert v3_trade.exit_handoff == HANDOFF
+        assert v3_trade.exit_handoff_price == ENTRY_PX
         assert v3_trade.exit_order_seq == ""
         assert v3_trade.real_entry_price == ENTRY_PX
         assert v3_trade.entry_order_seq == entry_seq
 
         opener = coord.sleeves["short"].broker
         assert opener.position_size == 1
-        assert opener.real_entry_price == ENTRY_PX
+        assert opener.real_entry_price == 0
+        assert opener.net_fill_price == 0
+        assert opener.real_lots is None
         assert opener.entry_handoff == HANDOFF
+        assert opener.entry_handoff_price == ENTRY_PX
         assert opener.entry_order_seq == ""
         saved_open = _session(coord.sleeves["short"])["broker"]
-        assert saved_open["real_entry_price"] == ENTRY_PX
+        assert saved_open["real_entry_price"] == 0
         assert saved_open["entry_handoff"] == HANDOFF
+        assert saved_open["entry_handoff_price"] == ENTRY_PX
         saved_v3 = _trades(coord.sleeves["v3"])[-1]
-        assert saved_v3["real_exit_price"] == ENTRY_PX
+        assert saved_v3["real_exit_price"] == 0
         assert saved_v3["exit_handoff"] == HANDOFF
+        assert saved_v3["exit_handoff_price"] == ENTRY_PX
 
         exit_seq = _flatten(coord, sent)
         short_trade = _trades(coord.sleeves["short"])[-1]
-        assert short_trade["real_entry_price"] == ENTRY_PX
+        assert short_trade["real_entry_price"] == 0
         assert short_trade["real_exit_price"] == EXIT_PX
         assert short_trade["entry_handoff"] == HANDOFF
+        assert short_trade["entry_handoff_price"] == ENTRY_PX
         assert short_trade["exit_order_seq"] == exit_seq
         assert short_trade["source"] == "real"
+        assert short_trade["real_lots"] == 1
 
         got = _book(tmp_path)
         rows = {r["strategy"]: r for r in got["sleeve_trips"]}
@@ -309,17 +320,20 @@ class TestDec31Fixture:
         assert classify(saved_v3, 10)["status"] == "real"
         assert classify(short_trade, 10)["status"] == "real"
 
-    def test_short_only_stop_follows_broker_cost_across_restart(self, tmp_path):
+    def test_short_only_stop_stays_on_its_own_entry_across_restart(self, tmp_path):
         sent: list[NetOrderIntent] = []
         short = _ShortOnly()
         coord = _coord(tmp_path, {"v3": _V3Short(), "short": short},
                        real=("v3", "short"), executor=_recorder(sent))
         _open_v3(coord, sent)
         _handoff_bar(coord, sent)
+        own = coord.sleeves["short"].broker.entry_price
         coord.on_1m_bar(_bar(_at(1, 2), 38460), now=_at(1, 2))
-        assert short.last_ep == ENTRY_PX
-        assert short.last_stop == 39108
-        assert short.last_target == 37976
+        assert coord.sleeves["short"].broker.real_entry_price == 0
+        assert short.last_ep == own
+        assert short.last_stop == own + STOP_POINTS
+        assert short.last_target == own - int(STOP_POINTS * RR_RATIO)
+        assert short.last_ep != ENTRY_PX
 
         saved = load_session(coord.sleeves["short"]._session_path)
         restored = LiveRunner(
@@ -327,12 +341,13 @@ class TestDec31Fixture:
             log_dir=str(tmp_path / "restore"), bot_name="short",
         )
         restored.restore_session(saved)
-        assert restored.broker.real_entry_price == ENTRY_PX
+        assert restored.broker.real_entry_price == 0
         assert restored.broker.entry_handoff == HANDOFF
-        assert restored.broker.effective_entry_price() == ENTRY_PX
+        assert restored.broker.entry_handoff_price == ENTRY_PX
+        assert restored.broker.effective_entry_price() == own
         ep = restored.broker.effective_entry_price()
-        assert ep + STOP_POINTS == 39108
-        assert ep - int(STOP_POINTS * RR_RATIO) == 37976
+        assert ep + STOP_POINTS == own + STOP_POINTS
+        assert ep - int(STOP_POINTS * RR_RATIO) == own - int(STOP_POINTS * RR_RATIO)
 
         sent2: list[NetOrderIntent] = []
         short2 = _ShortOnly()
@@ -340,11 +355,13 @@ class TestDec31Fixture:
                         real=("v3", "short"), executor=_recorder(sent2))
         assert coord2.start_all(
             broker_net_qty=-1, oi_known=True, now=_at(1, 3)) == "resumed"
-        assert coord2.sleeves["short"].broker.effective_entry_price() == ENTRY_PX
+        assert coord2.sleeves["short"].broker.real_entry_price == 0
+        assert coord2.sleeves["short"].broker.entry_handoff_price == ENTRY_PX
+        assert coord2.sleeves["short"].broker.effective_entry_price() == own
         coord2.on_1m_bar(_bar(_at(1, 3), 38455), now=_at(1, 3))
-        assert short2.last_ep == ENTRY_PX
-        assert short2.last_stop == 39108
-        assert short2.last_target == 37976
+        assert short2.last_ep == own
+        assert short2.last_stop == own + STOP_POINTS
+        assert short2.last_target == own - int(STOP_POINTS * RR_RATIO)
         assert sent2 == []
 
 
@@ -362,10 +379,12 @@ class TestLongMirror:
         before = len(sent)
         coord.on_1m_bar(_bar(_at(1, 1), 38670), now=_at(1, 1))
         assert len(sent) == before
-        assert coord.sleeves["v3"].broker.trades[-1].real_exit_price == ENTRY_PX
+        assert coord.sleeves["v3"].broker.trades[-1].real_exit_price == 0
         assert coord.sleeves["v3"].broker.trades[-1].exit_handoff == HANDOFF
-        assert coord.sleeves["long"].broker.real_entry_price == ENTRY_PX
+        assert coord.sleeves["v3"].broker.trades[-1].exit_handoff_price == ENTRY_PX
+        assert coord.sleeves["long"].broker.real_entry_price == 0
         assert coord.sleeves["long"].broker.entry_handoff == HANDOFF
+        assert coord.sleeves["long"].broker.entry_handoff_price == ENTRY_PX
 
         coord.on_1m_bar(_bar(_at(4, 58), 38720), now=_at(4, 58))
         assert sent[-1].buy_sell == "SELL"
@@ -480,10 +499,12 @@ class TestMultiLot:
         assert coord.current_real_net_qty == -2
         before = _handoff_bar(coord, sent)
         assert len(sent) == before
-        assert coord.sleeves["v3"].broker.trades[-1].real_exit_price == ENTRY_PX
+        assert coord.sleeves["v3"].broker.trades[-1].real_exit_price == 0
         assert coord.sleeves["v3"].broker.trades[-1].exit_handoff == HANDOFF
-        assert coord.sleeves["short"].broker.real_entry_price == ENTRY_PX
-        assert coord.sleeves["short"].broker.real_lots == 2
+        assert coord.sleeves["v3"].broker.trades[-1].exit_handoff_price == ENTRY_PX
+        assert coord.sleeves["short"].broker.real_entry_price == 0
+        assert coord.sleeves["short"].broker.entry_handoff_price == ENTRY_PX
+        assert coord.sleeves["short"].broker.real_lots is None
         _flatten(coord, sent, qty=2)
         got = _book(tmp_path)
         rows = {r["strategy"]: r for r in got["sleeve_trips"]}
@@ -521,3 +542,96 @@ class TestMultiLot:
         assert coord.sleeves["c"].broker.entry_handoff == ""
         assert coord.sleeves["d"].broker.real_entry_price == 0
         assert coord.sleeves["d"].broker.entry_handoff == ""
+
+
+class _StopOutCloser(BacktestStrategy):
+    """Short, then market-close once the bar trades at or above 38400."""
+
+    display_name = "StopOutCloser"
+    kline_type = 0
+    kline_minute = 1
+
+    def __init__(self) -> None:
+        self.entered = False
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.entered:
+            broker.entry("C", OrderSide.SHORT, qty=1)
+            self.entered = True
+        elif broker.position_size > 0 and bar.high >= 38400:
+            broker.close("C", tag="SL")
+
+
+class _StopFromOwnEntry(BacktestStrategy):
+    """Short on the handoff bar and park a stop from its own entry."""
+
+    display_name = "StopFromOwnEntry"
+    kline_type = 0
+    kline_minute = 1
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and bar.dt >= _at(1, 1):
+            broker.entry("O", OrderSide.SHORT, qty=1)
+            return
+        if broker.position_size > 0:
+            ep = broker.effective_entry_price()
+            broker.exit("O", "O", stop=ep + STOP_POINTS)
+
+
+class TestStopStaysOnOwnEntry:
+    def test_rally_handoff_does_not_stop_the_opener_on_the_next_bar(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(
+            tmp_path, {"closer": _StopOutCloser(), "opener": _StopFromOwnEntry()},
+            real=("closer", "opener"), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(_bar(_at(0, 0), 38000), now=_at(0, 0))
+        _fill(coord, 38000, _at(0, 1))
+        coord.on_1m_bar(_bar(_at(0, 30), 38100), now=_at(0, 30))
+        assert len(sent) == 1
+
+        coord.on_1m_bar(
+            _bar(_at(1, 1), 38400, high=38410, low=38390), now=_at(1, 1))
+        assert len(sent) == 1
+        assert coord._pending_order is None
+        opener = coord.sleeves["opener"].broker
+        assert opener.position_size == 1
+        assert opener.real_entry_price == 0
+        assert opener.entry_handoff_price == 38000
+        own = opener.entry_price
+        assert opener.effective_entry_price() == own
+        # A stop anchored at the closer's 38000 would sit at 38453.
+        assert own + STOP_POINTS > 38460
+
+        coord.on_1m_bar(
+            _bar(_at(1, 2), 38450, high=38460, low=38440), now=_at(1, 2))
+        assert len(sent) == 1
+        assert coord._pending_order is None
+        assert coord.sleeves["opener"].broker.position_size == 1
+        log = (tmp_path / "portfolio" / "net_orders.jsonl").read_text(encoding="utf-8")
+        assert log.count("\n") == 1
+        assert '"buy_sell": "SELL"' in log
+        assert '"buy_sell": "BUY"' not in log
+
+
+class TestClassifyMatchesMasterWithoutMarker:
+    def test_standalone_empty_seq_keeps_the_recorded_real_price(self):
+        trade = {
+            "side": "SHORT", "qty": 1, "entry_price": 38655, "exit_price": 38479,
+            "pnl": 1760, "entry_dt": "2026-12-31 00:01:00",
+            "exit_dt": "2026-12-31 04:58:00",
+            "real_entry_price": 38655, "real_exit_price": 38479,
+            "real_entry_dt": "2026-12-31 00:01:02",
+            "real_exit_dt": "2026-12-31 04:58:02",
+            "source": "real", "entry_order_seq": "", "exit_order_seq": "",
+            "seq_tracked": True, "real_lots": 1,
+        }
+        got = classify(trade, 10)
+        assert got["status"] == "real"
+        assert got["real_pnl"] == (38479 - 38655) * -1 * 10

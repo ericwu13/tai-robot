@@ -331,17 +331,18 @@ def _handoff_marked(value) -> bool:
     return str(value or "").strip() == "handoff"
 
 
-def _seq_or_handoff_price(trade: dict, price_key: str, seq_key: str,
-                          marker_key: str) -> int:
-    """Recorded real price, or 0 when a seq-tracked side has neither seq nor marker."""
-    price = _int(trade.get(price_key))
-    if price <= 0:
-        return 0
-    if trade.get("seq_tracked") is True:
-        seq = str(trade.get(seq_key) or "").strip()
-        if not seq and not _handoff_marked(trade.get(marker_key)):
-            return 0
-    return price
+def _classify_side_price(trade: dict, real_key: str, seq_key: str,
+                         marker_key: str, handoff_key: str) -> int:
+    """Master's recorded real price, or the ledger handoff price when marked.
+
+    Without a matching handoff marker this is exactly master's
+    ``real_*`` price, including a seq-tracked side whose seq is empty.
+    """
+    seq = str(trade.get(seq_key) or "").strip()
+    if not seq and _handoff_marked(trade.get(marker_key)):
+        price = _int(trade.get(handoff_key))
+        return price if price > 0 else 0
+    return _int(trade.get(real_key))
 
 
 def classify(trade: dict, point_value: int) -> dict:
@@ -350,10 +351,12 @@ def classify(trade: dict, point_value: int) -> dict:
     if not is_real_order(trade):
         return out
     sim_entry, sim_exit = _int(trade.get("entry_price")), _int(trade.get("exit_price"))
-    real_entry = _seq_or_handoff_price(
-        trade, "real_entry_price", "entry_order_seq", "entry_handoff")
-    real_exit = _seq_or_handoff_price(
-        trade, "real_exit_price", "exit_order_seq", "exit_handoff")
+    real_entry = _classify_side_price(
+        trade, "real_entry_price", "entry_order_seq",
+        "entry_handoff", "entry_handoff_price")
+    real_exit = _classify_side_price(
+        trade, "real_exit_price", "exit_order_seq",
+        "exit_handoff", "exit_handoff_price")
     if not real_entry and not real_exit:
         out.update(status="missing", reason="no recorded fill price")
         return out
@@ -1383,17 +1386,18 @@ def match_sleeve_fill(seq, recorded, orders_by_seq: dict[str, dict]) -> tuple:
     return None, False, ""
 
 
-def _sleeve_side_price(seq, recorded, marker, orders_by_seq: dict[str, dict]) -> tuple:
-    """Broker fill for ``seq``, or the recorded handoff price when seq is empty.
+def _sleeve_side_price(seq, recorded, marker, handoff_price,
+                      orders_by_seq: dict[str, dict]) -> tuple:
+    """Broker fill for ``seq``, or the ledger handoff price when seq is empty.
 
     An empty seq with no matching marker stays unmatched: never a guessed
-    price. The marker alone is not enough; the recorded price must be > 0.
+    price. The marker alone is not enough; the handoff price must be > 0.
     """
     key = str(seq or "").strip()
     if key:
         return match_sleeve_fill(seq, recorded, orders_by_seq)
     if _handoff_marked(marker):
-        price = _price_token(recorded)
+        price = _price_token(handoff_price)
         if price is not None:
             return price, False, ""
     return None, False, ""
@@ -1423,10 +1427,12 @@ def _sleeve_row(trade: dict, strategy: str, orders_by_seq: dict[str, dict],
     side = _sleeve_side(trade)
     entry, entry_est, entry_when = _sleeve_side_price(
         trade.get("entry_order_seq"), trade.get("real_entry_price"),
-        trade.get("entry_handoff"), orders_by_seq)
+        trade.get("entry_handoff"), trade.get("entry_handoff_price"),
+        orders_by_seq)
     exit_, exit_est, exit_when = _sleeve_side_price(
         trade.get("exit_order_seq"), trade.get("real_exit_price"),
-        trade.get("exit_handoff"), orders_by_seq)
+        trade.get("exit_handoff"), trade.get("exit_handoff_price"),
+        orders_by_seq)
     entry_time = (str(trade.get("real_entry_dt") or "").strip()
                   or entry_when
                   or str(trade.get("entry_dt") or ""))[:19]
