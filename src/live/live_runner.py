@@ -647,6 +647,11 @@ class LiveRunner:
         self._restored_open_position: bool = False
         self._protective_stop_only: bool = False
         self._saved_exit_levels: dict | None = None
+        # Limit and tag of the strategy-queued exit restored from
+        # broker pending_exits. Reconcile must put that limit back
+        # rather than treat it as a display-only exit_levels() value.
+        self._restored_pending_limit: int | None = None
+        self._restored_pending_tag: str | None = None
         self._restore_alerted: bool = False
         self._awaiting_restore_tick: bool = False
         # Optional TradingGuard.to_dict. The guard stays on the app — the
@@ -2144,6 +2149,19 @@ class LiveRunner:
                 out[key] = price
         return out
 
+    def _capture_restored_pending_exit(self) -> None:
+        """Remember the resting exit that came back with the broker snapshot."""
+        self._restored_pending_limit = None
+        self._restored_pending_tag = None
+        for order in self.broker._pending_exits:
+            if order.tag == _LOSS_LIMIT_STOP_TAG:
+                continue
+            if order.stop is None and order.limit is None:
+                continue
+            self._restored_pending_tag = order.tag or None
+            self._restored_pending_limit = _coerce_price(order.limit)
+            return
+
     def _non_synthetic_exit(self) -> Order | None:
         for order in self.broker._pending_exits:
             if order.tag == _LOSS_LIMIT_STOP_TAG:
@@ -2224,6 +2242,8 @@ class LiveRunner:
         self.restored_without_stop = False
         self._protective_stop_only = False
         self._saved_exit_levels = None
+        self._restored_pending_limit = None
+        self._restored_pending_tag = None
 
     def _remember_exit(self, *, stop, limit, tag: str, from_entry: str) -> None:
         self._saved_exit_levels = {
@@ -2255,22 +2275,34 @@ class LiveRunner:
         reported = self._strategy_reported_levels()
         if reported.get("stop") is not None:
             existing = self._non_synthetic_exit()
-            if existing is None or existing.stop is None:
-                # The strategy has its stop back, so it takes its own
-                # profit again. Its reported limit may be for the display
-                # only (#549). A limit that was already resting stays.
+            resting_limit = getattr(self, "_restored_pending_limit", None)
+            resting_tag = getattr(self, "_restored_pending_tag", None)
+            if existing is None:
+                # No resting order. A limit the strategy only reports is
+                # for the display (#549) and must not become an exit.
                 self._install_exit(
-                    tag="restored_exit",
+                    tag=resting_tag or "restored_exit",
                     stop=reported.get("stop"),
-                    limit=existing.limit if existing is not None else None,
+                    limit=resting_limit,
                 )
+            elif existing.stop is None:
+                # Strategy-queued resting order, often a limit with no
+                # stop. Keep its tag and its limit; add the restored stop.
+                existing.stop = _coerce_price(reported.get("stop"))
+                if existing.limit is None and resting_limit is not None:
+                    existing.limit = resting_limit
             elif existing.tag == "restored_exit":
-                # Installed before the strategy had its values back.
-                existing.limit = None
+                # Runner-made order. Drop a display-only limit. Keep a
+                # limit that came from the restored pending exit.
+                if resting_limit is None:
+                    existing.limit = None
+                else:
+                    existing.limit = resting_limit
+            kept = self._non_synthetic_exit()
             self._remember_exit(
                 stop=reported.get("stop"),
-                limit=reported.get("limit"),
-                tag="restored_exit",
+                limit=(kept.limit if kept is not None else resting_limit),
+                tag=(kept.tag if kept is not None else "restored_exit"),
                 from_entry=self.broker.entry_tag or "",
             )
             self.restored_without_stop = False
@@ -2609,6 +2641,7 @@ class LiveRunner:
         """
         broker_data = session_data.get("broker", {})
         self.broker = SimulatedBroker.from_dict(broker_data)
+        self._capture_restored_pending_exit()
         # New trades belong to the strategy deployed NOW; a position
         # restored open keeps its persisted entry_strategy (regime mode:
         # the previous deploy may have run a different strategy).

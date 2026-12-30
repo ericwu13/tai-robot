@@ -34,6 +34,22 @@ def _constructor_param_names(cls) -> frozenset[str]:
 
 _UNSAVABLE = object()
 
+# Absolute indexes into the pre-restart bar series. Warmup rebuilds that
+# series at a different length, so restoring the number points at another
+# bar (or past the end). Pre-#553 never saved them.
+_BAR_INDEX_NAMES = frozenset({
+    "bar_index", "entry_i", "entry_idx", "entry_index", "bar_i", "bar_idx",
+})
+
+
+def _is_absolute_bar_index_name(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        lowered in _BAR_INDEX_NAMES
+        or lowered.endswith("_idx")
+        or lowered.endswith("_index")
+    )
+
 
 def _encode_state_value(value):
     """JSON form of one strategy value, or ``_UNSAVABLE``."""
@@ -127,8 +143,19 @@ class BacktestStrategy(ABC):
         for name, value in vars(self).items():
             if name == "_built" or name in blocked:
                 continue
-            if (name in built and type(built[name]) is type(value)
-                    and built[name] == value):
+            if _is_absolute_bar_index_name(name):
+                continue
+            # ndarray == returns an array; its truth value raises.
+            # A failed compare is unsavable, same as a list of bars:
+            # fall back to the implicit names instead of raising.
+            try:
+                unchanged = (
+                    name in built and type(built[name]) is type(value)
+                    and built[name] == value
+                )
+            except Exception:
+                return ()
+            if unchanged:
                 continue
             if _encode_state_value(value) is _UNSAVABLE:
                 return ()
@@ -167,10 +194,16 @@ class BacktestStrategy(ABC):
         blocked = _constructor_param_names(type(self))
         names = self._effective_state_fields()
         if not self.STATE_FIELDS:
-            names = (*names, *self._changed_names())
+            try:
+                names = (*names, *self._changed_names())
+            except Exception:
+                # Implicit save falls back to the pre-#553 names.
+                names = self._effective_state_fields()
         out: dict = {}
         for name in names:
             if name in blocked or not hasattr(self, name):
+                continue
+            if not self.STATE_FIELDS and _is_absolute_bar_index_name(name):
                 continue
             value = _encode_state_value(getattr(self, name))
             if value is not _UNSAVABLE:
@@ -193,6 +226,8 @@ class BacktestStrategy(ABC):
         blocked = _constructor_param_names(type(self)) | {"_built"}
         for name, value in state.items():
             if name not in allowed or name in blocked:
+                continue
+            if not self.STATE_FIELDS and _is_absolute_bar_index_name(name):
                 continue
             value = _decode_state_value(value)
             if value is not _UNSAVABLE:
