@@ -905,8 +905,33 @@ class PortfolioCoordinator:
         while len(self._order_notices) > 32:
             self._order_notices.pop(next(iter(self._order_notices)))
 
+    def _add_holders(self, payload: dict[str, Any], net: int) -> None:
+        """Which real sleeve holds what once the account is at ``net``.
+
+        The account can open a position on a sleeve's exit, and then the
+        lot is another sleeve's. From the leg book, and only when it adds
+        up to ``net``. The notice goes out with or without it.
+        """
+        try:
+            book = self._leg_book
+            lots = book.weights if book.weights is not None else book.positions
+            held = [(sid, broker, int(lots.get(sid, 0)))
+                    for sid, broker in self._real_brokers().items()]
+            if sum(n for _sid, _broker, n in held) != int(net):
+                return
+            payload["holders"] = [
+                {"sleeve": sid, "lots": n,
+                 "price": int(getattr(broker, "real_entry_price", 0)
+                              or getattr(broker, "entry_handoff_price", 0) or 0)}
+                for sid, broker, n in held if n
+            ]
+        except Exception:
+            logger.warning("[PORTFOLIO] holders line failed", exc_info=True)
+
     def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
-        self._notify_order_event(self._order_payload("order_sent", intent, seq_no))
+        payload = self._order_payload("order_sent", intent, seq_no)
+        self._add_holders(payload, intent.target_net_qty)
+        self._notify_order_event(payload)
 
     def _notify_internal_cross(
         self, before: LegBook | None, intent: NetOrderIntent | None = None,
@@ -944,14 +969,16 @@ class PortfolioCoordinator:
             for row in rows))
         # A plain dict, never a NetOrderIntent: the executor turns a
         # quantity of 0 into 1.
-        self._notify_order_event({
+        payload = {
             "kind": "internal_cross",
             "seq": seq,
             "symbol": self.risk_cfg.symbol,
             "from_net": net,
             "to_net": net if intent is None else int(intent.target_net_qty),
             "legs": rows,
-        })
+        }
+        self._add_holders(payload, payload["to_net"])
+        self._notify_order_event(payload)
 
     def note_executor_decline(self, key: str, detail: str) -> None:
         """The executor's reason for returning no seq (the order-failed notice).
@@ -2712,6 +2739,11 @@ class PortfolioCoordinator:
             "estimated": source != "deal",
             "net_after": int(self.current_real_net_qty),
         })
+        self._add_holders(payload, self.current_real_net_qty)
+        entered = {leg["sleeve"] for leg in payload["legs"] if leg["action"] == "entry"}
+        for row in payload.get("holders") or []:
+            if not row["price"] and row["sleeve"] in entered:
+                row["price"] = int(price)  # stamped on the sleeve after this notice
         self._notify_order_event(payload)
 
     def reconcile_account_net(

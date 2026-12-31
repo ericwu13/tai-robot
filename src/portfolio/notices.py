@@ -92,6 +92,10 @@ class OrderFailedNoticeGate:
         self.reset()
 
 
+HOLDING_AFTER = "成交後持有 Holding after"
+HOLDING_NOW = "目前持有 Holding now"
+
+
 def _int(value: Any) -> int:
     try:
         return int(value or 0)
@@ -132,6 +136,23 @@ def _legs_line(payload: dict) -> str:
     return "策略 Strategy: " + " · ".join(parts)
 
 
+def _holders_line(payload: dict, label: str) -> str:
+    """Each sleeve that holds a position, on a line of its own. "" when unknown.
+
+    The broker shows one net position and prices it at the last fill. On a
+    netted exit it looks like a new entry, although it is another sleeve's.
+    """
+    holders = payload.get("holders")
+    if holders is None:
+        return ""
+    parts = []
+    for row in holders:
+        lots, price = _int(row.get("lots")), _int(row.get("price"))
+        parts.append(f"`{row.get('sleeve') or '?'}` {'多 long' if lots > 0 else '空 short'} "
+                     f"{abs(lots)}" + (f" @{price:,}" if price else ""))
+    return f"\n{label}: " + (" · ".join(parts) or "無 none")
+
+
 def _order_line(payload: dict, qty_key: str = "qty") -> str:
     return (
         f"方向: **{payload.get('side', '?')}** | 商品: `{payload.get('symbol', '?')}` | "
@@ -157,7 +178,8 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
             f"{_legs_line(payload)}\n"
             f"{_order_line(payload)} | 價格: MKT | "
             f"模擬價: {_int(payload.get('price_hint')):,}\n"
-            f"{net} | 委託編號: `{seq or '?'}`",
+            f"{net} | 委託編號: `{seq or '?'}`"
+            f"{_holders_line(payload, HOLDING_AFTER)}",
             True,
         )
     if kind == "fill_confirmed":
@@ -169,7 +191,8 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
             f"@**{_int(payload.get('price')):,}**{est}\n"
             f"{_legs_line(payload)}\n"
             f"{_order_line(payload, 'fill_qty')} | "
-            f"淨部位 Net: {after - filled:+d} → {after:+d} | 委託編號: `{seq or '?'}`",
+            f"淨部位 Net: {after - filled:+d} → {after:+d} | 委託編號: `{seq or '?'}`"
+            f"{_holders_line(payload, HOLDING_NOW)}",
             True,
         )
     if kind == "fill_price_correction":
@@ -201,7 +224,8 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
         booked = {_int(leg.get("booked")) for leg in payload.get("legs") or []}
         lines.append(f"商品: `{payload.get('symbol', '?')}` | {net}"
                      + (f" | 帳上轉手價 Booked at: {max(booked):,}" if len(booked) == 1 and max(booked) else "")
-                     + (f" | 委託編號: `{seq}`" if seq else ""))
+                     + (f" | 委託編號: `{seq}`" if seq else "")
+                     + _holders_line(payload, HOLDING_AFTER if seq else HOLDING_NOW))
         return "\n".join(lines), True
     if kind == "order_failed":
         lines = [

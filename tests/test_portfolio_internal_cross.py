@@ -78,6 +78,11 @@ def _crosses(posted):
     return [text for text, _ in posted if TITLE in text]
 
 
+def _moves(text):
+    """The sleeve rows, without the line that lists who holds what."""
+    return "\n".join(line for line in text.splitlines() if line.startswith("•"))
+
+
 def test_one_sleeve_leaves_while_another_enters(tmp_path):
     coord, ex, posted = _build(tmp_path, b={3: "short"}, c={1: "short", 3: "exit"})
     _go(coord, [0])
@@ -95,6 +100,7 @@ def test_one_sleeve_leaves_while_another_enters(tmp_path):
         "• `C` (ShortC) 出場 exit | 方向: **BUY** | 數量 Qty: 1 | 模擬價: 39,002",
         "• `ShortB` 進場 entry | 方向: **SELL** | 數量 Qty: 1 | 模擬價: 39,002",
         "商品: `TMF00` | 淨部位 Net: -1 → -1 | 帳上轉手價 Booked at: 39,000",
+        "目前持有 Holding now: `ShortB` 空 short 1 @39,000",
     ]
 
 
@@ -108,7 +114,9 @@ def test_a_pair_that_never_needs_an_order_is_told_twice(tmp_path):
     entry, leave = _crosses(posted)
     assert len(posted) == 2
     assert entry.count("進場 entry") == 2 and leave.count("出場 exit") == 2
-    assert entry.endswith("Net: +0 → +0") and leave.endswith("Net: +0 → +0")
+    assert "Net: +0 → +0\n" in entry and "Net: +0 → +0\n" in leave
+    assert entry.endswith("目前持有 Holding now: `A` 多 long 1 · `C` 空 short 1")
+    assert leave.endswith("目前持有 Holding now: 無 none")
 
 
 def test_an_order_that_leaves_a_sleeve_out(tmp_path):
@@ -121,7 +129,9 @@ def test_an_order_that_leaves_a_sleeve_out(tmp_path):
     assert [(i.buy_sell, i.qty) for i in ex.sent] == [("SELL", 1)]
     sent, cross = [text for text, _ in posted[before:]]
     assert "`A`" in sent and "`ShortB`" in sent and "`C`" not in sent
-    assert "`C` (ShortC) 出場 exit" in cross and "`A`" not in cross and "`ShortB`" not in cross
+    assert "`C` (ShortC) 出場 exit" in _moves(cross)
+    assert "`A`" not in _moves(cross) and "`ShortB`" not in _moves(cross)
+    assert cross.endswith("成交後持有 Holding after: `ShortB` 空 short 1")
     assert f"委託編號: `{coord._pending_order['seq']}`" in cross
     assert cross.count("Net: +0 → -1") == 1
 
@@ -134,7 +144,7 @@ def test_a_cross_behind_a_pending_order_waits_for_its_fill(tmp_path):
     _go(coord, [3, 4, 5])
     assert len(ex.sent) == 1
     (cross,) = _crosses(posted)
-    assert "`A`" in cross and "`C`" in cross and "`ShortB`" not in cross
+    assert "`A`" in _moves(cross) and "`C`" in _moves(cross) and "`ShortB`" not in _moves(cross)
 
 
 def test_a_sleeve_alone_gets_no_cross(tmp_path):
