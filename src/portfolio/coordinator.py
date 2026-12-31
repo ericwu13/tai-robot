@@ -66,6 +66,7 @@ from .sleeve_fills import (
     mark_unallocated_paper,
     moves_between,
     plan_order_legs,
+    signed_position,
     snapshot as leg_snapshot,
     stamp_real_lots,
     stamp_seq,
@@ -905,8 +906,70 @@ class PortfolioCoordinator:
         while len(self._order_notices) > 32:
             self._order_notices.pop(next(iter(self._order_notices)))
 
+    def _add_holders(self, payload: dict[str, Any], net: int) -> None:
+        """Which real sleeve holds what once the account is at ``net``.
+
+        The account can open a position on a sleeve's exit, and then the
+        lot is another sleeve's. From the leg book, and only when it adds
+        up to ``net``. The notice goes out with or without it.
+
+        A reverse closes first: between the two halves the book is flat
+        and the new sleeve's open has not been sent. That queued entry is
+        named only when the leg book has exactly one such intent, with a
+        known side and lots. An operator STOP flatten does not move the
+        leg book. Its fill notice says the account is flat when the net
+        after the fill is 0; the order-sent notice stays without a line.
+        """
+        try:
+            if str(payload.get("reason") or "") == "coordinator_stop_flatten":
+                if payload.get("kind") == "fill_confirmed" and int(net) == 0:
+                    payload["holders"] = []
+                    payload["stop_flatten"] = True
+                return
+            book = self._leg_book
+            lots = book.weights if book.weights is not None else book.positions
+            brokers = self._real_brokers()
+            held = [(sid, broker, int(lots.get(sid, 0)))
+                    for sid, broker in brokers.items()]
+            if sum(n for _sid, _broker, n in held) != int(net):
+                return
+            payload["holders"] = [
+                {"sleeve": sid, "lots": n,
+                 "price": int(getattr(broker, "real_entry_price", 0)
+                              or getattr(broker, "entry_handoff_price", 0) or 0)}
+                for sid, broker, n in held if n
+            ]
+            pending = self._reverse_pending(brokers, lots)
+            if pending is not None and not payload["holders"]:
+                payload["reverse_pending"] = pending
+        except Exception:
+            logger.warning("[PORTFOLIO] holders line failed", exc_info=True)
+
+    def _reverse_pending(
+        self, brokers: dict[str, Any], lots: dict[str, int],
+    ) -> dict[str, Any] | None:
+        """The one queued reverse entry, or None when that is not unique."""
+        plan = self._last_plan
+        weights = integer_weights(plan, brokers)
+        if plan is None or weights is None:
+            return None
+        queued: list[dict[str, Any]] = []
+        for sid, broker in brokers.items():
+            book_lot = int(lots.get(sid, 0))
+            want = int(weights.get(sid, 0))
+            if book_lot == want:
+                continue
+            if book_lot != 0 or want == 0 or signed_position(broker) != want:
+                return None
+            queued.append({"sleeve": sid, "lots": want})
+        if len(queued) != 1:
+            return None
+        return queued[0]
+
     def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
-        self._notify_order_event(self._order_payload("order_sent", intent, seq_no))
+        payload = self._order_payload("order_sent", intent, seq_no)
+        self._add_holders(payload, intent.target_net_qty)
+        self._notify_order_event(payload)
 
     def _notify_internal_cross(
         self, before: LegBook | None, intent: NetOrderIntent | None = None,
@@ -944,14 +1007,16 @@ class PortfolioCoordinator:
             for row in rows))
         # A plain dict, never a NetOrderIntent: the executor turns a
         # quantity of 0 into 1.
-        self._notify_order_event({
+        payload = {
             "kind": "internal_cross",
             "seq": seq,
             "symbol": self.risk_cfg.symbol,
             "from_net": net,
             "to_net": net if intent is None else int(intent.target_net_qty),
             "legs": rows,
-        })
+        }
+        self._add_holders(payload, payload["to_net"])
+        self._notify_order_event(payload)
 
     def note_executor_decline(self, key: str, detail: str) -> None:
         """The executor's reason for returning no seq (the order-failed notice).
@@ -1804,7 +1869,7 @@ class PortfolioCoordinator:
         correction: float,
     ) -> None:
         note = self._order_notices.get(seq) or {}
-        self._notify_order_event({
+        payload = {
             "kind": "fill_price_correction",
             "seq": seq,
             "side": "BUY" if delta > 0 else "SELL",
@@ -1815,7 +1880,9 @@ class PortfolioCoordinator:
             "price": int(price),
             "est_price": int(round(booked)),
             "correction": float(correction),
-        })
+        }
+        self._add_holders(payload, self.current_real_net_qty)
+        self._notify_order_event(payload)
 
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""
@@ -2712,6 +2779,11 @@ class PortfolioCoordinator:
             "estimated": source != "deal",
             "net_after": int(self.current_real_net_qty),
         })
+        self._add_holders(payload, self.current_real_net_qty)
+        entered = {leg["sleeve"] for leg in payload["legs"] if leg["action"] == "entry"}
+        for row in payload.get("holders") or []:
+            if not row["price"] and row["sleeve"] in entered:
+                row["price"] = int(price)  # stamped on the sleeve after this notice
         self._notify_order_event(payload)
 
     def reconcile_account_net(
