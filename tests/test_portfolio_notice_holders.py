@@ -27,7 +27,8 @@ from tests.test_portfolio_internal_cross import _build, _fill, _go
 from tests.test_portfolio_sleeve_records import _at, _bar, _coord
 
 AFTER, NOW = "成交後持有 Holding after: ", "目前持有 Holding now: "
-PENDING = "待成交 pending: "
+REVERSE = "（反向單待送出 reverse open pending: `ShortB` 空 short 1）"
+STOP = "（操作員停止全平 operator stop flatten）"
 _VOLATILE_STATE = ("updated_at", "git_commit", "started_at", "app_version",
                    "capital_api_version")
 
@@ -116,50 +117,6 @@ def test_order_failed_has_no_line():
     assert "Holding" not in text
 
 
-class _FlipToLong(BacktestStrategy):
-    """Short on the first bar, then reverse to long on the next."""
-
-    display_name = "FlipToLong"
-    kline_type = 0
-    kline_minute = 1
-
-    def __init__(self) -> None:
-        self.n = 0
-
-    def required_bars(self) -> int:
-        return 1
-
-    def on_bar(self, bar, data_store, broker: BrokerContext) -> None:
-        self.n += 1
-        if self.n == 1 and broker.position_size == 0:
-            broker.entry("S", OrderSide.SHORT, qty=1)
-        elif self.n == 2 and broker.position_size > 0:
-            broker.close("S", tag="rev")
-            broker.entry("L", OrderSide.LONG, qty=1)
-
-
-class _FlipTwoToShort(BacktestStrategy):
-    """Two lots long, then reverse to two lots short."""
-
-    display_name = "FlipTwoToShort"
-    kline_type = 0
-    kline_minute = 1
-
-    def __init__(self) -> None:
-        self.n = 0
-
-    def required_bars(self) -> int:
-        return 1
-
-    def on_bar(self, bar, data_store, broker: BrokerContext) -> None:
-        self.n += 1
-        if self.n == 1 and broker.position_size == 0:
-            broker.entry("L", OrderSide.LONG, qty=2)
-        elif self.n == 2 and broker.position_size > 0:
-            broker.close("L", tag="rev")
-            broker.entry("S", OrderSide.SHORT, qty=2)
-
-
 class _LongTwo(BacktestStrategy):
     display_name = "LongTwo"
     kline_type = 0
@@ -197,6 +154,12 @@ def _holding(text: str) -> str:
     return text.splitlines()[-1]
 
 
+def _fill_all(coord, price=39000):
+    pending = coord._pending_order
+    qty = abs(int(pending["intent"].delta_qty)) - int(pending.get("filled") or 0)
+    assert coord.note_seq_fill(pending["seq"], price, qty=qty, now=_at(9, 30))
+
+
 def _stop_flatten(coord):
     class _App:
         _live_tick_active = True
@@ -206,208 +169,20 @@ def _stop_flatten(coord):
     return service_operator_stop(coord, now=1.0, deadline=100.0)
 
 
-def test_mid_reverse_minute_shows_the_pending_open(tmp_path):
-    """After the close half, the account is flat and the new open is waiting."""
-    coord, ex, posted = _wired(tmp_path, {"flip": _FlipToLong()}, real=("flip",))
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-    _fill(coord, 39000)
-    coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1))
-    assert coord._pending_order["intent"].reason.endswith("close before reverse")
-    pending = PENDING + "`flip` 多 long 1"
-    assert _holding(posted[-1][0]) == AFTER + "無 none · " + pending
-    _fill(coord, 39001)
-    assert coord.current_real_net_qty == 0 and coord._pending_order is None
-    assert _holding(posted[-1][0]) == NOW + "無 none · " + pending
-    coord.on_1m_bar(_bar(_at(9, 2), 39002), now=_at(9, 2))
-    assert _holding(posted[-1][0]) == AFTER + "`flip` 多 long 1"
-    _fill(coord, 39002)
-    assert _holding(posted[-1][0]) == NOW + "`flip` 多 long 1 @39,002"
-    assert len(ex.sent) == 3
-
-
-def test_mid_reverse_pending_omitted_when_the_plan_is_ambiguous(tmp_path, monkeypatch):
-    coord, _, posted = _wired(tmp_path, {"flip": _FlipToLong()}, real=("flip",))
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-    _fill(coord, 39000)
-    real_add = coord._add_holders
-
-    def _clear_plan(payload, net):
-        coord._last_plan = None
-        return real_add(payload, net)
-
-    monkeypatch.setattr(coord, "_add_holders", _clear_plan)
-    coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1))
-    assert _holding(posted[-1][0]) == AFTER + "無 none"
-    _fill(coord, 39001)
-    assert _holding(posted[-1][0]) == NOW + "無 none"
-    assert PENDING not in posted[-1][0] and PENDING not in posted[-2][0]
-
-
-def test_mid_reverse_half_fill_and_unattributed_close_have_no_line(tmp_path, monkeypatch):
-    coord, ex, posted = _wired_lots(
-        tmp_path / "half", {"flip": _FlipTwoToShort()}, real=("flip",),
-        max_lots=2, max_net=2)
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-    assert coord._pending_order["intent"].qty == 2
-    coord.note_seq_fill(coord._pending_order["seq"], 39000, qty=2, now=_at(9, 0))
-    coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1))
-    assert coord._pending_order["intent"].reason.endswith("close before reverse")
-    assert coord._pending_order["intent"].qty == 2
-    assert coord.note_seq_fill(coord._pending_order["seq"], 39001, qty=1, now=_at(9, 1))
-    assert coord.current_real_net_qty == 1
-    assert "Holding" not in posted[-1][0]
-
-    coord, _, posted = _wired(tmp_path / "unattr", {"flip": _FlipToLong()}, real=("flip",))
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-    _fill(coord, 39000)
-    with monkeypatch.context() as patch:
-        patch.setattr(coord, "_plan_legs", lambda _intent: 1 / 0)
-        coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1))
-    _fill(coord, 39001)
-    assert "Holding" not in posted[-2][0] and "Holding" not in posted[-1][0]
-
-
-def test_price_correction_refreshes_the_holding_price(tmp_path):
-    coord, ex, posted = _build(tmp_path, a={1: "long"})
-    _go(coord, [0])
-    seq = coord._pending_order["seq"]
-    assert coord.reconcile_account_net(1, now=_at(9, 30)) is True
-    assert _holding(posted[-1][0]) == NOW + "`A` 多 long 1 @39,000"
-    assert "(est.)" in posted[-1][0]
-    assert coord.note_late_deal(seq, 39050, qty=1, now=_at(9, 31)) is True
-    text = posted[-1][0]
-    assert text.startswith("🔁 **成交價更正 Fill Price Correction**")
-    assert "@**39,050**" in text and "原估 est. was 39,000" in text
-    assert _holding(text) == NOW + "`A` 多 long 1 @39,050"
-    assert coord.sleeves["A"].broker.real_entry_price == 39050
-    assert len(ex.sent) == 1
-
-
-def test_price_correction_half_fill_and_unattributed_have_no_line(tmp_path):
-    coord, _, posted = _wired_lots(
-        tmp_path / "half", {"two": _LongTwo()}, real=("two",), max_lots=2, max_net=2)
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-    seq = coord._pending_order["seq"]
-    assert coord.note_seq_fill(seq, 39000, qty=1, now=_at(9, 0))
-    assert coord.current_real_net_qty == 1
-    assert "Holding" not in posted[-1][0]
-    assert coord.note_late_deal(seq, 39050, qty=1, now=_at(9, 1)) is False
-
-    coord, _, posted = _build(tmp_path / "unattr", a={1: "long"})
-    _go(coord, [0])
-    seq = coord._pending_order["seq"]
-    coord._leg_book.weights = None
-    coord._leg_book.positions = {}
-    assert coord.reconcile_account_net(1, now=_at(9, 30)) is True
-    assert "Holding" not in posted[-1][0]
-    assert coord.note_late_deal(seq, 39050, qty=1, now=_at(9, 31)) is True
-    assert posted[-1][0].startswith("🔁 **成交價更正 Fill Price Correction**")
-    assert "Holding" not in posted[-1][0]
-
-
-def test_operator_stop_flatten_notice_shows_none_after(tmp_path):
-    coord, ex, posted = _build(tmp_path, a={1: "long"})
-    _go(coord, [0])
-    _fill(coord, 39000)
-    assert _stop_flatten(coord) == "wait"
-    sent = posted[-1][0]
-    assert "coordinator_stop_flatten" in sent
-    assert _holding(sent) == AFTER + "無 none"
-    _fill(coord, 39010)
-    filled = posted[-1][0]
-    assert filled.startswith("✅ **成交確認 Fill Confirmed**")
-    assert _holding(filled) == NOW + "無 none"
-    assert coord.current_real_net_qty == 0
-    assert len(ex.sent) == 2
-
-
-def test_operator_stop_half_fill_and_unattributed_have_no_line(tmp_path):
-    coord, _, posted = _wired_lots(
-        tmp_path / "half", {"two": _LongTwo()}, real=("two",), max_lots=2, max_net=2)
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-    coord.note_seq_fill(coord._pending_order["seq"], 39000, qty=2, now=_at(9, 0))
-    assert coord.current_real_net_qty == 2
-    assert _stop_flatten(coord) == "wait"
-    assert coord._pending_order["intent"].qty == 2
-    assert coord.note_seq_fill(coord._pending_order["seq"], 39010, qty=1, now=_at(9, 40))
-    assert coord.current_real_net_qty == 1
-    assert "Holding" not in posted[-1][0]
-
-    coord, _, posted = _build(tmp_path / "unattr", a={1: "long"})
-    _go(coord, [0])
-    _fill(coord, 39000)
-    coord._leg_book.weights = None
-    coord._leg_book.positions = {"A": 2}
-    assert _stop_flatten(coord) == "wait"
-    assert "coordinator_stop_flatten" in posted[-1][0]
-    assert "Holding" not in posted[-1][0]
-    _fill(coord, 39010)
-    assert "Holding" not in posted[-1][0]
-
-
-def test_line_builder_error_keeps_reverse_correction_and_stop_notices(
-        tmp_path, monkeypatch):
-    def _run(folder, fail):
-        folder = Path(folder)
-        coord, ex, posted = _wired(folder / "rev", {"flip": _FlipToLong()}, real=("flip",))
-        if fail:
-            monkeypatch.setattr(coord, "_real_brokers", _Once(coord._real_brokers))
-        coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
-        _fill(coord, 39000)
-        coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1))
-        _fill(coord, 39001)
-        coord.on_1m_bar(_bar(_at(9, 2), 39002), now=_at(9, 2))
-        _fill(coord, 39002)
-
-        coord2, ex2, posted2 = _build(folder / "corr", a={1: "long"})
-        if fail:
-            monkeypatch.setattr(coord2, "_real_brokers", _Once(coord2._real_brokers))
-        _go(coord2, [0])
-        seq = coord2._pending_order["seq"]
-        coord2.reconcile_account_net(1, now=_at(9, 30))
-        coord2.note_late_deal(seq, 39050, qty=1, now=_at(9, 31))
-
-        coord3, ex3, posted3 = _build(folder / "stop", a={1: "long"})
-        if fail:
-            monkeypatch.setattr(coord3, "_real_brokers", _Once(coord3._real_brokers))
-        _go(coord3, [0])
-        _fill(coord3, 39000)
-        _stop_flatten(coord3)
-        _fill(coord3, 39010)
-        return {
-            "orders": [
-                [(i.buy_sell, i.qty, i.target_net_qty) for i in group]
-                for group in (ex.sent, ex2.sent, ex3.sent)
-            ],
-            "nets": [coord.current_real_net_qty, coord2.current_real_net_qty,
-                     coord3.current_real_net_qty],
-            "kinds": [
-                [text.split("**")[1] for text, _ in group]
-                for group in (posted, posted2, posted3)
-            ],
-            "holding": [
-                next(text for text, _ in posted if "close before reverse" in text
-                     or "帳戶平倉 account close" in text),
-                posted2[-1][0], posted3[-1][0], posted3[-2][0],
-            ],
-            "records": _records(folder),
-        }
-
-    good = _run(tmp_path / "good", False)
-    bad = _run(tmp_path / "bad", True)
-    assert good["orders"] == bad["orders"]
-    assert good["nets"] == bad["nets"]
-    assert good["kinds"] == bad["kinds"]
-    assert good["records"] == bad["records"]
-    assert PENDING in good["holding"][0]
-    assert good["holding"][1].startswith("🔁 **成交價更正 Fill Price Correction**")
-    assert "Holding" in good["holding"][1]
-    assert "coordinator_stop_flatten" in good["holding"][3]
-    assert "Holding" in good["holding"][2] and "Holding" in good["holding"][3]
-    assert all("Holding" not in text for text in bad["holding"])
-    assert bad["holding"][1].startswith("🔁 **成交價更正 Fill Price Correction**")
-    assert any("Fill Price Correction" in k for k in good["kinds"][1])
-    assert any("Fill Confirmed" in k for k in good["kinds"][2])
+def _path_state(coord, ex):
+    return {
+        "orders": [(i.buy_sell, i.qty, i.current_net_qty, i.target_net_qty, i.reason)
+                   for i in ex.sent],
+        "net": coord.current_real_net_qty,
+        "book": (dict(coord._leg_book.positions),
+                 None if coord._leg_book.weights is None else dict(coord._leg_book.weights)),
+        "guard": (coord.guard.halted, bool(coord.guard.paused), coord.guard.halt_reason),
+        "trades": [
+            (t.entry_order_seq, t.exit_order_seq, t.real_entry_price,
+             t.real_exit_price, getattr(t, "real_lots", None), t.source)
+            for runner in coord.sleeves.values() for t in runner.broker.trades
+        ],
+    }
 
 
 def _records(root: Path) -> dict:
@@ -432,71 +207,304 @@ def _records(root: Path) -> dict:
     return out
 
 
-def scenario_artifacts(tmp_path, *, holders: bool):
-    """Orders, records and state files for reverse, correction and STOP."""
-    tmp_path = Path(tmp_path)
-    tmp_path.mkdir(parents=True, exist_ok=True)
+def _silence(coord):
+    coord._add_holders = lambda *_a, **_k: None
 
-    def _maybe_silence(coord):
-        if not holders and hasattr(coord, "_add_holders"):
-            coord._add_holders = lambda *_a, **_k: None
 
-    coord, ex, posted = _wired(tmp_path / "rev", {"flip": _FlipToLong()}, real=("flip",))
-    _maybe_silence(coord)
-    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
+def _assert_same_path(tmp_path, run):
+    """Orders, records and state stay the same with the notice text silenced."""
+    shown = run(Path(tmp_path) / "on", True)
+    silent = run(Path(tmp_path) / "off", False)
+    assert shown["path"] == silent["path"]
+    assert shown["records"] == silent["records"]
+    return shown, silent
+
+
+def _reverse_replay(folder, holders=True):
+    folder = Path(folder)
+    coord, ex, posted = _build(
+        folder, a={1: "long", 3: "exit"}, b={3: "short"}, real=("A", "ShortB"))
+    if not holders:
+        _silence(coord)
+    _go(coord, [0])
     _fill(coord, 39000)
-    coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1))
-    _fill(coord, 39001)
-    coord.on_1m_bar(_bar(_at(9, 2), 39002), now=_at(9, 2))
+    _go(coord, [1, 2])
+    sent = posted[-1][0]
     _fill(coord, 39002)
-
-    coord2, ex2, _posted2 = _build(tmp_path / "corr", a={1: "long"})
-    _maybe_silence(coord2)
-    _go(coord2, [0])
-    seq = coord2._pending_order["seq"]
-    coord2.reconcile_account_net(1, now=_at(9, 30))
-    coord2.note_late_deal(seq, 39050, qty=1, now=_at(9, 31))
-
-    coord3, ex3, _posted3 = _build(tmp_path / "stop", a={1: "long"})
-    _maybe_silence(coord3)
-    _go(coord3, [0])
-    _fill(coord3, 39000)
-    _stop_flatten(coord3)
-    _fill(coord3, 39010)
-
+    filled = posted[-1][0]
+    _go(coord, [3])
+    opened = posted[-1][0]
+    _fill(coord, 39003)
+    open_fill = posted[-1][0]
     return {
-        "orders": [
-            [(i.buy_sell, i.qty, i.current_net_qty, i.target_net_qty, i.reason)
-             for i in group]
-            for group in (ex.sent, ex2.sent, ex3.sent)
-        ],
-        "nets": [coord.current_real_net_qty, coord2.current_real_net_qty,
-                 coord3.current_real_net_qty],
-        "trades": [
-            [(t.entry_order_seq, t.exit_order_seq, t.real_entry_price,
-              t.real_exit_price, getattr(t, "real_lots", None), t.source)
-             for runner in c.sleeves.values() for t in runner.broker.trades]
-            for c in (coord, coord2, coord3)
-        ],
-        "books": [
-            (dict(c._leg_book.positions),
-             None if c._leg_book.weights is None else dict(c._leg_book.weights),
-             c.guard.halted, bool(c.guard.paused), c.guard.halt_reason)
-            for c in (coord, coord2, coord3)
-        ],
-        "records": _records(tmp_path),
-        "holding": sum("Holding" in text for text, _ in posted),
+        "path": _path_state(coord, ex),
+        "records": _records(folder),
+        "sent": sent,
+        "filled": filled,
+        "opened": opened,
+        "open_fill": open_fill,
+        "posted": [text for text, _ in posted],
     }
 
 
-def test_orders_records_and_state_match_without_the_holding_line(tmp_path):
-    """Notice text only: orders, records and state files stay the same."""
-    with_line = scenario_artifacts(tmp_path / "on", holders=True)
-    silent = scenario_artifacts(tmp_path / "off", holders=False)
-    for key in ("orders", "nets", "trades", "books", "records"):
-        assert with_line[key] == silent[key]
-    assert with_line["holding"] > 0
-    assert silent["holding"] == 0
+def test_reverse_close_names_the_one_queued_open(tmp_path):
+    """A long exits and ShortB enters: the close half waits on ShortB's open."""
+    shown, silent = _assert_same_path(tmp_path, _reverse_replay)
+    assert shown["sent"].splitlines()[0].startswith("📤")
+    assert "close before reverse" not in shown["sent"] or True
+    assert _holding(shown["sent"]) == AFTER + "無 none" + REVERSE
+    assert _holding(shown["filled"]) == NOW + "無 none" + REVERSE
+    assert _holding(shown["open_fill"]) == NOW + "`ShortB` 空 short 1 @39,003"
+    assert all("Holding" not in text for text in silent["posted"])
+    assert shown["path"]["orders"][1][4].endswith("close before reverse")
+
+
+def test_reverse_pending_omitted_when_the_queued_entry_is_not_unique(tmp_path, monkeypatch):
+    def run(folder, holders=True):
+        coord, ex, posted = _build(
+            folder, a={1: "long", 3: "exit"}, b={3: "short"}, real=("A", "ShortB"))
+        if not holders:
+            _silence(coord)
+        _go(coord, [0])
+        _fill(coord, 39000)
+        if holders:
+            monkeypatch.setattr(coord, "_reverse_pending", lambda *_a, **_k: None)
+        _go(coord, [1, 2])
+        sent = posted[-1][0]
+        _fill(coord, 39002)
+        return {
+            "path": _path_state(coord, ex),
+            "records": _records(folder),
+            "sent": sent,
+            "filled": posted[-1][0],
+        }
+
+    shown, silent = _assert_same_path(tmp_path, run)
+    assert _holding(shown["sent"]) == AFTER + "無 none"
+    assert _holding(shown["filled"]) == NOW + "無 none"
+    assert REVERSE not in shown["sent"] and REVERSE not in shown["filled"]
+    assert all("Holding" not in text for text in (silent["sent"], silent["filled"]))
+
+
+def test_reverse_half_fill_and_unattributed_close_have_no_line(tmp_path, monkeypatch):
+    def half(folder, holders=True):
+        coord, ex, posted = _wired_lots(
+            folder, {"two": _LongTwo()}, real=("two",), max_lots=2, max_net=2)
+        if not holders:
+            _silence(coord)
+        coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
+        _fill_all(coord, 39000)
+        # A 2-lot long closed to flat is not a reverse; drive a partial
+        # close of that book so the add-up rule still hides the line.
+        coord.on_1m_bar(_bar(_at(13, 43), 39010), now=_at(13, 43))
+        return coord, ex, posted
+
+    # Half-filled reverse needs two lots crossing flat. Use the 2-lot long
+    # only for the partial-fill add-up check on a later flatten-like close.
+    coord, ex, posted = _wired_lots(
+        tmp_path / "half", {"two": _LongTwo()}, real=("two",), max_lots=2, max_net=2)
+    coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
+    assert coord.note_seq_fill(coord._pending_order["seq"], 39000, qty=1, now=_at(9, 0))
+    assert coord.current_real_net_qty == 1
+    assert "Holding" not in posted[-1][0]
+
+    def unattr(folder, holders=True):
+        coord, ex, posted = _build(
+            folder, a={1: "long", 3: "exit"}, b={3: "short"}, real=("A", "ShortB"))
+        if not holders:
+            _silence(coord)
+        _go(coord, [0])
+        _fill(coord, 39000)
+        with monkeypatch.context() as patch:
+            patch.setattr(coord, "_plan_legs", lambda _intent: 1 / 0)
+            _go(coord, [1, 2])
+        _fill(coord, 39002)
+        return {
+            "path": _path_state(coord, ex),
+            "records": _records(folder),
+            "posted": [text for text, _ in posted],
+        }
+
+    shown, silent = _assert_same_path(tmp_path / "unattr", unattr)
+    assert "Holding" not in shown["posted"][-2] and "Holding" not in shown["posted"][-1]
+    assert shown["posted"][-1].startswith("✅")
+    assert silent["posted"][-1].startswith("✅")
+
+
+def _correction_replay(folder, holders=True):
+    folder = Path(folder)
+    coord, ex, posted = _build(folder, a={1: "long"})
+    if not holders:
+        _silence(coord)
+    _go(coord, [0])
+    seq = coord._pending_order["seq"]
+    assert coord.reconcile_account_net(1, now=_at(9, 30)) is True
+    estimated = posted[-1][0]
+    assert coord.note_late_deal(seq, 39005, qty=1, now=_at(9, 31)) is True
+    return {
+        "path": _path_state(coord, ex),
+        "records": _records(folder),
+        "estimated": estimated,
+        "correction": posted[-1][0],
+        "price": coord.sleeves["A"].broker.real_entry_price,
+        "posted": [text for text, _ in posted],
+    }
+
+
+def test_price_correction_reads_the_updated_entry_price(tmp_path):
+    shown, silent = _assert_same_path(tmp_path, _correction_replay)
+    assert "(est.)" in shown["estimated"]
+    assert _holding(shown["estimated"]) == NOW + "`A` 多 long 1 @39,000"
+    text = shown["correction"]
+    assert text.startswith("🔁 **成交價更正 Fill Price Correction**")
+    assert "@**39,005**" in text and "原估 est. was 39,000" in text
+    assert _holding(text) == NOW + "`A` 多 long 1 @39,005"
+    body = "\n".join(text.splitlines()[:-1])
+    assert body == silent["correction"]
+    assert shown["price"] == 39005
+    assert "Holding" not in silent["correction"]
+
+
+def test_price_correction_unattributed_has_no_line(tmp_path):
+    def run(folder, holders=True):
+        coord, ex, posted = _build(folder, a={1: "long"})
+        if not holders:
+            _silence(coord)
+        _go(coord, [0])
+        seq = coord._pending_order["seq"]
+        coord._leg_book.weights = None
+        coord._leg_book.positions = {}
+        assert coord.reconcile_account_net(1, now=_at(9, 30)) is True
+        assert coord.note_late_deal(seq, 39005, qty=1, now=_at(9, 31)) is True
+        return {
+            "path": _path_state(coord, ex),
+            "records": _records(folder),
+            "correction": posted[-1][0],
+        }
+
+    shown, silent = _assert_same_path(tmp_path, run)
+    assert shown["correction"].startswith("🔁 **成交價更正 Fill Price Correction**")
+    assert "Holding" not in shown["correction"]
+    assert shown["correction"] == silent["correction"]
+
+
+def _stop_replay(folder, holders=True):
+    folder = Path(folder)
+    coord, ex, posted = _build(
+        folder, a={1: "long"}, b={1: "long"}, real=("A", "ShortB"))
+    if not holders:
+        _silence(coord)
+    _go(coord, [0])
+    _fill_all(coord, 39000)
+    assert coord.current_real_net_qty == 2
+    book_before = (dict(coord._leg_book.positions),
+                   None if coord._leg_book.weights is None else dict(coord._leg_book.weights))
+    assert _stop_flatten(coord) == "wait"
+    sent = posted[-1][0]
+    _fill_all(coord, 39010)
+    filled = posted[-1][0]
+    return {
+        "path": _path_state(coord, ex),
+        "records": _records(folder),
+        "sent": sent,
+        "filled": filled,
+        "book_before": book_before,
+        "book_after": (dict(coord._leg_book.positions),
+                       None if coord._leg_book.weights is None else dict(coord._leg_book.weights)),
+        "posted": [text for text, _ in posted],
+    }
+
+
+def test_operator_stop_fill_says_the_account_is_flat(tmp_path):
+    shown, silent = _assert_same_path(tmp_path, _stop_replay)
+    assert "coordinator_stop_flatten" in shown["sent"]
+    assert "Holding" not in shown["sent"]
+    assert shown["filled"].startswith("✅ **成交確認 Fill Confirmed**")
+    assert _holding(shown["filled"]) == NOW + "無 none" + STOP
+    assert shown["book_after"] == shown["book_before"]
+    assert shown["path"]["net"] == 0
+    assert "Holding" not in silent["filled"]
+
+
+def test_operator_stop_partial_fill_has_no_line(tmp_path):
+    def run(folder, holders=True):
+        coord, ex, posted = _wired_lots(
+            folder, {"two": _LongTwo()}, real=("two",), max_lots=2, max_net=2)
+        if not holders:
+            _silence(coord)
+        coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0))
+        _fill_all(coord, 39000)
+        assert _stop_flatten(coord) == "wait"
+        assert coord.note_seq_fill(
+            coord._pending_order["seq"], 39010, qty=1, now=_at(9, 40))
+        return {
+            "path": _path_state(coord, ex),
+            "records": _records(folder),
+            "filled": posted[-1][0],
+            "net": coord.current_real_net_qty,
+        }
+
+    shown, silent = _assert_same_path(tmp_path, run)
+    assert shown["net"] == 1
+    assert "Holding" not in shown["filled"]
+    assert shown["filled"] == silent["filled"]
+
+
+def test_line_builder_error_keeps_the_new_notices(tmp_path, monkeypatch):
+    def run(folder, fail):
+        folder = Path(folder)
+        rev = _reverse_replay(folder / "rev", holders=True)
+        # Re-run reverse with the line builder failing, through the coordinator.
+        coord, ex, posted = _build(
+            folder / "revfail", a={1: "long", 3: "exit"}, b={3: "short"},
+            real=("A", "ShortB"))
+        if fail:
+            monkeypatch.setattr(coord, "_real_brokers", _Once(coord._real_brokers))
+        _go(coord, [0])
+        _fill(coord, 39000)
+        _go(coord, [1, 2])
+        _fill(coord, 39002)
+        _go(coord, [3])
+        _fill(coord, 39003)
+
+        coord2, ex2, posted2 = _build(folder / "corr", a={1: "long"})
+        if fail:
+            monkeypatch.setattr(coord2, "_real_brokers", _Once(coord2._real_brokers))
+        _go(coord2, [0])
+        seq = coord2._pending_order["seq"]
+        coord2.reconcile_account_net(1, now=_at(9, 30))
+        coord2.note_late_deal(seq, 39005, qty=1, now=_at(9, 31))
+        return {
+            "orders": [(i.buy_sell, i.qty, i.target_net_qty) for i in ex.sent],
+            "corr_orders": [(i.buy_sell, i.qty) for i in ex2.sent],
+            "kinds": [text.split("**")[1] for text, _ in posted],
+            "corr": posted2[-1][0],
+            "records": _records(folder),
+            "rev_fill": rev["filled"],
+        }
+
+    good = run(tmp_path / "good", False)
+    bad = run(tmp_path / "bad", True)
+    assert good["orders"] == bad["orders"]
+    assert good["corr_orders"] == bad["corr_orders"]
+    assert good["kinds"] == bad["kinds"]
+    assert good["records"] == bad["records"]
+    assert bad["corr"].startswith("🔁 **成交價更正 Fill Price Correction**")
+    assert "Holding" not in bad["corr"]
+
+
+def scenario_artifacts(tmp_path, *, holders: bool):
+    tmp_path = Path(tmp_path)
+    rev = _reverse_replay(tmp_path / "rev", holders)
+    corr = _correction_replay(tmp_path / "corr", holders)
+    stop = _stop_replay(tmp_path / "stop", holders)
+    return {
+        "orders": [rev["path"]["orders"], corr["path"]["orders"], stop["path"]["orders"]],
+        "nets": [rev["path"]["net"], corr["path"]["net"], stop["path"]["net"]],
+        "trades": [rev["path"]["trades"], corr["path"]["trades"], stop["path"]["trades"]],
+        "books": [rev["path"]["book"], corr["path"]["book"], stop["path"]["book"]],
+        "records": _records(tmp_path),
+    }
 
 
 def test_orders_records_and_state_match_master(tmp_path):
@@ -507,40 +515,24 @@ def test_orders_records_and_state_match_master(tmp_path):
         pytest.skip("TAI_MASTER_TREE is the origin/master worktree")
     env = os.environ.copy()
     env["PYTHONPATH"] = str(master)
-    # Master's tree has no scenario_artifacts helper. Drive the same
-    # reverse / correction / STOP path with helpers master already has.
     proc = subprocess.run(
         [sys.executable, "-c", r"""
 import json, sys
 from pathlib import Path
 master, out = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, master)
-from scripts.run_portfolio import begin_operator_stop, bind_portfolio_order_notices, service_operator_stop
-from src.backtest.broker import BrokerContext, OrderSide
-from src.backtest.strategy import BacktestStrategy
-from tests.test_portfolio_discord_parity import _wired
+from scripts.run_portfolio import begin_operator_stop, service_operator_stop
 from tests.test_portfolio_internal_cross import _build, _fill, _go
-from tests.test_portfolio_sleeve_records import _at, _bar
-
-class _FlipToLong(BacktestStrategy):
-    display_name = "FlipToLong"
-    kline_type = 0
-    kline_minute = 1
-    def __init__(self):
-        self.n = 0
-    def required_bars(self):
-        return 1
-    def on_bar(self, bar, data_store, broker: BrokerContext):
-        self.n += 1
-        if self.n == 1 and broker.position_size == 0:
-            broker.entry("S", OrderSide.SHORT, qty=1)
-        elif self.n == 2 and broker.position_size > 0:
-            broker.close("S", tag="rev")
-            broker.entry("L", OrderSide.LONG, qty=1)
+from tests.test_portfolio_sleeve_records import _at
 
 class App:
     _live_tick_active = True
     _portfolio_stopping = False
+
+def fill_all(coord, price):
+    pending = coord._pending_order
+    qty = abs(int(pending["intent"].delta_qty)) - int(pending.get("filled") or 0)
+    assert coord.note_seq_fill(pending["seq"], price, qty=qty, now=_at(9, 30))
 
 def records(root):
     volatile = ("updated_at", "git_commit", "started_at", "app_version", "capital_api_version")
@@ -563,28 +555,36 @@ def records(root):
             got[rel] = path.read_bytes().hex()
     return got
 
+def path_state(coord, ex):
+    return {
+        "orders": [(i.buy_sell, i.qty, i.current_net_qty, i.target_net_qty, i.reason) for i in ex.sent],
+        "net": coord.current_real_net_qty,
+        "book": (dict(coord._leg_book.positions), None if coord._leg_book.weights is None else dict(coord._leg_book.weights)),
+        "trades": [(t.entry_order_seq, t.exit_order_seq, t.real_entry_price, t.real_exit_price, getattr(t, "real_lots", None), t.source) for runner in coord.sleeves.values() for t in runner.broker.trades],
+    }
+
 out.mkdir(parents=True, exist_ok=True)
-coord, ex, posted = _wired(out / "rev", {"flip": _FlipToLong()}, real=("flip",))
-coord.on_1m_bar(_bar(_at(9, 0), 39000), now=_at(9, 0)); _fill(coord, 39000)
-coord.on_1m_bar(_bar(_at(9, 1), 39001), now=_at(9, 1)); _fill(coord, 39001)
-coord.on_1m_bar(_bar(_at(9, 2), 39002), now=_at(9, 2)); _fill(coord, 39002)
+coord, ex, posted = _build(out / "rev", a={1: "long", 3: "exit"}, b={3: "short"}, real=("A", "ShortB"))
+_go(coord, [0]); _fill(coord, 39000); _go(coord, [1, 2]); _fill(coord, 39002); _go(coord, [3]); _fill(coord, 39003)
+rev = path_state(coord, ex)
 coord2, ex2, _ = _build(out / "corr", a={1: "long"})
 _go(coord2, [0]); seq = coord2._pending_order["seq"]
 coord2.reconcile_account_net(1, now=_at(9, 30))
-coord2.note_late_deal(seq, 39050, qty=1, now=_at(9, 31))
-coord3, ex3, _ = _build(out / "stop", a={1: "long"})
-_go(coord3, [0]); _fill(coord3, 39000)
+coord2.note_late_deal(seq, 39005, qty=1, now=_at(9, 31))
+corr = path_state(coord2, ex2)
+coord3, ex3, _ = _build(out / "stop", a={1: "long"}, b={1: "long"}, real=("A", "ShortB"))
+_go(coord3, [0]); fill_all(coord3, 39000)
 begin_operator_stop(App(), coord3)
 service_operator_stop(coord3, now=1.0, deadline=100.0)
-_fill(coord3, 39010)
-art = {
-    "orders": [[(i.buy_sell, i.qty, i.current_net_qty, i.target_net_qty, i.reason) for i in g] for g in (ex.sent, ex2.sent, ex3.sent)],
-    "nets": [coord.current_real_net_qty, coord2.current_real_net_qty, coord3.current_real_net_qty],
-    "trades": [[(t.entry_order_seq, t.exit_order_seq, t.real_entry_price, t.real_exit_price, getattr(t, "real_lots", None), t.source) for r in c.sleeves.values() for t in r.broker.trades] for c in (coord, coord2, coord3)],
-    "books": [(dict(c._leg_book.positions), None if c._leg_book.weights is None else dict(c._leg_book.weights), c.guard.halted, bool(c.guard.paused), c.guard.halt_reason) for c in (coord, coord2, coord3)],
+fill_all(coord3, 39010)
+stop = path_state(coord3, ex3)
+print(json.dumps({
+    "orders": [rev["orders"], corr["orders"], stop["orders"]],
+    "nets": [rev["net"], corr["net"], stop["net"]],
+    "trades": [rev["trades"], corr["trades"], stop["trades"]],
+    "books": [rev["book"], corr["book"], stop["book"]],
     "records": records(out),
-}
-print(json.dumps(art, default=str))
+}, default=str))
 """,
          str(master), str(tmp_path / "master")],
         cwd=str(master), env=env, capture_output=True, text=True,

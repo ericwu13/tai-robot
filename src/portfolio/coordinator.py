@@ -914,25 +914,24 @@ class PortfolioCoordinator:
         up to ``net``. The notice goes out with or without it.
 
         A reverse closes first: between the two halves the book is flat
-        and the new sleeve's open has not been sent. That pending open is
-        named only when the plan, the sleeve positions and the book agree.
-        An operator STOP flatten does not move the leg book, so its line
-        is the post-flatten book (none) when the pre-flatten book added
-        up to the account and the flatten itself is complete.
+        and the new sleeve's open has not been sent. That queued entry is
+        named only when the leg book has exactly one such intent, with a
+        known side and lots. An operator STOP flatten does not move the
+        leg book. Its fill notice says the account is flat when the net
+        after the fill is 0; the order-sent notice stays without a line.
         """
         try:
+            if str(payload.get("reason") or "") == "coordinator_stop_flatten":
+                if payload.get("kind") == "fill_confirmed" and int(net) == 0:
+                    payload["holders"] = []
+                    payload["stop_flatten"] = True
+                return
             book = self._leg_book
             lots = book.weights if book.weights is not None else book.positions
             brokers = self._real_brokers()
             held = [(sid, broker, int(lots.get(sid, 0)))
                     for sid, broker in brokers.items()]
-            book_sum = sum(n for _sid, _broker, n in held)
-            if str(payload.get("reason") or "") == "coordinator_stop_flatten":
-                if book_sum != int(payload.get("from_net") or 0) or int(net) != 0:
-                    return
-                payload["holders"] = []
-                return
-            if book_sum != int(net):
+            if sum(n for _sid, _broker, n in held) != int(net):
                 return
             payload["holders"] = [
                 {"sleeve": sid, "lots": n,
@@ -940,31 +939,32 @@ class PortfolioCoordinator:
                               or getattr(broker, "entry_handoff_price", 0) or 0)}
                 for sid, broker, n in held if n
             ]
-            pending = self._reverse_pending(brokers, lots, int(net))
-            if pending:
-                payload["pending"] = pending
+            pending = self._reverse_pending(brokers, lots)
+            if pending is not None and not payload["holders"]:
+                payload["reverse_pending"] = pending
         except Exception:
             logger.warning("[PORTFOLIO] holders line failed", exc_info=True)
 
     def _reverse_pending(
-        self, brokers: dict[str, Any], lots: dict[str, int], net: int,
-    ) -> list[dict[str, Any]]:
-        """The reverse open still waiting, or [] when that is not unique."""
+        self, brokers: dict[str, Any], lots: dict[str, int],
+    ) -> dict[str, Any] | None:
+        """The one queued reverse entry, or None when that is not unique."""
         plan = self._last_plan
         weights = integer_weights(plan, brokers)
         if plan is None or weights is None:
-            return []
-        plan_target = int(plan.target_net_qty)
-        if plan_target == int(net) or sum(weights.values()) != plan_target:
-            return []
-        pending: list[dict[str, Any]] = []
+            return None
+        queued: list[dict[str, Any]] = []
         for sid, broker in brokers.items():
+            book_lot = int(lots.get(sid, 0))
             want = int(weights.get(sid, 0))
-            if signed_position(broker) != want:
-                return []
-            if want != int(lots.get(sid, 0)):
-                pending.append({"sleeve": sid, "lots": want})
-        return pending
+            if book_lot == want:
+                continue
+            if book_lot != 0 or want == 0 or signed_position(broker) != want:
+                return None
+            queued.append({"sleeve": sid, "lots": want})
+        if len(queued) != 1:
+            return None
+        return queued[0]
 
     def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
         payload = self._order_payload("order_sent", intent, seq_no)

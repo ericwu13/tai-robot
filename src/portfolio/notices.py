@@ -151,17 +151,15 @@ def _holders_line(payload: dict, label: str) -> str:
         parts.append(f"`{row.get('sleeve') or '?'}` {'多 long' if lots > 0 else '空 short'} "
                      f"{abs(lots)}" + (f" @{price:,}" if price else ""))
     line = f"\n{label}: " + (" · ".join(parts) or "無 none")
-    pending = []
-    for row in payload.get("pending") or []:
-        if not isinstance(row, dict):
-            continue
-        lots = _int(row.get("lots"))
-        if not lots:
-            continue
-        pending.append(f"`{row.get('sleeve') or '?'}` {'多 long' if lots > 0 else '空 short'} "
-                       f"{abs(lots)}")
-    if pending:
-        line += " · 待成交 pending: " + " · ".join(pending)
+    pending = payload.get("reverse_pending")
+    if isinstance(pending, dict) and not parts:
+        lots = _int(pending.get("lots"))
+        if lots:
+            side = "多 long" if lots > 0 else "空 short"
+            line += (f"（反向單待送出 reverse open pending: "
+                     f"`{pending.get('sleeve') or '?'}` {side} {abs(lots)}）")
+    if payload.get("stop_flatten") and not parts:
+        line += "（操作員停止全平 operator stop flatten）"
     return line
 
 
