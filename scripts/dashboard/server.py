@@ -40,6 +40,7 @@ Serves one page plus two JSON endpoints built from ``snapshot``:
                                  籌碼走勢: W4 foreign ΔOI / equity flow history
                                  + day-session index futures candles
     GET /api/workflows           工作流程: W1-W5 status, last run, next due
+    GET /api/loops               迴圈: feedback loops, where each one breaks
     GET /position-log/<bot_id>[?limit=N]
                                  the bot's own fill-by-fill position vs the
                                  account net (account number masked)
@@ -81,7 +82,7 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from scripts.dashboard import (  # noqa: E402
-    account_balance, chips_trend, control, news_feed, news_pulse, news_trend,
+    account_balance, chips_trend, control, loops, news_feed, news_pulse, news_trend,
     pnl_history, position_log_view, real_book, snapshot, workflows)
 from scripts.dashboard.i18n import norm_lang  # noqa: E402
 from scripts.news_bridge import rss_news_log  # noqa: E402
@@ -545,6 +546,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     now_tpe(), self.news_paths, snapshot._read_json_dict,
                     snapshot._read_run_lines, host=self.host_label,
                     redact=snapshot.redact_line, lang=lang)))
+                self._send(200, body, "application/json; charset=utf-8")
+            elif url.path == "/api/loops":
+                body = self.cache.get(f"loops:{lang}", lambda: _json(loops.loops(
+                    now_tpe(), self.base_dir, self.news_paths, lang)))
                 self._send(200, body, "application/json; charset=utf-8")
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")
