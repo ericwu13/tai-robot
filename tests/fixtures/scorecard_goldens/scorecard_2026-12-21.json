@@ -1,0 +1,151 @@
+{
+  "account": {
+    "broker_fills": 0,
+    "execution_mode": "auto",
+    "fill_pending": false,
+    "guard_halted": false,
+    "guard_paused": false,
+    "net_qty": 0,
+    "pending_target_net": null,
+    "rights": {
+      "equity": "100000",
+      "fee": "0",
+      "oi_net": 0,
+      "read_at": "2026-12-21T13:50:00+08:00",
+      "realized_pnl": "0",
+      "tax": "0"
+    },
+    "symbol": "TMF00"
+  },
+  "incomplete_reasons": [],
+  "night_open_date": "2026-12-18",
+  "provenance": {
+    "config": "portfolio.yaml",
+    "generated_at": "2026-12-21T14:00:00+08:00",
+    "generator": "src.scorecard.build"
+  },
+  "reconciliation": {
+    "band_twd": 20,
+    "bridge": {
+      "account_gross": 0,
+      "account_net": 0,
+      "bridge_net": 0,
+      "strategy_gross": 0,
+      "strategy_net": 0,
+      "trading_day": "2026-12-21"
+    },
+    "checked": {
+      "bookings": 0,
+      "bridge": {
+        "account_gross": 0,
+        "account_net": 0,
+        "bridge_net": 0,
+        "strategy_gross": 0,
+        "strategy_net": 0,
+        "trading_day": "2026-12-21"
+      },
+      "fees_tax": {
+        "delta": 0,
+        "rights": 0,
+        "scorecard": 0
+      },
+      "fills": 0,
+      "net_pnl": {
+        "delta": 0,
+        "rights": 0,
+        "scorecard": 0
+      },
+      "position": {
+        "broker": 0,
+        "coordinator": 0
+      }
+    },
+    "fills": [],
+    "mismatches": [],
+    "status": "ok",
+    "unavailable_reasons": []
+  },
+  "schema_version": 1,
+  "sleeves": [
+    {
+      "blocked": 0,
+      "by_session": {
+        "DAY": {
+          "cost": 0,
+          "gross": 0,
+          "lots": 0,
+          "mdd": 0,
+          "net": 0,
+          "trades": 0,
+          "win_rate": null,
+          "wins": 0
+        },
+        "NIGHT": {
+          "cost": 0,
+          "gross": 0,
+          "lots": 0,
+          "mdd": 0,
+          "net": 0,
+          "trades": 0,
+          "win_rate": null,
+          "wins": 0
+        }
+      },
+      "declines": 0,
+      "exit_mix": {},
+      "failure_reasons": [],
+      "mode": "real",
+      "primary": "real",
+      "raw_exit_tags": [],
+      "real": {
+        "cost": 0,
+        "gross": 0,
+        "lots": 0,
+        "mdd": 0,
+        "net": 0,
+        "trades": 0,
+        "win_rate": null,
+        "wins": 0
+      },
+      "real_quality": {
+        "estimated": 0,
+        "missing": 0,
+        "paper": 0,
+        "real": 0,
+        "unreliable": 0
+      },
+      "rejects": 0,
+      "sim": {
+        "cost": 0,
+        "gross": 0,
+        "lots": 0,
+        "mdd": 0,
+        "net": 0,
+        "trades": 0,
+        "win_rate": null,
+        "wins": 0
+      },
+      "sleeve_id": "depv2",
+      "slippage": {
+        "mean": null,
+        "pairs": 0,
+        "sum": 0
+      },
+      "strategy": "DEPV2",
+      "timeouts": 0,
+      "unexecuted_legs": []
+    }
+  ],
+  "sources": {
+    "exec_events": "ok",
+    "net_orders": "ok",
+    "news": "unconfigured",
+    "portfolio_state": "ok",
+    "rights": "ok",
+    "sessions": {
+      "depv2": "ok"
+    }
+  },
+  "status": "complete",
+  "trading_day": "2026-12-21"
+}

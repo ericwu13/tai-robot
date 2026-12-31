@@ -1,0 +1,353 @@
+{
+  "app_version": "",
+  "available": true,
+  "avg_entry": null,
+  "bridge": {
+    "days": [
+      {
+        "account_gross": -4550,
+        "account_net": -4642,
+        "bridge_net": 0,
+        "strategy_gross": -4550,
+        "strategy_net": -4642,
+        "trading_day": "2026-12-09"
+      }
+    ],
+    "period": {
+      "account_gross": -4550,
+      "account_net": -4642,
+      "bridge_net": 0,
+      "strategy_gross": -4550,
+      "strategy_net": -4642
+    },
+    "session": {
+      "account_gross": -4550,
+      "account_net": -4642,
+      "bridge_net": 0,
+      "strategy_gross": -4550,
+      "strategy_net": -4642,
+      "trading_day": "2026-12-09"
+    },
+    "trading_day": {
+      "account_gross": -4550,
+      "account_net": -4642,
+      "bridge_net": 0,
+      "strategy_gross": -4550,
+      "strategy_net": -4642,
+      "trading_day": "2026-12-09"
+    }
+  },
+  "broker_loss_current": true,
+  "broker_loss_day_key": "2026-12-08",
+  "broker_loss_today": -1250,
+  "broker_period": {
+    "agrees": false,
+    "diff": 3392,
+    "open": false,
+    "raw": -1250,
+    "removed": 0,
+    "value": -1250
+  },
+  "capital_api_version": "",
+  "cost_per_rt_twd": 70.0,
+  "current_night": "2026-12-08",
+  "current_trading_day": "2026-12-09",
+  "days": [
+    {
+      "estimated": 0,
+      "gross_pnl": -4550,
+      "losses": 2,
+      "missing": 0,
+      "net_pnl": -4642,
+      "night": "2026-12-08",
+      "today": true,
+      "trades": 2,
+      "trading_day": "2026-12-09",
+      "trips": 2,
+      "wins": 0
+    }
+  ],
+  "execution_mode": "auto",
+  "git_commit": "",
+  "guard": {
+    "fill_pending": false,
+    "halted": false,
+    "paused": false,
+    "reason": ""
+  },
+  "history": {
+    "coordinator_from": "2026-12-09 09:46:05",
+    "coordinator_trips": 2,
+    "duplicates_dropped": 0,
+    "notes": [
+      "open_episode_omitted",
+      "pre_cutover_sessions_only",
+      "no_pre_cutover_recovered"
+    ],
+    "pre_cutover_trips": 0,
+    "session_trades_after_cutover_skipped": 2,
+    "sessions_scanned": 2,
+    "skipped_log_lines": 0
+  },
+  "net_qty": 0,
+  "open_episode": null,
+  "open_sleeves": [],
+  "orders": [
+    {
+      "effect": "close",
+      "estimated": false,
+      "execution_mode": "auto",
+      "filled": 1,
+      "hedge": false,
+      "legs": [
+        {
+          "action": "exit",
+          "bot_id": "TMF00_short_only",
+          "dt": "2026-12-09 13:43",
+          "estimated": false,
+          "hedge": false,
+          "open": false,
+          "real_price": 38630,
+          "side": "SHORT",
+          "sim_price": 38625,
+          "sleeve": "short_only",
+          "strategy": "ShortOnly"
+        }
+      ],
+      "matched": true,
+      "net_from": -1,
+      "net_to": 0,
+      "pnl_estimated": false,
+      "pnl_price": 38630,
+      "pnl_price_source": "deal",
+      "price": 38630,
+      "price_source": "deal",
+      "qty": 1,
+      "reason": "session_end: flatten",
+      "seq": "S1343",
+      "side": "BUY",
+      "time": "2026-12-09 13:43:01",
+      "today": true
+    },
+    {
+      "effect": "open",
+      "estimated": false,
+      "execution_mode": "auto",
+      "filled": 1,
+      "hedge": true,
+      "legs": [
+        {
+          "action": "exit",
+          "bot_id": "TMF00_depv2",
+          "dt": "2026-12-09 10:45",
+          "estimated": false,
+          "hedge": true,
+          "open": false,
+          "real_price": 38530,
+          "side": "LONG",
+          "sim_price": 38535,
+          "sleeve": "depv2",
+          "strategy": "DEPV2"
+        }
+      ],
+      "matched": true,
+      "net_from": 0,
+      "net_to": -1,
+      "pnl_estimated": false,
+      "pnl_price": 38530,
+      "pnl_price_source": "deal",
+      "price": 38530,
+      "price_source": "deal",
+      "qty": 1,
+      "reason": "bar_close: rebalance",
+      "seq": "S1046",
+      "side": "SELL",
+      "time": "2026-12-09 10:46:02",
+      "today": true
+    },
+    {
+      "effect": "close",
+      "estimated": false,
+      "execution_mode": "auto",
+      "filled": 1,
+      "hedge": true,
+      "legs": [
+        {
+          "action": "entry",
+          "bot_id": "TMF00_depv2",
+          "dt": "2026-12-09 10:00",
+          "estimated": false,
+          "hedge": true,
+          "open": false,
+          "real_price": 38886,
+          "side": "LONG",
+          "sim_price": 38880,
+          "sleeve": "depv2",
+          "strategy": "DEPV2"
+        }
+      ],
+      "matched": true,
+      "net_from": -1,
+      "net_to": 0,
+      "pnl_estimated": false,
+      "pnl_price": 38886,
+      "pnl_price_source": "deal",
+      "price": 38886,
+      "price_source": "deal",
+      "qty": 1,
+      "reason": "bar_close: rebalance",
+      "seq": "S1001",
+      "side": "BUY",
+      "time": "2026-12-09 10:01:03",
+      "today": true
+    },
+    {
+      "effect": "open",
+      "estimated": false,
+      "execution_mode": "auto",
+      "filled": 1,
+      "hedge": false,
+      "legs": [
+        {
+          "action": "entry",
+          "bot_id": "TMF00_short_only",
+          "dt": "2026-12-09 09:45",
+          "estimated": false,
+          "hedge": false,
+          "open": false,
+          "real_price": 38531,
+          "side": "SHORT",
+          "sim_price": 38525,
+          "sleeve": "short_only",
+          "strategy": "ShortOnly"
+        }
+      ],
+      "matched": true,
+      "net_from": 0,
+      "net_to": -1,
+      "pnl_estimated": false,
+      "pnl_price": 38531,
+      "pnl_price_source": "deal",
+      "price": 38531,
+      "price_source": "deal",
+      "qty": 1,
+      "reason": "bar_close: rebalance",
+      "seq": "S0946",
+      "side": "SELL",
+      "time": "2026-12-09 09:46:05",
+      "today": true
+    }
+  ],
+  "orders_file": true,
+  "orders_today": 4,
+  "pending_target_net": null,
+  "period": {
+    "estimated": 0,
+    "gross_pnl": -4550,
+    "losses": 2,
+    "missing": 0,
+    "net_pnl": -4642,
+    "trades": 2,
+    "trips": 2,
+    "wins": 0
+  },
+  "pnl_basis": "gross",
+  "point_value": 10,
+  "session": {
+    "estimated": 0,
+    "gross_pnl": -4550,
+    "losses": 2,
+    "missing": 0,
+    "net_pnl": -4642,
+    "trades": 2,
+    "trips": 2,
+    "wins": 0
+  },
+  "sleeve_trips": [
+    {
+      "entry_price": 38531,
+      "entry_time": "2026-12-09 09:46:05",
+      "era": "coordinator",
+      "estimated": false,
+      "exit_price": 38630,
+      "exit_time": "2026-12-09 13:43:01",
+      "gross_pnl": -990,
+      "lots": 1,
+      "missing": false,
+      "net_pnl": -1036,
+      "result": "loss",
+      "side": "SHORT",
+      "strategy": "ShortOnly",
+      "trading_day": "2026-12-09",
+      "unattributed": false
+    },
+    {
+      "entry_price": 38886,
+      "entry_time": "2026-12-09 10:01:03",
+      "era": "coordinator",
+      "estimated": false,
+      "exit_price": 38530,
+      "exit_time": "2026-12-09 10:46:02",
+      "gross_pnl": -3560,
+      "lots": 1,
+      "missing": false,
+      "net_pnl": -3606,
+      "result": "loss",
+      "side": "LONG",
+      "strategy": "DEPV2",
+      "trading_day": "2026-12-09",
+      "unattributed": false
+    }
+  ],
+  "started_at": "",
+  "status": "ok",
+  "symbol": "TMF00",
+  "today": {
+    "estimated": 0,
+    "gross_pnl": -4550,
+    "losses": 2,
+    "missing": 0,
+    "net_pnl": -4642,
+    "trades": 2,
+    "trading_day": "2026-12-09",
+    "trips": 2,
+    "wins": 0
+  },
+  "trading_day_key": "2026-12-09",
+  "trading_day_start": "2026-12-08 15:00",
+  "trips": [
+    {
+      "entry_price": 38530,
+      "entry_time": "2026-12-09 10:46:02",
+      "era": "coordinator",
+      "estimated": false,
+      "exit_price": 38630,
+      "exit_time": "2026-12-09 13:43:01",
+      "gross_pnl": -1000,
+      "lots": 1,
+      "missing": false,
+      "net_pnl": -1046,
+      "result": "loss",
+      "side": "SHORT",
+      "strategy": "DEPV2, ShortOnly",
+      "trading_day": "2026-12-09"
+    },
+    {
+      "entry_price": 38531,
+      "entry_time": "2026-12-09 09:46:05",
+      "era": "coordinator",
+      "estimated": false,
+      "exit_price": 38886,
+      "exit_time": "2026-12-09 10:01:03",
+      "gross_pnl": -3550,
+      "lots": 1,
+      "missing": false,
+      "net_pnl": -3596,
+      "result": "loss",
+      "side": "SHORT",
+      "strategy": "ShortOnly, DEPV2",
+      "trading_day": "2026-12-09"
+    }
+  ],
+  "updated_at": "2026-12-09 13:43:01"
+}
