@@ -37,7 +37,7 @@ HEADLESS_MODES = ("paper", "auto")
 # in lockstep with build_parser's subparsers — tests assert equality.
 CLI_COMMANDS = frozenset({
     "deploy", "stop", "restart-keep", "list", "status", "strategies", "backtest",
-    "evolve-portfolio", "scorecard",
+    "evolve-portfolio", "scorecard", "monthly-netting",
 })
 
 STOP_FILENAME = "STOP"
@@ -1135,6 +1135,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sc.add_argument("--config", required=True, help="portfolio.yaml")
     sc.add_argument("--day", required=True, help="TAIFEX trading day YYYY-MM-DD")
+
+    mn = sub.add_parser(
+        "monthly-netting",
+        help="write the monthly netting report (offline: no COM, no login)",
+        epilog=("Reads portfolio records and writes "
+                "<parent of log_dir>/scorecards/monthly/YYYY-MM.json. "
+                "Discord posts only with --post."),
+    )
+    mn.add_argument("--config", required=True, help="portfolio.yaml")
+    mn.add_argument("--month", default="", help="YYYY-MM (default: month of the record clock)")
+    mn.add_argument("--as-of", default="",
+                    help="record time YYYY-MM-DD HH:MM (default: latest record stamp)")
+    mn.add_argument("--post", action="store_true",
+                    help="post the short summary to daily_report_channel_id")
+    mn.add_argument("--settings", default="",
+                    help="settings.yaml for --post (read-only)")
     return p
 
 

@@ -162,6 +162,7 @@ def test_spec_hiddenimports_scorecard_event_modules():
             "src.scorecard.build",
             "src.scorecard.generate",
             "src.scorecard.reconcile",
+            "src.scorecard.monthly_netting",
         )
         if name not in hidden
     ]
