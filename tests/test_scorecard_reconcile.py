@@ -433,7 +433,8 @@ def test_missing_rights_before_last_fill_open_book_and_coverage_unavailable(tmp_
         sleeves=rt["sleeves"], config_path=rt["config_path"],
         now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
     assert doc["reconciliation"]["status"] == "unavailable"
-    assert "missing_rights" in doc["reconciliation"]["unavailable_reasons"]
+    assert "open_book" in doc["reconciliation"]["unavailable_reasons"]
+    assert doc["account"]["rights"]["oi_net"] == 1
 
     inst = _install(
         tmp_path / "dropped", sleeves=fx["sleeves"], trades=fx["trades"],
@@ -734,9 +735,10 @@ def test_empty_symbol_does_not_crash(tmp_path):
         sleeves=rt["sleeves"], config_path=rt["config_path"],
         now=_tpe(f"{DAY} 14:00"), execution_mode="auto")
     recon = doc["reconciliation"]
-    assert isinstance(recon, dict)
-    assert recon["status"] in ("ok", "mismatch", "unavailable")
+    assert recon["status"] == "mismatch"
     assert "reconcile_error" not in (recon.get("unavailable_reasons") or [])
+    assert recon["mismatches"]
+    assert all(m["layer"] in ("lots", "attribution") for m in recon["mismatches"])
 
 
 class _RightsMonitor:
@@ -900,3 +902,59 @@ def test_empty_ledger_nonzero_live_net_is_unavailable(tmp_path):
         assert "close_net_unknown" in doc["reconciliation"]["unavailable_reasons"]
     finally:
         rec.stop()
+
+
+def test_generate_writes_when_close_reading_oi_net_is_open(tmp_path):
+    live, state, runtime = _quiet_runtime(tmp_path)
+    _write_state_quiet(state, net=1)
+    rec = start_recorder(str(state))
+    assert rec is not None
+    try:
+        rec.enqueue("run_start", {"execution_mode": "auto"})
+        _drive_snapshot(rec, _RightsMonitor(1), _tpe("2026-12-21 13:50"))
+        written = generate_due(runtime, now=_tpe("2026-12-21 14:00"))
+        assert "2026-12-21" in written
+        doc = json.loads(Path(scorecard_paths(str(live), "2026-12-21")[0]).read_text())
+        assert doc["status"] == "incomplete"
+        assert "open_book" in doc["incomplete_reasons"]
+        assert doc["account"]["rights"]["oi_net"] == 1
+        assert doc["reconciliation"]["status"] == "unavailable"
+    finally:
+        rec.stop()
+
+
+def test_latched_open_oi_stays_unavailable_after_flatten(tmp_path):
+    live, state, runtime = _quiet_runtime(tmp_path)
+    rec = start_recorder(str(state))
+    assert rec is not None
+    monitor = _RightsMonitor(1)
+    try:
+        rec.enqueue("run_start", {"execution_mode": "auto"})
+        _drive_snapshot(rec, monitor, _tpe("2026-12-21 13:50"))
+        monitor.oi_net = 0
+        _drive_snapshot(rec, monitor, _tpe("2026-12-21 14:10"))
+        written = generate_due(runtime, now=_tpe("2026-12-21 14:20"))
+        assert "2026-12-21" in written
+        reads = _close_window_reads(state, "2026-12-21")
+        assert reads
+        assert all(r.get("oi_net") == 1 for r in reads)
+        doc = json.loads(Path(scorecard_paths(str(live), "2026-12-21")[0]).read_text())
+        assert doc["account"]["rights"]["oi_net"] == 1
+        assert doc["reconciliation"]["status"] == "unavailable"
+        assert "open_book" in doc["reconciliation"]["unavailable_reasons"]
+    finally:
+        rec.stop()
+
+
+def test_night_only_1530_reading_still_writes_scorecard(tmp_path):
+    fx = _one_round_trip()
+    inst = _install(
+        tmp_path, sleeves=fx["sleeves"], trades=fx["trades"],
+        orders=fx["orders"], fills=fx["fills"],
+        rights=_rights_payload(
+            fx["gross"], fx["fee"], fx["tax"],
+            read_at=f"{DAY}T15:30:00+08:00"))
+    written, doc = _generate(inst, now=_tpe(f"{DAY} 16:00"))
+    assert DAY in written
+    assert doc["reconciliation"]["status"] == "unavailable"
+    assert "missing_rights" in doc["reconciliation"]["unavailable_reasons"]

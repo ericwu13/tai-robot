@@ -26,7 +26,7 @@ from src.scorecard.events import dedupe_broker_fills
 from src.scorecard.reconcile import (
     broker_new_close,
     reconcile_day,
-    rights_close_snapshot,
+    rights_close_window,
     unavailable_result,
 )
 from src.utils import fileio
@@ -754,7 +754,7 @@ def build_scorecard(
             "raw_exit_tags": raw_exit_tags,
         })
 
-    rights = rights_close_snapshot(events, trading_day)
+    rights = rights_close_window(events, trading_day)
     sources["rights"] = "ok" if rights is not None else "missing"
 
     account = {

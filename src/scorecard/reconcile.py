@@ -262,23 +262,12 @@ def _last_fill_when(fills: list[dict], orders: list[dict]) -> datetime | None:
     return latest
 
 
-def rights_close_snapshot(events: list[dict], trading_day: str) -> dict | None:
-    """Last eligible close-window ``rights`` snapshot for ``trading_day``.
+def rights_close_window(events: list[dict], trading_day: str) -> dict | None:
+    """Last ``rights`` reading with ``13:45 <= read_at < 15:00`` TPE.
 
-    Eligible means calendar date ``trading_day``,
-    ``13:45 <= read_at < 15:00`` TPE, after that day's last broker fill,
-    and a flat book (``oi_net == 0``). Later same-calendar-day night
-    snapshots are ignored. Shared by the builder and reconciliation.
+    No flat-book or after-last-fill filter. Those checks belong to
+    reconciliation only. Night snapshots at or after 15:00 are ignored.
     """
-    last_fill = None
-    for event in events or []:
-        if event.get("event") != "broker_fill":
-            continue
-        when = _parse_when(event.get("deal_ts")) or _parse_when(event.get("recv_at"))
-        if when is None or not _on_trading_day(when, trading_day):
-            continue
-        if last_fill is None or when > last_fill:
-            last_fill = when
     found = None
     for event in events or []:
         if event.get("event") != "rights":
@@ -292,11 +281,6 @@ def rights_close_snapshot(events: list[dict], trading_day: str) -> dict | None:
         if clock < (DAY_CLOSE_HOUR, DAY_CLOSE_MINUTE, 0):
             continue
         if clock >= (RIGHTS_WINDOW_END_HOUR, RIGHTS_WINDOW_END_MINUTE, 0):
-            continue
-        if last_fill is not None and when <= last_fill:
-            continue
-        oi_net = _as_int(event.get("oi_net"), None)
-        if oi_net is None or oi_net != 0:
             continue
         found = event
     return found
@@ -635,7 +619,7 @@ def _reconcile_day(
             key = f"{row.get('strategy') or 'sleeve'}:{row.get('exit_time') or ''}"
             mismatches.append(_mismatch("attribution", key, "attributed", "unattributed"))
 
-    rights = rights_close_snapshot(events, trading_day)
+    rights = rights_close_window(events, trading_day)
     close_net = _close_net_from_orders(
         grouped, trading_day,
         live_net=_as_int(state.get("current_real_net_qty"), None))
