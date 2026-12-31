@@ -1509,17 +1509,19 @@ class LiveRunner:
 
         return None
 
-    def feed_1m_bar(self, bar: Bar) -> Bar | None:
+    def feed_1m_bar(self, bar: Bar, *, now: datetime | None = None) -> Bar | None:
         """Process a single 1-min Bar object: dedup → log → aggregate → strategy.
 
         Used by tick-based live feed (BarBuilder produces Bar objects directly).
         Returns a completed aggregated bar if a timeframe boundary was crossed.
+        ``now`` is the coordinator bar/book moment when the portfolio path
+        supplies it; omitted, trade stamps stay the live wall clock.
         """
         if self.state != LiveState.RUNNING:
             return None
-        return self._ingest_1m_bar(bar)
+        return self._ingest_1m_bar(bar, now=now)
 
-    def _ingest_1m_bar(self, bar: Bar) -> Bar | None:
+    def _ingest_1m_bar(self, bar: Bar, *, now: datetime | None = None) -> Bar | None:
         """Internal: dedup → log CSV → aggregate → run strategy on one 1-min bar.
 
         Returns aggregated bar if boundary crossed, else None.
@@ -1537,7 +1539,7 @@ class LiveRunner:
         # Aggregate to target timeframe
         agg_bar = self.aggregator.on_bar(bar)
         if agg_bar is not None:
-            self._process_aggregated_bar(agg_bar)
+            self._process_aggregated_bar(agg_bar, now=now)
             return agg_bar
         return None
 
@@ -1558,7 +1560,7 @@ class LiveRunner:
                 return False
         return True
 
-    def _process_aggregated_bar(self, bar: Bar) -> None:
+    def _process_aggregated_bar(self, bar: Bar, *, now: datetime | None = None) -> None:
         """Process a completed aggregated bar through the strategy pipeline.
 
         Same sequence as BacktestEngine.run() (engine.py:53-65).
@@ -1612,20 +1614,17 @@ class LiveRunner:
         #                   second precision, used for bar-level exit
         #                   resolution where the actual fill moment within
         #                   the bar is unknown.
-        #   fill_dt       — actual wall-clock TPE moment we're processing
-        #                   the just-completed bar. This is the moment COM
-        #                   delivered the next-minute tick that triggered
-        #                   bar completion, i.e. the real entry/exit fill
-        #                   time in live mode. For 30-min bars opening
-        #                   10:45–11:15, fill_dt is when the 11:15 tick
-        #                   actually arrived (e.g. 11:15:01.234), not
-        #                   "11:15:00".
+        #   fill_dt       — trade entry/exit stamp. The portfolio
+        #                   coordinator passes the bar/book moment so a
+        #                   handoff (no broker fill time) stays on that
+        #                   bar's trading day. GUI live omits ``now`` and
+        #                   keeps the wall clock: the moment COM delivered
+        #                   the next-minute tick (e.g. 11:15:01.234).
         bar_close_dt = ""
         if bar.dt:
             bar_close_dt = (bar.dt + timedelta(seconds=bar.interval)
                            ).strftime("%Y-%m-%d %H:%M:%S")
-        fill_dt = datetime.now(_TZ_TAIPEI).replace(tzinfo=None
-                  ).strftime("%Y-%m-%d %H:%M:%S")
+        fill_dt = _as_taipei(now).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
 
         # Captured before check_exits: a restored protective stop may close
         # the position on this bar, and the strategy would otherwise re-enter
@@ -2004,7 +2003,8 @@ class LiveRunner:
         """
         return max(self._bar_index - 1, self.broker.entry_bar_index)
 
-    def force_close_position(self, tag: str, reason: str) -> int:
+    def force_close_position(self, tag: str, reason: str, *,
+                             now: datetime | None = None) -> int:
         """Force-close any open position and emit a FORCE_CLOSE decision.
 
         The single in-runner emergency-exit path: ``stop()`` uses it, and
@@ -2020,10 +2020,11 @@ class LiveRunner:
         if not self._aggregated_bars or self.broker.position_size <= 0:
             return 0
         last_bar = self._aggregated_bars[-1]
-        # Use wall-clock time — a manual stop or a news flatten fires
-        # mid-bar, so neither bar open nor bar end reflects the actual
-        # close moment.
-        last_close_dt = datetime.now(_TZ_TAIPEI).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        # Session-end flatten from the coordinator passes the bar/book
+        # moment. A manual stop or a news flatten omits ``now`` and keeps
+        # the wall clock: those fire mid-bar, so neither bar open nor
+        # bar end reflects the actual close moment.
+        last_close_dt = _as_taipei(now).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
         # Issue #61: prefer the last CLOSED 1-min bar close over the
         # strategy-TF aggregated close, which can be many minutes stale
         # at an arbitrary stop moment. No GUI tick price is reachable

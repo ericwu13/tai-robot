@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from scripts.dashboard import real_book, snapshot
 from scripts.dashboard.real_pnl import classify
 from scripts.monitor.common import TZ_TPE
@@ -248,6 +250,35 @@ def _api_trades(tmp_path: Path) -> list[dict]:
     return got["trades"]
 
 
+def _freeze_wall(monkeypatch, when: datetime) -> None:
+    """Pin LiveRunner / coordinator wall clocks. Production bar stamps
+    must ignore this; a leak shows up as a trading-day bridge miss."""
+    real = datetime
+
+    class _Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            stamp = when
+            if tz is None:
+                return stamp.replace(tzinfo=None)
+            if stamp.tzinfo is None:
+                return stamp.replace(tzinfo=tz)
+            return stamp.astimezone(tz)
+
+    monkeypatch.setattr("src.live.live_runner.datetime", _Frozen)
+    monkeypatch.setattr("src.portfolio.coordinator.datetime", _Frozen)
+
+
+def _run_dec31_handoff(tmp_path: Path):
+    sent: list[NetOrderIntent] = []
+    coord = _coord(tmp_path, {"v3": _V3Short(), "short": _ShortOnly()},
+                   real=("v3", "short"), executor=_recorder(sent))
+    _open_v3(coord, sent)
+    _handoff_bar(coord, sent)
+    _flatten(coord, sent)
+    return coord, _book(tmp_path)
+
+
 class TestDec31Fixture:
     def test_handoff_books_broker_cost_and_the_session_bridge_is_zero(self, tmp_path):
         sent: list[NetOrderIntent] = []
@@ -311,6 +342,8 @@ class TestDec31Fixture:
         assert so_row["gross_pnl"] == (ENTRY_PX - EXIT_PX) * 10
         assert got["bridge"]["session"]["bridge_net"] == 0
         assert got["bridge"]["trading_day"]["bridge_net"] == 0
+        assert v3_row["trading_day"] == "2026-12-31"
+        assert so_row["trading_day"] == "2026-12-31"
         assert len(got["trips"]) == 1
         assert got["trips"][0]["missing"] is False
 
@@ -319,6 +352,32 @@ class TestDec31Fixture:
         assert api["TMF00_short"]["real_status"] == "real"
         assert classify(saved_v3, 10)["status"] == "real"
         assert classify(short_trade, 10)["status"] == "real"
+
+    @pytest.mark.parametrize("wall", [
+        datetime(2026, 12, 31, 8, 0, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 15, 13, tzinfo=TZ_TPE),
+        datetime(2026, 12, 30, 10, 0, tzinfo=TZ_TPE),
+        datetime(2027, 1, 5, 10, 0, tzinfo=TZ_TPE),
+    ])
+    def test_handoff_bridge_stays_zero_under_frozen_wall_clocks(
+            self, tmp_path, monkeypatch, wall):
+        _freeze_wall(monkeypatch, wall)
+        coord, got = _run_dec31_handoff(tmp_path)
+        rows = {r["strategy"]: r for r in got["sleeve_trips"]}
+        v3_row = rows["2.11BbandSmaShortV3"]
+        so_row = rows["BollingerBreakoutATRShortOnly"]
+        v3_trade = _trades(coord.sleeves["v3"])[-1]
+        short_trade = _trades(coord.sleeves["short"])[-1]
+        assert v3_trade["exit_dt"].startswith("2026-12-31 01:01")
+        assert short_trade["entry_dt"].startswith("2026-12-31 01:01")
+        assert short_trade["exit_dt"].startswith("2026-12-31 04:58")
+        assert v3_row["trading_day"] == "2026-12-31"
+        assert so_row["trading_day"] == "2026-12-31"
+        assert v3_row["exit_time"].startswith("2026-12-31")
+        assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["account_net"] == 1714
+        assert got["bridge"]["trading_day"]["strategy_net"] == 1714
 
     def test_short_only_stop_stays_on_its_own_entry_across_restart(self, tmp_path):
         sent: list[NetOrderIntent] = []
@@ -396,6 +455,7 @@ class TestLongMirror:
         assert rows["LongV3"]["gross_pnl"] == 0
         assert rows["BollingerBreakoutATRLongOnly"]["gross_pnl"] == (38720 - ENTRY_PX) * 10
         assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
 
 
 class TestNoWrite:
@@ -512,6 +572,7 @@ class TestMultiLot:
         assert rows["2.11BbandSmaShortV3"]["unattributed"] is False
         assert rows["BollingerBreakoutATRShortOnly"]["unattributed"] is False
         assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
 
     def test_partial_qty_mismatch_writes_nothing_and_sends_no_order(self, tmp_path):
         # A holds 2 and goes flat while C and D each open 1. Net stays -2
