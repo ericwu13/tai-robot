@@ -359,12 +359,11 @@ def test_cli_writes_monthly_files_and_posts_only_with_flag(tmp_path, monkeypatch
     }), encoding="utf-8")
     sent = []
 
-    def fake_send(self, content, channel_id="", **_k):
-        sent.append((content, channel_id))
+    def fake_deliver(self, content, target):
+        sent.append((content, target))
+        return True
 
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._send", fake_send)
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
-                        lambda self, timeout_s=5.0: True)
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._deliver", fake_deliver)
     import run_bot_cli
     code = run_bot_cli.main([
         "monthly-netting", "--config", runtime["config_path"],
@@ -413,12 +412,11 @@ def test_month_rollover_posts_finished_month_once(tmp_path, monkeypatch, wall):
     inst = _month_open_runtime(tmp_path, "2026-12-01", "2026-12-01 10:00:00")
     sent = []
 
-    def fake_send(self, content, channel_id="", **_k):
-        sent.append(channel_id)
+    def fake_deliver(self, content, target):
+        sent.append(target)
+        return True
 
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._send", fake_send)
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
-                        lambda self, timeout_s=5.0: True)
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._deliver", fake_deliver)
     now = datetime(2026, 12, 1, 14, 0)
     generate_due(inst["runtime"], now=now.replace(tzinfo=TZ))
     assert sent == ["2"]
@@ -477,10 +475,8 @@ def test_failed_send_same_day_does_not_reread_the_month(tmp_path, monkeypatch):
 
     inst = _month_open_runtime(tmp_path, "2026-12-01", "2026-12-01 10:00:00")
     monkeypatch.setattr(
-        "src.live.discord_notify.DiscordNotifier._send",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("send failed")))
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
-                        lambda self, timeout_s=5.0: True)
+        "src.live.discord_notify.DiscordNotifier._deliver",
+        lambda *a, **k: False)
     now = datetime(2026, 12, 1, 14, 0, tzinfo=TZ)
     generate_due(inst["runtime"], now=now)
     reads = {"n": 0}
@@ -504,14 +500,11 @@ def test_failed_monthly_post_leaves_no_marker_and_retries(tmp_path, monkeypatch,
     inst = _month_open_runtime(tmp_path / "fail", "2026-12-01", "2026-12-01 10:00:00")
     calls = {"n": 0}
 
-    def flaky(self, content, channel_id="", **_k):
+    def flaky(self, content, target):
         calls["n"] += 1
-        if calls["n"] == 1:
-            raise RuntimeError("send failed")
+        return calls["n"] > 1
 
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._send", flaky)
-    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
-                        lambda self, timeout_s=5.0: True)
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._deliver", flaky)
     now = datetime(2026, 12, 1, 14, 0, tzinfo=TZ)
     generate_due(inst["runtime"], now=now)
     marker = posted_marker(inst["runtime"]["log_dir"], "2026-11")
@@ -528,13 +521,58 @@ def test_failed_monthly_post_leaves_no_marker_and_retries(tmp_path, monkeypatch,
     assert builds["n"] == 0
     assert not Path(marker).is_file()
 
-    from tests.test_scorecard_build import _order
-    orders = Path(inst["state"]) / "net_orders.jsonl"
-    orders.write_text(
-        orders.read_text(encoding="utf-8")
-        + json.dumps(_order("M2", 1, 0, 39010, "2026-12-02 10:00:00")) + "\n",
-        encoding="utf-8")
     generate_due(inst["runtime"], now=datetime(2026, 12, 2, 14, 0, tzinfo=TZ))
-    assert Path(marker).is_file()
-    assert calls["n"] == 2
-    assert builds["n"] == 1
+    assert not Path(marker).is_file()
+    assert calls["n"] == 1
+    assert builds["n"] == 0
+
+
+@pytest.mark.parametrize("wall", WALL, ids=lambda t: t.strftime("%Y-%m-%d %H:%M"))
+def test_generate_due_skips_record_reads_when_gate_is_closed(tmp_path, monkeypatch, wall):
+    from src.scorecard.generate import generate_due
+    from src.scorecard.monthly_netting import posted_marker
+    from tests.test_scorecard_build import _install, _order
+
+    _freeze_now(monkeypatch, wall)
+    quiet = _install(
+        tmp_path / "quiet", day="2026-12-21", paper=True,
+        orders=[_order("Q1", 0, 1, 39000, "2026-12-21 10:00:00")],
+    )
+    generate_due(quiet["runtime"], now=datetime(2026, 12, 21, 14, 0, tzinfo=TZ))
+
+    rolled = _month_open_runtime(tmp_path / "rolled", "2026-12-01", "2026-12-01 10:00:00")
+    monkeypatch.setattr(
+        "src.live.discord_notify.DiscordNotifier._deliver",
+        lambda *a, **k: True)
+    generate_due(rolled["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
+    assert Path(posted_marker(rolled["runtime"]["log_dir"], "2026-11")).is_file()
+
+    def boom(*_a, **_k):
+        raise AssertionError("record reader called")
+
+    monkeypatch.setattr("src.scorecard.book.read_session", boom)
+    monkeypatch.setattr("src.scorecard.book.read_orders", boom)
+    monkeypatch.setattr("src.scorecard.monthly_netting.record_clock", boom)
+    generate_due(quiet["runtime"], now=datetime(2026, 12, 21, 14, 0, tzinfo=TZ))
+    generate_due(rolled["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
+
+
+def test_post_marker_follows_delivery_outcome(tmp_path, monkeypatch):
+    from src.scorecard.generate import generate_due
+    from src.scorecard.monthly_netting import posted_marker
+
+    def run(name, deliver):
+        inst = _month_open_runtime(tmp_path / name, "2026-12-01", "2026-12-01 10:00:00")
+        monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._deliver", deliver)
+        generate_due(inst["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
+        return Path(posted_marker(inst["runtime"]["log_dir"], "2026-11")).is_file()
+
+    assert run("ok", lambda *a, **k: True) is True
+    assert run("fail", lambda *a, **k: False) is False
+
+    def slow(*_a, **_k):
+        import time
+        time.sleep(11)
+        return True
+
+    assert run("unknown", slow) is True

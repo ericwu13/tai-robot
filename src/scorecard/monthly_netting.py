@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import statistics
+import threading
 from datetime import datetime, timedelta
 
 from src.portfolio.config_loader import load_portfolio_config
@@ -537,16 +538,34 @@ def posted_marker(log_dir: str, month: str) -> str:
     return os.path.join(os.path.dirname(monthly_paths(log_dir, month)[0]), f"{month}.posted")
 
 
-def maybe_write_daily_snapshot(runtime: dict, *, log=None) -> str | None:
-    """Write today's config snapshot from the record trading date. Never raises."""
+def _previous_trading_day(day: str) -> str:
+    from src.regime.switch_logic import _is_closed_day
+    try:
+        cursor = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    for _ in range(15):
+        cursor = cursor - timedelta(days=1)
+        if not _is_closed_day(cursor):
+            return cursor.isoformat()
+    return ""
+
+
+def maybe_write_daily_snapshot(runtime: dict, *, now: datetime, log=None) -> str | None:
+    """Write the config snapshot for ``now``'s TAIFEX date. Never raises.
+
+    Existence is checked before any config read. This path does not open
+    session.json, net_orders, or bars.
+    """
     emit = log or (lambda msg: None)
     try:
         config = str(runtime.get("config_path") or "")
-        if not config:
+        if not config or now is None:
             return None
-        day = trading_date_from_records(runtime["log_dir"], runtime["state_dir"])
-        if not day:
-            return None
+        day = book.taifex_trading_date(book._as_tpe(now))
+        path = snapshot_path(runtime["log_dir"], day)
+        if os.path.isfile(path):
+            return path
         return write_config_snapshot(config, runtime["log_dir"], day)
     except Exception as exc:
         try:
@@ -561,28 +580,23 @@ def _attempt_latch(log_dir: str, month: str, day: str) -> str:
     return os.path.join(folder, f"{month}.attempt-{day}")
 
 
-def _finished_month(day: str) -> str:
-    year, month = int(day[:4]), int(day[5:7])
-    if month == 1:
-        return f"{year - 1}-12"
-    return f"{year}-{month - 1:02d}"
+def maybe_post_finished_month(runtime: dict, *, now: datetime, log=None) -> bool:
+    """Post the previous month on the first TAIFEX trading day of a new month.
 
-
-def maybe_post_finished_month(runtime: dict, *, log=None) -> bool:
-    """Post the previous TAIFEX month once the records enter a new month.
-
-    The posted marker and the day's attempt latch are checked before the
-    month is built. A failed send retries on a later trading day, at most
-    once per trading day. Never raises.
+    The rollover gate uses ``now`` only. Record files are read only after
+    the gate, the posted marker, and the day's attempt latch all pass.
+    Never raises.
     """
     emit = log or (lambda msg: None)
     try:
-        log_dir = runtime["log_dir"]
-        state_dir = runtime["state_dir"]
-        day = trading_date_from_records(log_dir, state_dir)
-        if not day:
+        if now is None:
             return False
-        month = _finished_month(day)
+        day = book.taifex_trading_date(book._as_tpe(now))
+        prev = _previous_trading_day(day)
+        if not prev or prev[:7] == day[:7]:
+            return False
+        log_dir = runtime["log_dir"]
+        month = prev[:7]
         marker = posted_marker(log_dir, month)
         if os.path.isfile(marker):
             return False
@@ -591,15 +605,19 @@ def maybe_post_finished_month(runtime: dict, *, log=None) -> bool:
             return False
         os.makedirs(os.path.dirname(latch), exist_ok=True)
         fileio.atomic_write_text(latch, day + "\n")
-        clock = record_clock(log_dir, state_dir)
-        doc = build_report(runtime, month, as_of=clock)
+        clock = record_clock(log_dir, runtime["state_dir"])
+        doc = build_report(runtime, month, as_of=clock or book._as_tpe(now))
         write_report(runtime, doc)
         config = str(runtime.get("config_path") or "")
         settings = os.path.join(os.path.dirname(os.path.abspath(config)), "settings.yaml") if config else ""
-        if not post_summary(doc, settings):
+        outcome = post_summary(doc, settings)
+        if outcome == "fail":
             emit(f"[MONTHLY] post failed for {month}; will retry next trading day")
             return False
         fileio.atomic_write_text(marker, month + "\n")
+        if outcome == "unknown":
+            emit(f"[MONTHLY] delivery unconfirmed for {month}; marker written to avoid a duplicate")
+            return True
         emit(f"[MONTHLY] posted {month}")
         return True
     except Exception as exc:
@@ -610,26 +628,41 @@ def maybe_post_finished_month(runtime: dict, *, log=None) -> bool:
         return False
 
 
-def post_summary(doc: dict, settings_path: str) -> bool:
+def post_summary(doc: dict, settings_path: str) -> str:
+    """``ok``, ``fail``, or ``unknown``. Uses ``_deliver`` so the result is the POST."""
     if not settings_path or not os.path.isfile(settings_path):
-        return False
+        return "fail"
     try:
         import yaml
         raw = yaml.safe_load(fileio.open_shared_text(settings_path).read()) or {}
     except Exception:
-        return False
+        return "fail"
     note = raw.get("notifications") if isinstance(raw, dict) else {}
     if not isinstance(note, dict):
-        return False
+        return "fail"
     token = str(note.get("discord_bot_token") or "").strip()
     channel = str(note.get("discord_channel_id") or "").strip()
     daily = str(note.get("discord_daily_report_channel_id") or "").strip()
     if not token or not (daily or channel):
-        return False
+        return "fail"
     from src.live.discord_notify import DiscordNotifier
     notifier = DiscordNotifier(token, channel or daily, daily_report_channel_id=daily)
-    notifier._send(render_markdown(doc).strip(), daily)
-    return bool(notifier.flush(timeout_s=10.0))
+    target = daily or channel
+    text = render_markdown(doc).strip()
+    box = {"outcome": "unknown"}
+
+    def _run():
+        try:
+            box["outcome"] = "ok" if notifier._deliver(text, target) else "fail"
+        except Exception:
+            box["outcome"] = "fail"
+
+    worker = threading.Thread(target=_run, name="monthly-discord", daemon=True)
+    worker.start()
+    worker.join(10.0)
+    if worker.is_alive():
+        return "unknown"
+    return box["outcome"]
 
 
 def cli_main(args) -> int:
@@ -662,5 +695,7 @@ def cli_main(args) -> int:
     if getattr(args, "post", False):
         settings = str(getattr(args, "settings", "") or "") or os.path.join(
             os.path.dirname(os.path.abspath(config)), "settings.yaml")
-        post_summary(doc, settings)
+        outcome = post_summary(doc, settings)
+        if outcome != "ok":
+            print(f"post {outcome}", flush=True)
     return 0

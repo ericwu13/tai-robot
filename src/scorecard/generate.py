@@ -208,8 +208,8 @@ def generate_due(
         from src.scorecard.monthly_netting import (
             maybe_post_finished_month, maybe_write_daily_snapshot,
         )
-        maybe_write_daily_snapshot(runtime, log=emit)
-        maybe_post_finished_month(runtime, log=emit)
+        maybe_write_daily_snapshot(runtime, now=moment, log=emit)
+        maybe_post_finished_month(runtime, now=moment, log=emit)
     except Exception as exc:
         emit(f"[MONTHLY] post failed: [{type(exc).__name__}] {exc}")
         logger.warning("monthly netting post failed", exc_info=True)
@@ -286,6 +286,7 @@ def cli_main(args) -> int:
     )
     # CLI day is the requested TAIFEX day. The daily job uses the record clock.
     write_config_snapshot(config, runtime["log_dir"], day)
-    maybe_write_daily_snapshot(runtime)
-    maybe_post_finished_month(runtime)
+    # Gate the monthly post with the requested day, not a history scan.
+    stamp = datetime.strptime(day, "%Y-%m-%d").replace(hour=14, tzinfo=TZ_TPE)
+    maybe_post_finished_month(runtime, now=stamp)
     return 0
