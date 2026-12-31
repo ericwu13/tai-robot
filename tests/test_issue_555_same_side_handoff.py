@@ -898,7 +898,52 @@ class _StopExit(_HoldShort):
             broker.exit("Hold", "Hold", stop=bar.close + 5)
 
 
+class _LimitExit(_HoldShort):
+    display_name = "LimitExit"
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.entered:
+            broker.entry("Hold", OrderSide.SHORT, qty=self.qty)
+            self.entered = True
+            return
+        if broker.position_size > 0:
+            broker.exit("Hold", "Hold", limit=bar.close - 5)
+
+
+def _assert_parity(live, bt) -> None:
+    from src.evolution.family_roster import daily_pnl_series
+    assert live.entry_dt == bt.entry_dt
+    assert live.exit_dt == bt.exit_dt
+    assert daily_pnl_series([live]) == daily_pnl_series([bt])
+
+
 class TestPortfolioStampMatchesBacktest:
+    def test_on_close_entry_stamps_equal_the_backtest(self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(1, 1), HANDOFF_BAR),
+        ]
+        bt = BacktestEngine(
+            _CloseLater(), point_value=10, fill_mode="on_close").run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _CloseLater(), bars)
+        _assert_parity(live, bt)
+        assert live.entry_dt == "2026-12-31 00:01:00"
+
+    def test_next_open_entry_stamps_equal_the_backtest(self, tmp_path):
+        # Contiguous 1-min bars: next_open fills on the following bar at
+        # that bar's open, which is the same instant as the signal bar's
+        # close. Live portfolio entries fill on_close at that close stamp.
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(0, 1), ENTRY_PX),
+            _bar(_at(1, 1), HANDOFF_BAR),
+        ]
+        bt = BacktestEngine(
+            _CloseLater(), point_value=10, fill_mode="next_open").run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _CloseLater(), bars)
+        assert bt.entry_dt == "2026-12-31 00:01:00"
+        _assert_parity(live, bt)
+
     def test_signal_exit_stamps_equal_the_backtest(self, tmp_path):
         bars = [
             _bar(_at(0, 0), ENTRY_PX),
@@ -906,8 +951,8 @@ class TestPortfolioStampMatchesBacktest:
         ]
         bt = BacktestEngine(_CloseLater(), point_value=10).run(bars).trades[-1]
         live = _live_round_trip(tmp_path, _CloseLater(), bars)
-        assert live.entry_dt == bt.entry_dt == "2026-12-31 00:01:00"
-        assert live.exit_dt == bt.exit_dt == "2026-12-31 01:02:00"
+        _assert_parity(live, bt)
+        assert live.exit_dt == "2026-12-31 01:02:00"
 
     def test_stop_exit_stamps_equal_the_backtest(self, tmp_path):
         bars = [
@@ -918,9 +963,33 @@ class TestPortfolioStampMatchesBacktest:
         ]
         bt = BacktestEngine(_StopExit(), point_value=10).run(bars).trades[-1]
         live = _live_round_trip(tmp_path, _StopExit(), bars, fill_exit=False)
-        assert live.entry_dt == bt.entry_dt
-        assert live.exit_dt == bt.exit_dt
+        _assert_parity(live, bt)
         assert live.exit_tag == bt.exit_tag
+
+    def test_limit_exit_stamps_equal_the_backtest(self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(0, 1), ENTRY_PX),
+            Bar("TMF00", _at(0, 2), ENTRY_PX, ENTRY_PX + 5, ENTRY_PX - 20,
+                ENTRY_PX - 10, 50, 60),
+        ]
+        bt = BacktestEngine(_LimitExit(), point_value=10).run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _LimitExit(), bars, fill_exit=False)
+        _assert_parity(live, bt)
+        assert live.exit_tag == bt.exit_tag
+
+    def test_night_2359_exit_stamps_and_daily_pnl_dates_match(self, tmp_path):
+        bars = [
+            _bar(datetime(2026, 12, 28, 23, 58), 39000),
+            _bar(datetime(2026, 12, 28, 23, 59), 40000),
+        ]
+        strategy = _CloseLaterExitAt(datetime(2026, 12, 28, 23, 59))
+        bt = BacktestEngine(strategy, point_value=10).run(bars).trades[-1]
+        live = _live_round_trip(
+            tmp_path, _CloseLaterExitAt(datetime(2026, 12, 28, 23, 59)), bars)
+        _assert_parity(live, bt)
+        assert live.exit_dt == "2026-12-29 00:00:00"
+        assert list(daily_pnl_series_dates(live)) == ["2026-12-29"]
 
     def test_session_end_flatten_stamp_equals_the_backtest_force_close(
             self, tmp_path):
@@ -937,8 +1006,13 @@ class TestPortfolioStampMatchesBacktest:
         _fill(coord, ENTRY_PX, _at(0, 1))
         coord.on_1m_bar(bars[1])
         live = coord.sleeves["hold"].broker.trades[-1]
-        assert live.entry_dt == bt.entry_dt
-        assert live.exit_dt == bt.exit_dt == "2026-12-31 04:58"
+        _assert_parity(live, bt)
+        assert live.exit_dt == "2026-12-31 04:58"
+
+
+def daily_pnl_series_dates(trade):
+    from src.evolution.family_roster import daily_pnl_series
+    return daily_pnl_series([trade]).keys()
 
 
 def _live_round_trip(tmp_path, strategy, bars, *, fill_exit=True):

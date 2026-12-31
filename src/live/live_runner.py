@@ -1614,13 +1614,13 @@ class LiveRunner:
         #                   second precision, used for bar-level exit
         #                   resolution where the actual fill moment within
         #                   the bar is unknown.
-        #   fill_dt       — trade entry/exit stamp. Portfolio sleeves
-        #                   (``now`` set) use ``bar_close_dt``, the same
-        #                   stamp BacktestEngine writes on this bar, so a
-        #                   handoff with no broker fill time stays on that
-        #                   bar's trading day. GUI live omits ``now`` and
-        #                   keeps the wall clock: the moment COM delivered
-        #                   the next-minute tick (e.g. 11:15:01.234).
+        #   fill_dt       — trade stamp for on_close entries and market
+        #                   closes. Portfolio sleeves (``now`` set) use
+        #                   ``bar_close_dt``, the same stamp BacktestEngine
+        #                   writes in on_bar_close. next_open entries, if
+        #                   that fill mode is on, keep the fill bar's open
+        #                   time, as ``on_bar_open`` does. GUI live omits
+        #                   ``now`` and keeps the wall clock.
         bar_close_dt = ""
         if bar.dt:
             bar_close_dt = (bar.dt + timedelta(seconds=bar.interval)
