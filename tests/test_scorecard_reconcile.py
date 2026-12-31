@@ -737,3 +737,166 @@ def test_empty_symbol_does_not_crash(tmp_path):
     assert isinstance(recon, dict)
     assert recon["status"] in ("ok", "mismatch", "unavailable")
     assert "reconcile_error" not in (recon.get("unavailable_reasons") or [])
+
+
+class _RightsMonitor:
+    def __init__(self, oi_net=0):
+        self.rights = {
+            "realized_pnl": "0", "realized_cost": "0", "tax": "0",
+            "float_pnl": "0", "equity": "100000",
+        }
+        self.oi_net = oi_net
+
+    def get_signed_position(self, prefix):
+        if self.oi_net is None:
+            raise RuntimeError("oi unknown")
+        return self.oi_net
+
+
+def _quiet_runtime(tmp_path: Path):
+    live = tmp_path / "data" / "live"
+    state = tmp_path / "data" / "portfolio_state"
+    live.mkdir(parents=True)
+    state.mkdir(parents=True)
+    _write_session(live, "depv2", [], saved_at="2026-12-21 13:45:01")
+    _write_state_quiet(state)
+    (state / "net_orders.jsonl").write_text("", encoding="utf-8")
+    config = tmp_path / "portfolio.yaml"
+    config.write_text(yaml.safe_dump({
+        "portfolio": {
+            "symbol": "TMF00", "point_value": PV, "execution_mode": "auto",
+            "log_dir": str(live), "state_dir": str(state),
+        },
+        "sleeves": [{"id": "depv2", "strategy": "DEPV2", "mode": "real"}],
+    }), encoding="utf-8")
+    return live, state, resolve_runtime_paths(str(config))
+
+
+def _write_state_quiet(state: Path, *, net=0):
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "portfolio_state.json").write_text(json.dumps({
+        "version": 1, "updated_at": "2026-12-21T13:45:01+08:00",
+        "symbol": "TMF00", "execution_mode": "auto",
+        "current_real_net_qty": net, "target_net_qty": 0,
+        "guard_halted": False, "guard_paused": False, "guard_reason": "",
+        "sleeves": [{"sleeve_id": "depv2", "strategy_name": "DEPV2",
+                     "execution_mode": "real", "virtual_position": 0, "trades": 0}],
+        "stats": {}, "trading_guard": {"fill_pending": False},
+    }), encoding="utf-8")
+
+
+def _drive_snapshot(rec, monitor, when: datetime):
+    from scripts.run_portfolio import _record_rights_snapshot
+
+    class _Coord:
+        _exec_events = rec
+
+    _record_rights_snapshot(None, _Coord(), monitor, "TMF00", when)
+    rec.flush(timeout=2.0)
+
+
+def _close_window_reads(state: Path, day: str) -> list[dict]:
+    from src.scorecard.build import load_exec_events
+    events, status, _ = load_exec_events(str(state))
+    assert status == "ok"
+    out = []
+    for event in events or []:
+        if event.get("event") != "rights":
+            continue
+        stamp = str(event.get("read_at") or "")
+        if not stamp.startswith(day):
+            continue
+        clock = stamp[11:19]
+        if "13:45:00" <= clock < "15:00:00":
+            out.append(event)
+    return out
+
+
+def test_three_trading_days_record_close_window_and_write_ok(tmp_path):
+    """One process, no restart, across 15:00 latch rolls."""
+    live, state, runtime = _quiet_runtime(tmp_path)
+    rec = start_recorder(str(state))
+    assert rec is not None
+    monitor = _RightsMonitor(0)
+    try:
+        rec.enqueue("run_start", {"execution_mode": "auto"})
+        for day in ("2026-12-21", "2026-12-22", "2026-12-23"):
+            _drive_snapshot(rec, monitor, _tpe(f"{day} 13:50"))
+            written = generate_due(runtime, now=_tpe(f"{day} 14:00"))
+            assert day in written, (day, written)
+            assert _close_window_reads(state, day), day
+            json_path, _ = scorecard_paths(str(live), day)
+            doc = json.loads(Path(json_path).read_text(encoding="utf-8"))
+            assert doc["reconciliation"]["status"] == "ok", doc["reconciliation"]
+            _drive_snapshot(rec, monitor, _tpe(f"{day} 15:30"))
+    finally:
+        rec.stop()
+
+
+def test_nonflat_or_unknown_oi_still_writes_scorecard(tmp_path):
+    live, state, runtime = _quiet_runtime(tmp_path)
+    rec = start_recorder(str(state))
+    assert rec is not None
+    try:
+        rec.enqueue("run_start", {"execution_mode": "auto"})
+        _drive_snapshot(rec, _RightsMonitor(1), _tpe("2026-12-21 13:50"))
+        written = generate_due(runtime, now=_tpe("2026-12-21 14:00"))
+        assert "2026-12-21" in written
+        doc = json.loads(Path(scorecard_paths(str(live), "2026-12-21")[0]).read_text())
+        assert doc["reconciliation"]["status"] == "unavailable"
+
+        live2, state2, runtime2 = _quiet_runtime(tmp_path / "unknown")
+        rec2 = start_recorder(str(state2))
+        assert rec2 is not None
+        try:
+            rec2.enqueue("run_start", {"execution_mode": "auto"})
+            _drive_snapshot(rec2, _RightsMonitor(None), _tpe("2026-12-21 13:50"))
+            written2 = generate_due(runtime2, now=_tpe("2026-12-21 14:00"))
+            assert "2026-12-21" in written2
+            doc2 = json.loads(Path(scorecard_paths(str(live2), "2026-12-21")[0]).read_text())
+            assert doc2["reconciliation"]["status"] == "unavailable"
+        finally:
+            rec2.stop()
+    finally:
+        rec.stop()
+
+
+def test_restart_mid_afternoon_records_close_window_again(tmp_path):
+    live, state, runtime = _quiet_runtime(tmp_path)
+    rec = start_recorder(str(state))
+    assert rec is not None
+    monitor = _RightsMonitor(0)
+    try:
+        rec.enqueue("run_start", {"execution_mode": "auto"})
+        _drive_snapshot(rec, monitor, _tpe("2026-12-21 13:50"))
+    finally:
+        rec.stop()
+    rec = start_recorder(str(state))
+    assert rec is not None
+    try:
+        _drive_snapshot(rec, monitor, _tpe("2026-12-21 14:10"))
+        written = generate_due(runtime, now=_tpe("2026-12-21 14:20"))
+        assert "2026-12-21" in written
+        reads = _close_window_reads(state, "2026-12-21")
+        assert len(reads) >= 2
+        doc = json.loads(Path(scorecard_paths(str(live), "2026-12-21")[0]).read_text())
+        assert doc["reconciliation"]["status"] == "ok", doc["reconciliation"]
+    finally:
+        rec.stop()
+
+
+def test_empty_ledger_nonzero_live_net_is_unavailable(tmp_path):
+    live, state, runtime = _quiet_runtime(tmp_path)
+    _write_state_quiet(state, net=1)
+    rec = start_recorder(str(state))
+    assert rec is not None
+    try:
+        rec.enqueue("run_start", {"execution_mode": "auto"})
+        _drive_snapshot(rec, _RightsMonitor(0), _tpe("2026-12-21 13:50"))
+        written = generate_due(runtime, now=_tpe("2026-12-21 14:00"))
+        assert "2026-12-21" in written
+        doc = json.loads(Path(scorecard_paths(str(live), "2026-12-21")[0]).read_text())
+        assert doc["reconciliation"]["status"] == "unavailable"
+        assert "close_net_unknown" in doc["reconciliation"]["unavailable_reasons"]
+    finally:
+        rec.stop()

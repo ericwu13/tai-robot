@@ -562,7 +562,7 @@ def _record_rights_snapshot(app, coord, monitor, symbol: str, now) -> None:
         oi_net = int(monitor.get_signed_position(prefix))
     except Exception:
         oi_net = None
-    rec.note_rights({
+    payload = {
         "realized_pnl": rights.get("realized_pnl"),
         "fee": rights.get("realized_cost"),
         "tax": rights.get("tax"),
@@ -570,7 +570,17 @@ def _record_rights_snapshot(app, coord, monitor, symbol: str, now) -> None:
         "equity": rights.get("equity"),
         "oi_net": oi_net,
         "read_at": now.isoformat(timespec="seconds") if hasattr(now, "isoformat") else str(now),
-    }, day_key=day_key)
+    }
+    rec.note_rights(payload, day_key=day_key)
+    # Close window is 13:45 <= t < 15:00 on this TPE calendar date.
+    # The trading_day_key latch above rolls at 15:00, so the 15:00
+    # snapshot would otherwise block the next day's close reading.
+    try:
+        clock = (now.hour, now.minute, getattr(now, "second", 0) or 0)
+        if (13, 45, 0) <= clock < (15, 0, 0):
+            rec.note_close_rights(payload, calendar_date=now.strftime("%Y-%m-%d"))
+    except Exception:
+        pass
 
 
 def apply_portfolio_account_replies(app, symbol: str, clock) -> None:

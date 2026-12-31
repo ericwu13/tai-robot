@@ -182,8 +182,14 @@ def _booked_price_counter(order: dict) -> Counter | None:
     return Counter(prices)
 
 
-def _close_net_from_orders(orders: list[dict], trading_day: str) -> int | None:
-    """Coordinator net at day close from recorded bookings, not live state."""
+def _close_net_from_orders(orders: list[dict], trading_day: str,
+                          live_net: int | None = None) -> int | None:
+    """Coordinator net at day close from recorded bookings, not live state.
+
+    No booking at or before the close is unknown when the live net is
+    not flat: that live figure may be a later night entry. A quiet flat
+    book with an empty ledger is 0.
+    """
     try:
         close = datetime.strptime(trading_day + " 13:45:00", "%Y-%m-%d %H:%M:%S").replace(
             tzinfo=TZ_TPE)
@@ -201,6 +207,8 @@ def _close_net_from_orders(orders: list[dict], trading_day: str) -> int | None:
             last = order
             last_when = when
     if last is None:
+        if live_net not in (0,):
+            return None
         return 0
     net_to = last.get("net_to")
     if net_to is None or net_to == "":
@@ -254,7 +262,7 @@ def _last_fill_when(fills: list[dict], orders: list[dict]) -> datetime | None:
     return latest
 
 
-def rights_after_close(events: list[dict], trading_day: str) -> dict | None:
+def rights_close_snapshot(events: list[dict], trading_day: str) -> dict | None:
     """Last eligible close-window ``rights`` snapshot for ``trading_day``.
 
     Eligible means calendar date ``trading_day``,
@@ -627,8 +635,10 @@ def _reconcile_day(
             key = f"{row.get('strategy') or 'sleeve'}:{row.get('exit_time') or ''}"
             mismatches.append(_mismatch("attribution", key, "attributed", "unattributed"))
 
-    rights = rights_after_close(events, trading_day)
-    close_net = _close_net_from_orders(grouped, trading_day)
+    rights = rights_close_snapshot(events, trading_day)
+    close_net = _close_net_from_orders(
+        grouped, trading_day,
+        live_net=_as_int(state.get("current_real_net_qty"), None))
     oi_net = _as_int(rights.get("oi_net"), None) if rights else None
     last_fill = _last_fill_when(day_fills, day_orders)
     rights_when = _parse_when(rights.get("read_at")) if rights else None

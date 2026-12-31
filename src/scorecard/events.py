@@ -211,6 +211,7 @@ class ExecEventRecorder:
         self._quote: dict[str, Any] | None = None
         self._block_seen: set[tuple] = set()
         self._rights_day = ""
+        self._rights_close_date = ""
         self._last_context_mono = 0.0
 
     def start(self) -> None:
@@ -288,6 +289,23 @@ class ExecEventRecorder:
             self.enqueue("rights", payload)
         except Exception as exc:
             _log_failure_once("exec_events rights", exc)
+
+    def note_close_rights(self, payload: dict, *, calendar_date: str) -> None:
+        """First close-window reading for one TPE calendar date.
+
+        Separate from the ``trading_day_key`` latch, which rolls at 15:00
+        and would otherwise consume the next day's 13:45 slot. Restart
+        clears this in-memory latch, so the first post-restart reading
+        in the window is recorded again. A duplicate is harmless: the
+        close-window selector keeps the last eligible reading.
+        """
+        try:
+            if not calendar_date or calendar_date == self._rights_close_date:
+                return
+            self._rights_close_date = calendar_date
+            self.enqueue("rights", payload)
+        except Exception as exc:
+            _log_failure_once("exec_events close rights", exc)
 
     def flush(self, timeout: float = FLUSH_S) -> None:
         deadline = time.monotonic() + max(0.0, float(timeout))
