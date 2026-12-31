@@ -178,7 +178,10 @@ def _sim_row(trade: dict, point_value: int) -> dict | None:
     lots = _lots(trade)
     side = str(trade.get("side") or "")
     gross = _gross(side, entry, exit_, lots, point_value)
-    cost = book.trade_cost(point_value, entry, exit_, lots)
+    charge_entry, charge_exit = book.handoff_charge_flags(trade)
+    cost = book.trade_cost(
+        point_value, entry, exit_, lots,
+        charge_entry=charge_entry, charge_exit=charge_exit)
     # Live sessions leave cost_enabled off, so trade.pnl is gross.
     # When the session deducted cost, reconstruct gross as pnl + cost.
     recorded_cost = trade.get("cost") or 0
@@ -210,7 +213,10 @@ def _real_row(trade: dict, point_value: int) -> tuple[dict | None, dict]:
     gross = classified.get("real_pnl")
     if gross is None:
         gross = _gross(side, entry, exit_, lots, point_value)
-    cost = book.trade_cost(point_value, entry, exit_, lots)
+    charge_entry, charge_exit = book.handoff_charge_flags(trade)
+    cost = book.trade_cost(
+        point_value, entry, exit_, lots,
+        charge_entry=charge_entry, charge_exit=charge_exit)
     net = classified.get("real_net")
     if net is None:
         net = gross - cost
