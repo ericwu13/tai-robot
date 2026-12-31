@@ -1,0 +1,29 @@
+{
+  "name": "tai-robot-dashboard",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "size": "node scripts/check-size.mjs",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "lightweight-charts": "4.1.3",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.1",
+    "@testing-library/preact": "3.2.6",
+    "@types/node": "22.20.8",
+    "happy-dom": "21.0.4",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

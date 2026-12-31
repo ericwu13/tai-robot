@@ -3,8 +3,10 @@
     python -m scripts.dashboard.server --tailscale            # localhost + tailnet
     python -m scripts.dashboard.server --bind 127.0.0.1 --port 8765
 
-Serves one page plus two JSON endpoints built from ``snapshot``:
+Serves the dashboard page plus JSON endpoints built from ``snapshot``:
 
+    GET /, /legacy               the current page (static/index.html)
+    GET /app, /static/app/<file> its replacement, built from web/ and committed
     GET /api/fleet               every bot under data/live
     GET /api/portfolio[?range=today|7d|30d|all][&offset=N][&limit=N]
                                  實單帳本: the coordinator's account net, guard
@@ -102,6 +104,13 @@ BODY_TIMEOUT_S = 5
 # origin cannot drive the controls even through the viewer's own browser.
 CONTROL_HEADER = "X-Dashboard-Control"
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+# Built from scripts/dashboard/web and committed, so no host needs Node.
+_APP_DIR = os.path.join(_STATIC_DIR, "app")
+_APP_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
+# Only for file names that change with their content.
+CACHE_FOREVER = "public, max-age=31536000, immutable"
+_GZIP_TYPES = ("application/json", "text/html", "text/css", "text/javascript",
+               "application/javascript")
 
 # Loopback plus Tailscale's CGNAT (IPv4) and ULA (IPv6) ranges.
 ALLOWED_NETS = tuple(ipaddress.ip_network(n) for n in (
@@ -119,18 +128,22 @@ def client_allowed(addr: str) -> bool:
 
 
 def lwc_js_path() -> str | None:
-    """The lightweight-charts bundle shipped with the ``lightweight_charts``
-    package the workbench already uses, so the page works offline. None
-    when absent; the page then falls back to the pinned CDN copy."""
-    try:
-        import importlib.util
-        spec = importlib.util.find_spec("lightweight_charts")
-    except (ImportError, ValueError):
-        return None
-    if not spec or not spec.origin:
-        return None
-    path = os.path.join(os.path.dirname(spec.origin), "js", "lightweight-charts.js")
+    """The committed lightweight-charts 4.1.3 build, so charts need neither
+    the internet nor the ``lightweight_charts`` package (Steven has none)."""
+    path = os.path.join(_APP_DIR, "vendor", "lightweight-charts-4.1.3.js")
     return path if os.path.isfile(path) else None
+
+
+def app_asset(name: str) -> str | None:
+    """The path of a built app file, or None. *name* is only compared with
+    the files on disk, never joined into a path, so it cannot leave the folder."""
+    for root, _dirs, files in os.walk(_APP_DIR):
+        for file in files:
+            path = os.path.join(root, file)
+            if (os.path.splitext(file)[1] in _APP_TYPES
+                    and os.path.relpath(path, _APP_DIR).replace(os.sep, "/") == name):
+                return path
+    return None
 
 
 class _Cache:
@@ -260,21 +273,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # access log is noise; errors still print
         pass
 
-    def _send(self, status: int, body: bytes, ctype: str) -> None:
+    def _send(self, status: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
         encoding = None
         accept = ""
         try:
             accept = self.headers.get("Accept-Encoding") or ""
         except Exception:  # noqa: BLE001 — a stub handler may lack headers
             accept = ""
-        if (ctype.startswith("application/json") and accepts_gzip(accept)
+        if (ctype.startswith(_GZIP_TYPES) and accepts_gzip(accept)
                 and len(body) >= 512):
             body = gzip.compress(body, compresslevel=6)
             encoding = "gzip"
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         if encoding:
@@ -382,9 +395,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # response is byte-identical.
         lang = norm_lang((query.get("lang") or [""])[0])
         try:
-            if url.path in ("/", "/index.html"):
+            # "/" moves to the app once the app shows what this page does.
+            if url.path in ("/", "/index.html", "/legacy", "/legacy/index.html"):
                 with open(os.path.join(_STATIC_DIR, "index.html"), "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
+            elif url.path in ("/app", "/app/"):
+                try:
+                    with open(os.path.join(_APP_DIR, "index.html"), "rb") as f:
+                        page = f.read()
+                except FileNotFoundError:
+                    self._send(404, b"not found", "text/plain; charset=utf-8")
+                    return
+                self._send(200, page, "text/html; charset=utf-8", cache="no-cache")
+            elif url.path.startswith("/static/app/"):
+                path = app_asset(url.path[len("/static/app/"):])
+                if not path:
+                    self._send(404, b"not found", "text/plain; charset=utf-8")
+                    return
+                with open(path, "rb") as f:
+                    self._send(200, f.read(), _APP_TYPES[os.path.splitext(path)[1]],
+                               cache=CACHE_FOREVER)
             elif url.path == "/static/lwc.js":
                 if not self.lwc_path:
                     self._send(404, b"", "text/plain")
