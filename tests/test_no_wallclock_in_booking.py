@@ -8,7 +8,7 @@ and ``date.today``, including import aliases.
 Allowlist keys are ``(relative path, enclosing function qualname, call
 text)`` so an unrelated line shift does not break the list. A new call
 fails with the file:line and how to allowlist it. Sites that stamp trade
-or fill times stay listed with status ``pending-fix`` against #565 and
+or fill times stay listed with status ``pending-fix (unfiled)`` and
 are printed rather than failed. A second test rejects stale allowlist
 entries.
 """
@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # (relative path, enclosing qualname, normalised call text) -> reason.
-# status "pending-fix" is printed, not failed, until #565 lands.
+# status "pending-fix (unfiled)" is printed, not failed.
 ALLOWLIST: dict[tuple[str, str, str], dict[str, str]] = {
     (
         "src/live/live_runner.py",
@@ -39,7 +39,7 @@ ALLOWLIST: dict[tuple[str, str, str], dict[str, str]] = {
         "datetime.now(_TZ_TAIPEI)",
     ): {
         "reason": "TRADE_CLOSE log_bar dt stamps the wall clock",
-        "status": "pending-fix",
+        "status": "pending-fix (unfiled)",
     },
     (
         "src/live/live_runner.py",
@@ -47,7 +47,7 @@ ALLOWLIST: dict[tuple[str, str, str], dict[str, str]] = {
         "datetime.now(_TZ_TAIPEI)",
     ): {
         "reason": "GUI fill_dt stamps entry/exit from the wall clock when now is omitted",
-        "status": "pending-fix",
+        "status": "pending-fix (unfiled)",
     },
     (
         "src/live/live_runner.py",
@@ -267,9 +267,10 @@ def test_no_new_wallclock_calls_on_booking_paths():
                 f"(heartbeat, saved_at, scheduling now, logging)."
             )
             continue
-        if entry.get("status") == "pending-fix":
+        status = entry.get("status") or ""
+        if status.startswith("pending-fix"):
             pending.append(
-                f"pending-fix #565: {rel}:{lineno} {qual} {call} — {entry['reason']}"
+                f"{status}: {rel}:{lineno} {qual} {call} — {entry['reason']}"
             )
     for line in pending:
         print(line)
