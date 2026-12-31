@@ -928,16 +928,14 @@ class PortfolioCoordinator:
             before = rec.book_before if rec is not None else None
             note = self._order_notices.get(seq) or {}
             named = {(leg["sleeve"], leg["action"]) for leg in note.get("legs") or []}
-        elif (before is not None and before.weights is not None
-                and sum(before.weights.values()) != net):
-            # An order moved the net and this book does not know it, so
-            # "no order" could be false.
-            return
         if before is None or self.execution_mode != "auto":
             return
         rows = [row for row in moves_between(self._real_brokers(), before, self._leg_book)
                 if (row["sleeve"], row["action"]) not in named]
-        if not rows:
+        lots = sum(row["qty"] if row["side"] == "BUY" else -row["qty"] for row in rows)
+        if not rows or (intent is None and lots != 0):
+            # Moves that do not offset are no cross: a lot cap kept a sleeve
+            # out, or an order moved the net without this book.
             return
         for row in rows:
             row["strategy"] = self._spec_by_id[row["sleeve"]].strategy_name

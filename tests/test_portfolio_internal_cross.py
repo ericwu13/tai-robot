@@ -10,6 +10,8 @@ Real ``LiveRunner`` sleeves, the real coordinator and the real notice text.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 import src.portfolio.coordinator as coordinator
@@ -168,6 +170,16 @@ def test_a_restored_position_is_not_told_as_new(tmp_path):
     assert fresh.start_all(broker_net_qty=0, oi_known=True, now=_at(9, 3)) == "resumed"
     _go(fresh, [5, 6, 7])
     assert again == []
+
+
+def test_a_sleeve_that_the_lot_cap_keeps_out_is_no_cross(tmp_path):
+    coord, ex, posted = _build(tmp_path, b={3: "short", 6: "exit"}, c={1: "short"})
+    coord.risk_cfg = replace(coord.risk_cfg, max_net_lots=1)
+    _go(coord, [0])
+    _fill(coord)
+    _go(coord, range(1, 8))
+    assert len(ex.sent) == 1 and coord.current_real_net_qty == -1
+    assert _crosses(posted) == []
 
 
 def test_an_order_that_was_not_attributed_is_not_called_a_cross(tmp_path, monkeypatch):
