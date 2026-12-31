@@ -17,6 +17,7 @@ Examples (source / oreopie):
   python run_bot_cli.py backtest --symbol TX00 --strategy "1m SMA" --start 20260101 --end 20260301
   python run_bot_cli.py evolve-portfolio --config ../portfolio.yaml --dry-run --no-discord
   python run_bot_cli.py scorecard --config ../portfolio.yaml --day 2026-12-21
+  python run_bot_cli.py monthly-netting --config ../portfolio.yaml --month 2026-12
 
 Packaged EXE (no Python on PATH), from the install folder:
   tai_backtest.exe list
@@ -209,6 +210,12 @@ def cmd_scorecard(args) -> int:
     return cli_main(args)
 
 
+def cmd_monthly_netting(args) -> int:
+    # Offline: files only. Never imports COM, never logs in.
+    from src.scorecard.monthly_netting import cli_main
+    return cli_main(args)
+
+
 def cmd_backtest(args) -> int:
     parse_yyyymmdd(args.start)
     parse_yyyymmdd(args.end)
@@ -226,6 +233,7 @@ COMMANDS = {
     "backtest": cmd_backtest,
     "evolve-portfolio": cmd_evolve_portfolio,
     "scorecard": cmd_scorecard,
+    "monthly-netting": cmd_monthly_netting,
 }
 
 

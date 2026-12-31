@@ -269,4 +269,8 @@ def cli_main(args) -> int:
     print(f"wrote {json_path}")
     print(f"wrote {fills_path}")
     print(f"status {status}")
+    # Offline CLI only: the tick-path generator runs inside the trading
+    # process and must not write snapshots. Date is the requested TAIFEX day.
+    from src.scorecard.monthly_netting import write_config_snapshot
+    write_config_snapshot(config, runtime["log_dir"], day)
     return 0

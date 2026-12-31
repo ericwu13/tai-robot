@@ -174,6 +174,7 @@ a = Analysis(
         'src.scorecard.build',
         'src.scorecard.generate',
         'src.scorecard.reconcile',
+        'src.scorecard.monthly_netting',
     ],
     hookspath=[],
     hooksconfig={},

@@ -72,7 +72,8 @@ def is_offline_cli(argv: list[str] | None = None) -> bool:
 
 # CLI subcommands that must never import comtypes: a second Capital API
 # login on the account is forbidden while the live coordinator runs.
-OFFLINE_CLI_COMMANDS = frozenset({"evolve-portfolio", "scorecard", "restart-keep"})
+OFFLINE_CLI_COMMANDS = frozenset({
+    "evolve-portfolio", "scorecard", "monthly-netting", "restart-keep"})
 
 
 def skips_gui_and_com(argv: list[str] | None = None) -> bool:
