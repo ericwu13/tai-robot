@@ -7,7 +7,8 @@ to goldens captured from master.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -553,8 +554,22 @@ def test_generate_due_skips_record_reads_when_gate_is_closed(tmp_path, monkeypat
     monkeypatch.setattr("src.scorecard.book.read_session", boom)
     monkeypatch.setattr("src.scorecard.book.read_orders", boom)
     monkeypatch.setattr("src.scorecard.monthly_netting.record_clock", boom)
-    generate_due(quiet["runtime"], now=datetime(2026, 12, 21, 14, 0, tzinfo=TZ))
-    generate_due(rolled["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
+    monkeypatch.setattr("src.scorecard.monthly_netting.build_report", boom)
+    monkeypatch.setattr("src.scorecard.monthly_netting.build_config_snapshot", boom)
+    from src.scorecard.monthly_netting import (
+        maybe_post_finished_month, maybe_write_daily_snapshot,
+    )
+    for _ in range(25):
+        maybe_write_daily_snapshot(
+            quiet["runtime"], now=datetime(2026, 12, 21, 14, 0, tzinfo=TZ))
+        maybe_post_finished_month(
+            quiet["runtime"], now=datetime(2026, 12, 21, 14, 0, tzinfo=TZ))
+        maybe_write_daily_snapshot(
+            rolled["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
+        maybe_post_finished_month(
+            rolled["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
+        generate_due(quiet["runtime"], now=datetime(2026, 12, 21, 14, 0, tzinfo=TZ))
+        generate_due(rolled["runtime"], now=datetime(2026, 12, 1, 14, 0, tzinfo=TZ))
 
 
 def test_post_marker_follows_delivery_outcome(tmp_path, monkeypatch):
@@ -576,3 +591,153 @@ def test_post_marker_follows_delivery_outcome(tmp_path, monkeypatch):
         return True
 
     assert run("unknown", slow) is True
+
+
+def _conflict_report_reference(sleeve_events, real_ids, as_of, month, sleeve_trips):
+    """Pre-sweep minute walk. Kept so the event sweep can be checked against it."""
+    from src.scorecard.monthly_netting import _month, _pos_at
+
+    stamps = [e["t"] for e in sleeve_events if e["sid"] in real_ids]
+    empty = {"episodes": 0, "bars": 0, "entries_per_sleeve": {}, "net_per_sleeve": {}}
+    if not stamps:
+        return empty
+    sids = sorted(real_ids)
+    cursor = min(stamps).replace(second=0, microsecond=0)
+    end = as_of.replace(second=0, microsecond=0)
+    minutes = {}
+    while cursor <= end:
+        minutes[cursor] = {sid: _pos_at(sleeve_events, sid, cursor) for sid in sids}
+        cursor += timedelta(minutes=1)
+    episodes = bars = 0
+    run = False
+    entries = {sid: 0 for sid in sids}
+    nets = {sid: 0.0 for sid in sids}
+    prev = {sid: 0 for sid in sids}
+    for t in sorted(minutes):
+        vals = list(minutes[t].values())
+        flag = any(v > 0 for v in vals) and any(v < 0 for v in vals)
+        if flag:
+            bars += 1
+            if not run:
+                episodes += 1
+            run = True
+        else:
+            run = False
+        if _month(book.taifex_trading_date(t)) == month:
+            for sid in sids:
+                now_pos, was = minutes[t][sid], prev.get(sid, 0)
+                others = [minutes[t][o] for o in sids if o != sid]
+                if was == 0 and now_pos != 0 and (
+                        (now_pos > 0 and any(v < 0 for v in others))
+                        or (now_pos < 0 and any(v > 0 for v in others))):
+                    entries[sid] += 1
+                    key = t.strftime("%Y-%m-%d %H:%M")
+                    for trip in sleeve_trips:
+                        if str(trip.get("entry_time") or "")[:16] == key and trip.get("net_pnl") is not None:
+                            nets[sid] += float(trip["net_pnl"])
+        prev = dict(minutes[t])
+    return {"episodes": episodes, "bars": bars,
+            "entries_per_sleeve": {k: v for k, v in entries.items() if v},
+            "net_per_sleeve": {k: round(v, 2) for k, v in nets.items() if entries.get(k)}}
+
+
+def _conflict_inputs(runtime, as_of):
+    from src.scorecard.monthly_netting import _real_ids, _sessions, _sleeve_events
+
+    log_dir = runtime["log_dir"]
+    _status, state_path, state = book.find_state(log_dir)
+    raw = book.read_orders(str(Path(state_path).parent / book.ORDERS_NAME))
+    grouped = book.group_orders(raw)
+    legs = book.leg_index(log_dir, state)
+    names = {sid: name for _p, sid, name in book._sleeve_dirs(log_dir, state)}
+    built = book.build_trips(
+        log_dir, grouped, legs, symbol=runtime["symbol"], now=as_of,
+        sleeve_strategies=names)
+    sessions = _sessions(log_dir, state)
+    real_ids = _real_ids(state)
+    return _sleeve_events(sessions, real_ids), real_ids, built["sleeve_trips"]
+
+
+def test_conflict_sweep_matches_minute_reference_on_dec31_fixture(tmp_path, monkeypatch):
+    from src.scorecard.monthly_netting import conflict_report
+
+    runtime, _sent = _dec31(tmp_path, monkeypatch)
+    cases = (
+        ("2026-12", datetime(2026, 12, 31, 14, 0, tzinfo=TZ)),
+        ("2027-01", datetime(2026, 12, 31, 18, 30, tzinfo=TZ)),
+        ("2027-01", datetime(2026, 12, 31, 21, 5, tzinfo=TZ)),
+        ("2027-01", datetime(2026, 12, 31, 22, 0, tzinfo=TZ)),
+    )
+    for month, as_of in cases:
+        events, real_ids, trips = _conflict_inputs(runtime, as_of)
+        got = conflict_report(events, real_ids, as_of, month, trips)
+        expect = _conflict_report_reference(events, real_ids, as_of, month, trips)
+        assert got == expect, (month, as_of, got, expect)
+
+    # Seconds past the minute count from the following minute, same as the walk.
+    stamp = datetime(2026, 12, 31, 17, 0, 30, tzinfo=TZ)
+    events = [
+        {"t": datetime(2026, 12, 31, 16, 31, tzinfo=TZ), "sid": "depv2",
+         "kind": "entry", "side": "LONG", "lots": 1},
+        {"t": stamp, "sid": "v3", "kind": "entry", "side": "SHORT", "lots": 1},
+        {"t": datetime(2026, 12, 31, 18, 1, tzinfo=TZ), "sid": "v3",
+         "kind": "exit", "side": "SHORT", "lots": 1},
+    ]
+    as_of = datetime(2026, 12, 31, 18, 30, tzinfo=TZ)
+    real_ids = {"depv2", "v3"}
+    assert conflict_report(events, real_ids, as_of, "2027-01", []) == (
+        _conflict_report_reference(events, real_ids, as_of, "2027-01", []))
+
+
+def test_month_build_six_month_history_stays_under_one_second(tmp_path):
+    from tests.test_scorecard_build import _trade, _write_orders, _write_session, _write_state
+
+    live = tmp_path / "live"
+    state = tmp_path / "portfolio"
+    live.mkdir()
+    sids = ("v3", "short", "depv2", "long")
+    sides = {"v3": "SHORT", "short": "SHORT", "depv2": "LONG", "long": "LONG"}
+    trades = {sid: [] for sid in sids}
+    orders = []
+    seq = 1
+    day = datetime(2026, 7, 1)
+    end = datetime(2026, 12, 31)
+    while day <= end:
+        if day.weekday() < 5:
+            for i, sid in enumerate(sids):
+                entry = day.replace(hour=9, minute=10 + i)
+                exit_at = day.replace(hour=11, minute=10 + i)
+                entry_s = entry.strftime("%Y-%m-%d %H:%M")
+                exit_s = exit_at.strftime("%Y-%m-%d %H:%M")
+                trades[sid].append(_trade(
+                    side=sides[sid], entry_dt=entry_s, exit_dt=exit_s,
+                    sim_in=39000, sim_out=39010, real_in=39000, real_out=39010,
+                    seq_in=f"{seq:013d}", seq_out=f"{seq + 1:013d}"))
+                orders.append({
+                    "symbol": "TMF00", "current_net_qty": 0, "target_net_qty": 1,
+                    "delta_qty": 1, "buy_sell": "BUY", "qty": 1,
+                    "seq_no": f"{seq:013d}", "fill_price": 39000, "fill_qty": 1,
+                    "fill_time": entry_s + ":00", "price_source": "deal",
+                    "execution_mode": "auto",
+                    "ts": entry_s.replace(" ", "T") + ":00+08:00",
+                })
+                seq += 2
+        day += timedelta(days=1)
+    sleeves = []
+    for sid in sids:
+        _write_session(live, sid, trades[sid], saved_at="2026-12-31 13:45:01")
+        sleeves.append({
+            "sleeve_id": sid, "strategy_name": sid, "execution_mode": "real",
+            "virtual_position": 0, "trades": len(trades[sid]),
+        })
+    _write_state(state, sleeves, updated_at="2026-12-31T13:45:01+08:00")
+    _write_orders(state, orders)
+    runtime = _write_cfg(tmp_path, [
+        {"id": sid, "strategy": sid, "mode": "real"} for sid in sids
+    ])
+    started = time.perf_counter()
+    doc = build_report(runtime, "2026-12", as_of=datetime(2026, 12, 31, 14, 0, tzinfo=TZ))
+    elapsed = time.perf_counter() - started
+    assert doc["month"] == "2026-12"
+    assert doc["conflicts"]["episodes"] >= 1
+    assert elapsed < 1.0, elapsed

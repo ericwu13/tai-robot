@@ -287,55 +287,127 @@ def month_slippage(records, month):
     return float(statistics.median(samples)) if samples else None
 
 
+def _floor_minute(stamp: datetime) -> datetime:
+    return stamp.replace(second=0, microsecond=0)
+
+
+def _month_open(month: str) -> datetime:
+    """Night-session open of the first TAIFEX trading day in ``month``."""
+    from src.regime.switch_logic import _is_closed_day
+    year, mon = int(month[:4]), int(month[5:7])
+    day = datetime(year, mon, 1).date()
+    for _ in range(20):
+        if day.month != mon:
+            break
+        if not _is_closed_day(day):
+            noon = datetime(day.year, day.month, day.day, 10, 0, tzinfo=TZ)
+            return book.trading_day_start(noon)
+        day = day + timedelta(days=1)
+    return datetime(year, mon, 1, 0, 0, tzinfo=TZ)
+
+
+def _next_month(month: str) -> str:
+    year, mon = int(month[:4]), int(month[5:7])
+    if mon == 12:
+        return f"{year + 1}-01"
+    return f"{year}-{mon + 1:02d}"
+
+
+def _apply_event(pos: dict, ev: dict) -> None:
+    signed = _signed(ev["side"], ev["lots"])
+    pos[ev["sid"]] = pos.get(ev["sid"], 0) + (signed if ev["kind"] == "entry" else -signed)
+
+
+def _in_conflict(pos: dict, sids: list[str]) -> bool:
+    vals = [pos[sid] for sid in sids]
+    return any(v > 0 for v in vals) and any(v < 0 for v in vals)
+
+
 def conflict_report(sleeve_events, real_ids, as_of, month, sleeve_trips):
-    stamps = [e["t"] for e in sleeve_events if e["sid"] in real_ids]
+    """Opposite-direction conflicts inside ``month``, from one event sweep.
+
+    The walk starts at the month's first session. Positions already open
+    then are carried in from earlier events. Between events the sleeve
+    positions stay put, so conflict bars are the minutes in that span
+    rather than a rescan of every event on every minute.
+    """
     empty = {"episodes": 0, "bars": 0, "entries_per_sleeve": {}, "net_per_sleeve": {}}
-    if not stamps:
+    events = [e for e in sleeve_events if e["sid"] in real_ids]
+    if not events:
         return empty
+    events.sort(key=lambda e: (e["t"], e["sid"], e["kind"]))
     sids = sorted(real_ids)
-    cursor = min(stamps).replace(second=0, microsecond=0)
-    end = as_of.replace(second=0, microsecond=0)
-    minutes = {}
-    while cursor <= end:
-        minutes[cursor] = {sid: _pos_at(sleeve_events, sid, cursor) for sid in sids}
-        cursor += timedelta(minutes=1)
+    start = _floor_minute(_month_open(month))
+    end = _floor_minute(as_of)
+    month_end = _floor_minute(_month_open(_next_month(month))) - timedelta(minutes=1)
+    if month_end < end:
+        end = month_end
+    if start > end:
+        return empty
+
+    pos = {sid: 0 for sid in sids}
+    idx = 0
+    # Position at the minute before ``start``, same rule as ``_pos_at``:
+    # an event counts once its timestamp is <= that minute.
+    before = start - timedelta(minutes=1)
+    while idx < len(events) and events[idx]["t"] <= before:
+        _apply_event(pos, events[idx])
+        idx += 1
+    prev = dict(pos)
+
     episodes = bars = 0
     run = False
     entries = {sid: 0 for sid in sids}
     nets = {sid: 0.0 for sid in sids}
-    prev = {sid: 0 for sid in sids}
-    for t in sorted(minutes):
-        vals = list(minutes[t].values())
-        flag = any(v > 0 for v in vals) and any(v < 0 for v in vals)
+    minute = start
+    while minute <= end:
+        while idx < len(events) and events[idx]["t"] <= minute:
+            _apply_event(pos, events[idx])
+            idx += 1
+        flag = _in_conflict(pos, sids)
+        # Next minute whose position can change: the first minute that
+        # includes the next event (an event at HH:MM:SS counts from the
+        # following minute when SS != 0, matching ``ev.t <= minute``).
+        if idx < len(events):
+            nxt = _floor_minute(events[idx]["t"])
+            if events[idx]["t"] != nxt:
+                nxt = nxt + timedelta(minutes=1)
+        else:
+            nxt = end + timedelta(minutes=1)
+        span_end = end if nxt > end else nxt - timedelta(minutes=1)
+        if span_end < minute:
+            span_end = minute
+        span = int((span_end - minute).total_seconds() // 60) + 1
         if flag:
-            bars += 1
+            bars += span
             if not run:
                 episodes += 1
             run = True
         else:
             run = False
-        if _month(book.taifex_trading_date(t)) == month:
+        if _month(book.taifex_trading_date(minute)) == month:
             for sid in sids:
-                now_pos, was = minutes[t][sid], prev.get(sid, 0)
-                others = [minutes[t][o] for o in sids if o != sid]
+                now_pos, was = pos[sid], prev.get(sid, 0)
+                others = [pos[o] for o in sids if o != sid]
                 if was == 0 and now_pos != 0 and (
                         (now_pos > 0 and any(v < 0 for v in others))
                         or (now_pos < 0 and any(v > 0 for v in others))):
                     entries[sid] += 1
-                    key = t.strftime("%Y-%m-%d %H:%M")
+                    key = minute.strftime("%Y-%m-%d %H:%M")
                     for trip in sleeve_trips:
                         if str(trip.get("entry_time") or "")[:16] == key and trip.get("net_pnl") is not None:
                             nets[sid] += float(trip["net_pnl"])
-        prev = dict(minutes[t])
+        prev = dict(pos)
+        minute = span_end + timedelta(minutes=1)
     return {"episodes": episodes, "bars": bars,
             "entries_per_sleeve": {k: v for k, v in entries.items() if v},
             "net_per_sleeve": {k: round(v, 2) for k, v in nets.items() if entries.get(k)}}
 
 
-def _account_net_at(orders, when) -> int:
+def _account_net_at(orders, when, parsed=None) -> int:
     net, started = 0, False
-    for order in orders:
-        stamp = _when(order.get("time"))
+    for i, order in enumerate(orders):
+        stamp = parsed[i] if parsed is not None else _when(order.get("time"))
         if stamp is None or stamp > when:
             continue
         if not started and isinstance(order.get("net_from"), int):
@@ -351,28 +423,36 @@ def flat_points(orders, sleeve_events, real_ids, sessions, as_of, clock):
     ``session.json`` ``broker.position_size`` is consulted only when ``as_of``
     is the current record clock.
     """
+    parsed = [_when(order.get("time")) for order in orders]
     stamps = {as_of}
-    for order in orders:
-        stamp = _when(order.get("time"))
+    for stamp in parsed:
         if stamp is not None and stamp <= as_of:
             stamps.add(stamp)
     for ev in sleeve_events:
         if ev["t"] <= as_of:
             stamps.add(ev["t"])
+    events = sorted(
+        (ev for ev in sleeve_events if ev["sid"] in real_ids),
+        key=lambda e: e["t"])
+    pos = {sid: 0 for sid in real_ids}
+    idx = 0
     points = []
     as_now = clock is not None and as_of >= clock
     for stamp in sorted(stamps):
-        if _account_net_at(orders, stamp) != 0:
+        while idx < len(events) and events[idx]["t"] <= stamp:
+            _apply_event(pos, events[idx])
+            idx += 1
+        if _account_net_at(orders, stamp, parsed) != 0:
             continue
         flat = True
         for sid in real_ids:
-            pos = _pos_at(sleeve_events, sid, stamp)
-            if pos == 0 and as_now and stamp == as_of:
+            held = pos.get(sid, 0)
+            if held == 0 and as_now and stamp == as_of:
                 broker = (sessions.get(sid) or {}).get("broker") or {}
                 size = book._book_int(broker.get("position_size")) or 0
                 if size:
-                    pos = _signed(broker.get("position_side"), size)
-            if pos != 0:
+                    held = _signed(broker.get("position_side"), size)
+            if held != 0:
                 flat = False
                 break
         if flat:
