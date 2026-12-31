@@ -452,7 +452,8 @@ LANG = "en";
 const enNote = bookBridgeNote(open);
 console.log(JSON.stringify({ zhOpen, zhNote, zhFlat, zhNoNote, zhStale, enNote }));
 """
-    run = subprocess.run([node, "-e", prog], capture_output=True, text=True,
+    # stdin, not -e: the page's text table is past Windows' command-line limit.
+    run = subprocess.run([node, "-"], input=prog, capture_output=True, text=True,
                          encoding="utf-8", timeout=20)
     assert run.returncode == 0, run.stderr + run.stdout
     got = json.loads(run.stdout)
@@ -547,11 +548,11 @@ function t(key, params) {
   return s;
 }
 """ + helpers + r"""
-const book = JSON.parse(process.argv[1]);
+const book = JSON.parse(process.argv[2]);
 console.log(JSON.stringify({ note: bookBridgeNote(book),
   newest: (book.orders || [])[0] || null, avg: book.avg_entry, net: book.net_qty }));
 """
-    run = subprocess.run([node, "-e", prog, json.dumps(payload)],
+    run = subprocess.run([node, "-", json.dumps(payload)], input=prog,
                          capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert run.returncode == 0, run.stderr + run.stdout
     return json.loads(run.stdout)

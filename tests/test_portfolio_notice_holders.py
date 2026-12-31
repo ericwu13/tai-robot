@@ -29,8 +29,9 @@ from tests.test_portfolio_sleeve_records import _at, _bar, _coord
 AFTER, NOW = "成交後持有 Holding after: ", "目前持有 Holding now: "
 REVERSE = "（反向單待送出 reverse open pending: `ShortB` 空 short 1）"
 STOP = "（操作員停止全平 operator stop flatten）"
+# The machine clock, to the second: two runs differ whenever a second ticks over.
 _VOLATILE_STATE = ("updated_at", "git_commit", "started_at", "app_version",
-                   "capital_api_version")
+                   "capital_api_version", "saved_at")
 
 
 def _last(posted, n=1):
@@ -200,11 +201,30 @@ def _records(root: Path) -> dict:
         elif path.suffix == ".jsonl":
             out[rel] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
                         if line.strip()]
+            for row in out[rel]:
+                row.pop("ts", None)     # an operator stop stamps the machine clock
+        elif path.name == "decisions.csv":      # column 0 is the machine clock
+            out[rel] = [line.split(",", 1)[1]
+                        for line in path.read_text(encoding="utf-8").splitlines()]
         elif path.suffix == ".log" or path.name.startswith("debug_") or path.name == ".lock":
             continue
         else:
             out[rel] = path.read_bytes().hex()
     return out
+
+
+def test_records_ignore_the_machine_clock(tmp_path):
+    """The same bot files written a second apart compare equal."""
+    def write(folder, stamp, price="39000"):
+        folder.mkdir()
+        (folder / "session.json").write_text(json.dumps({"saved_at": stamp, "lots": 1}))
+        (folder / "net_orders.jsonl").write_text(json.dumps({"ts": stamp, "qty": 1}) + "\n")
+        (folder / "decisions.csv").write_text(f"datetime,bar_dt,price\n{stamp},09:00,{price}\n")
+        return _records(folder)
+
+    first = write(tmp_path / "a", "2026-12-07T09:00:00")
+    assert first == write(tmp_path / "b", "2026-12-07T09:00:01")
+    assert first != write(tmp_path / "c", "2026-12-07T09:00:00", price="39001")
 
 
 def _silence(coord):
@@ -535,7 +555,7 @@ def fill_all(coord, price):
     assert coord.note_seq_fill(pending["seq"], price, qty=qty, now=_at(9, 30))
 
 def records(root):
-    volatile = ("updated_at", "git_commit", "started_at", "app_version", "capital_api_version")
+    volatile = ("updated_at", "git_commit", "started_at", "app_version", "capital_api_version", "saved_at")
     got = {}
     for path in sorted(Path(root).rglob("*")):
         if not path.is_file():
@@ -549,6 +569,10 @@ def records(root):
             got[rel] = data
         elif path.suffix == ".jsonl":
             got[rel] = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            for row in got[rel]:
+                row.pop("ts", None)
+        elif path.name == "decisions.csv":
+            got[rel] = [line.split(",", 1)[1] for line in path.read_text(encoding="utf-8").splitlines()]
         elif path.suffix == ".log" or path.name.startswith("debug_") or path.name == ".lock":
             continue
         else:
