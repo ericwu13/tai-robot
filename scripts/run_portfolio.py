@@ -1078,8 +1078,9 @@ def bind_portfolio_order_notices(coord, alert) -> None:
     The coordinator passes a payload per broker net order (sent, filled,
     late price, failed); ``format_order_notice`` builds the per-bot
     ``order_sent`` / ``fill_confirmed`` / ``fill_price_correction`` /
-    ``order_failed`` text, priority like per-bot. A raise reaches the
-    coordinator, which logs it and keeps the order path going.
+    ``order_failed`` text, priority like per-bot. Sleeve moves that offset
+    each other have no order and arrive as ``internal_cross``. A raise
+    reaches the coordinator, which logs it and keeps the order path going.
     """
     from src.portfolio.notices import format_order_notice
 

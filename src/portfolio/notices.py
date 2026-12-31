@@ -142,8 +142,9 @@ def _order_line(payload: dict, qty_key: str = "qty") -> str:
 def format_order_notice(payload: Any) -> tuple[str, bool]:
     """``(text, priority)`` for one coordinator order payload.
 
-    Sent, filled, late price and failed are priority, as per-bot. A plain
-    string (an older caller) is passed through as a routine line.
+    Sent, filled, late price and failed are priority, as per-bot, and so is
+    an internal cross. A plain string (an older caller) is passed through as
+    a routine line.
     """
     if not isinstance(payload, dict):
         return str(payload), False
@@ -187,6 +188,21 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
             f"{correction:+,.0f} NTD | 委託編號: `{seq or '?'}`",
             True,
         )
+    if kind == "internal_cross":
+        lines = ["🔄 **策略轉手 Internal Cross** (沒有另外送單 no separate order)"]
+        for leg in payload.get("legs") or []:
+            sleeve, strategy = leg.get("sleeve") or "?", leg.get("strategy") or ""
+            name = f"`{sleeve}`" + (f" ({strategy})" if strategy not in ("", sleeve) else "")
+            lines.append(
+                f"• {name} {_ACTION.get(leg.get('action'), '?')} | "
+                f"方向: **{leg.get('side', '?')}** | 數量 Qty: {_int(leg.get('qty'))} | "
+                f"模擬價: {_int(leg.get('price')):,}")
+        # The dashboard shows a handoff at its ledger price, not the simulated one.
+        booked = {_int(leg.get("booked")) for leg in payload.get("legs") or []}
+        lines.append(f"商品: `{payload.get('symbol', '?')}` | {net}"
+                     + (f" | 帳上轉手價 Booked at: {max(booked):,}" if len(booked) == 1 and max(booked) else "")
+                     + (f" | 委託編號: `{seq}`" if seq else ""))
+        return "\n".join(lines), True
     if kind == "order_failed":
         lines = [
             "❌ **委託失敗 Order Failed**",

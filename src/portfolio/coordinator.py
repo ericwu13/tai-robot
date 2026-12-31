@@ -64,6 +64,7 @@ from .sleeve_fills import (
     holder_real_lots,
     integer_weights,
     mark_unallocated_paper,
+    moves_between,
     plan_order_legs,
     snapshot as leg_snapshot,
     stamp_real_lots,
@@ -489,9 +490,10 @@ class PortfolioCoordinator:
         self._restore_drawdown_state()
         self._restore_persisted_halt()
         self._discord_notify: Callable[[str], None] | None = None
-        # Order notices (sent, filled, late price, failed) as structured
-        # payloads (dicts); run_portfolio formats and posts them the way
-        # the per-bot order_sent / fill_confirmed / order_failed do.
+        # Order notices (sent, filled, late price, failed, internal cross)
+        # as structured payloads (dicts); run_portfolio formats and posts
+        # them the way the per-bot order_sent / fill_confirmed /
+        # order_failed do.
         self._order_notify: Callable[[dict[str, Any]], None] | None = None
         # Set by the executor when it returns no seq: (key, detail). Read
         # and cleared around each executor call, like _accept_as_fill.
@@ -905,6 +907,51 @@ class PortfolioCoordinator:
 
     def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
         self._notify_order_event(self._order_payload("order_sent", intent, seq_no))
+
+    def _notify_internal_cross(
+        self, before: LegBook | None, intent: NetOrderIntent | None = None,
+        seq_no: str = "",
+    ) -> None:
+        """Real sleeve moves that no order notice names. Reads only.
+
+        Sleeves that move against each other need no order of their own, so
+        the order notices leave them out. Without an order, ``before`` is
+        the leg book the net was last aligned to. After an order, it is that
+        order's own, and the moves its notice names are skipped. The leg
+        book takes each move once, so each is told once.
+        """
+        net = int(self.current_real_net_qty)
+        seq = str(seq_no or "").strip()
+        named: set[tuple[str, str]] = set()
+        if intent is not None:
+            rec = self._order_legs.get(seq)
+            before = rec.book_before if rec is not None else None
+            note = self._order_notices.get(seq) or {}
+            named = {(leg["sleeve"], leg["action"]) for leg in note.get("legs") or []}
+        if before is None or self.execution_mode != "auto":
+            return
+        rows = [row for row in moves_between(self._real_brokers(), before, self._leg_book)
+                if (row["sleeve"], row["action"]) not in named]
+        lots = sum(row["qty"] if row["side"] == "BUY" else -row["qty"] for row in rows)
+        if not rows or (intent is None and lots != 0):
+            # Moves that do not offset are no cross: a lot cap kept a sleeve
+            # out, or an order moved the net without this book.
+            return
+        for row in rows:
+            row["strategy"] = self._spec_by_id[row["sleeve"]].strategy_name
+        self._emit("on_status", "[PORTFOLIO] internal cross, no separate order: " + "; ".join(
+            f"{row['sleeve']} {row['action']} {row['side']} {row['qty']} @{row['price']} sim"
+            for row in rows))
+        # A plain dict, never a NetOrderIntent: the executor turns a
+        # quantity of 0 into 1.
+        self._notify_order_event({
+            "kind": "internal_cross",
+            "seq": seq,
+            "symbol": self.risk_cfg.symbol,
+            "from_net": net,
+            "to_net": net if intent is None else int(intent.target_net_qty),
+            "legs": rows,
+        })
 
     def note_executor_decline(self, key: str, detail: str) -> None:
         """The executor's reason for returning no seq (the order-failed notice).
@@ -1863,10 +1910,12 @@ class PortfolioCoordinator:
 
         delta = plan.target_net_qty - self.current_real_net_qty
         if delta == 0:
+            before = self._leg_book
             if self._pending_order is None:
                 self._guarded("sleeve handoff", self._book_same_side_handoff, moment)
                 self._guarded("leg book sync", self._sync_leg_book, plan)
             self.persist_state(now=moment)
+            self._guarded("internal cross notice", self._notify_internal_cross, before)
             return None
 
         reducing = _is_risk_reducing(self.current_real_net_qty, plan.target_net_qty)
@@ -1964,6 +2013,8 @@ class PortfolioCoordinator:
                 self._arm_pending(seq_no, intent, moment)
             self._guarded("sleeve attribution", self._attribute_order, intent, seq_no)
             self._guarded("order notice", self._notify_order_sent, intent, seq_no)
+            self._guarded("internal cross notice", self._notify_internal_cross,
+                          None, intent, seq_no)
             try:
                 meta = self._exec_send_meta
                 decline = meta[3] if meta else None
