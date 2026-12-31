@@ -331,6 +331,22 @@ def _handoff_marked(value) -> bool:
     return str(value or "").strip() == "handoff"
 
 
+def handoff_charge_flags(trade: dict) -> tuple[bool, bool]:
+    """``(charge_entry, charge_exit)`` for one sleeve trade.
+
+    A side carries no fee when its persisted marker is ``handoff`` and
+    its order seq is empty — the sleeve-ledger rule. A marker with a
+    seq, or an empty seq with no marker, is still charged.
+    """
+    charge_entry = not (
+        _handoff_marked(trade.get("entry_handoff"))
+        and not str(trade.get("entry_order_seq") or "").strip())
+    charge_exit = not (
+        _handoff_marked(trade.get("exit_handoff"))
+        and not str(trade.get("exit_order_seq") or "").strip())
+    return charge_entry, charge_exit
+
+
 def _classify_side_price(trade: dict, real_key: str, seq_key: str,
                          marker_key: str, handoff_key: str) -> int:
     """Master's recorded real price, or the ledger handoff price when marked.
@@ -1446,12 +1462,7 @@ def _sleeve_row(trade: dict, strategy: str, orders_by_seq: dict[str, dict],
     if not missing:
         sign = 1 if side == "LONG" else -1
         gross = _as_pnl((exit_ - entry) * sign * lots * point_value)
-        charge_entry = not (
-            _handoff_marked(trade.get("entry_handoff"))
-            and not str(trade.get("entry_order_seq") or "").strip())
-        charge_exit = not (
-            _handoff_marked(trade.get("exit_handoff"))
-            and not str(trade.get("exit_order_seq") or "").strip())
+        charge_entry, charge_exit = handoff_charge_flags(trade)
         net = round(gross - trade_cost(
             point_value, entry, exit_, lots, cost_rt,
             fee_per_side=_hook_fees(hooks),
