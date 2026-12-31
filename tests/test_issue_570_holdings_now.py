@@ -470,3 +470,133 @@ console.log(JSON.stringify({ zhOpen, zhNote, zhFlat, zhNoNote, zhStale, enNote }
     assert "38,815" not in got["zhStale"][1]
     assert "Timing gap:" in got["enNote"]
     assert "38,885" in got["enNote"] and "38,815" in got["enNote"]
+
+
+HOLD = "BollingerBreakoutATR_LongOnly"
+OTHER = "BbandSmaShortV3"
+
+
+def _write_reduce(tmp_path):
+    """12/28: older short to -1, add to -2, cover back to -1 while one sleeve holds."""
+    live = tmp_path / "data" / "live"
+    live.mkdir(parents=True)
+    v3 = live / "TMF00_v3"
+    hold = live / "TMF00_hold"
+    v3.mkdir()
+    hold.mkdir()
+    (v3 / "session.json").write_text(json.dumps({
+        "strategy": OTHER, "symbol": "TMF00", "bot_name": "v3",
+        "point_value": 10, "target_interval": 60, "trading_mode": "auto",
+        "saved_at": "2026-12-28T10:40:00",
+        "broker": {"position_size": 0, "position_side": None, "point_value": 10,
+                   "trades": [_trade_night(
+                       "SHORT", "2026-12-22 11:46", 39383, 39383, "V1146",
+                       "2026-12-28 10:39", 38249, 38249, "V1039")]},
+    }), encoding="utf-8")
+    (hold / "session.json").write_text(json.dumps({
+        "strategy": HOLD, "symbol": "TMF00", "bot_name": "hold",
+        "point_value": 10, "target_interval": 60, "trading_mode": "auto",
+        "saved_at": "2026-12-28T10:40:00",
+        "broker": {"position_size": 1, "position_side": "SHORT", "point_value": 10,
+                   "entry_price": 38180, "real_entry_price": 38180,
+                   "_entry_dt": "2026-12-28 09:20", "entry_order_seq": "H0920",
+                   "trades": []},
+    }), encoding="utf-8")
+    state_dir = tmp_path / "data" / "portfolio_state"
+    state_dir.mkdir(parents=True)
+    (state_dir / "portfolio_state.json").write_text(json.dumps({
+        "version": 1, "updated_at": "2026-12-28T10:39:02+08:00", "symbol": "TMF00",
+        "execution_mode": "auto", "current_real_net_qty": -1, "target_net_qty": -1,
+        "avg_real_entry_price": 38249, "guard_halted": False, "guard_paused": False,
+        "guard_reason": "",
+        "sleeves": [
+            {"sleeve_id": "v3", "strategy_name": OTHER, "execution_mode": "real",
+             "virtual_position": 0, "trades": 1},
+            {"sleeve_id": "hold", "strategy_name": HOLD, "execution_mode": "real",
+             "virtual_position": -1, "trades": 0},
+        ],
+        "stats": {}, "trading_guard": {"fill_pending": False},
+    }), encoding="utf-8")
+    orders = [
+        _order_night("V1146", 0, -1, 39383, "2026-12-22 11:46:02"),
+        _order_night("H0920", -1, -2, 38180, "2026-12-28 09:20:02"),
+        _order_night("V1039", -2, -1, 38249, "2026-12-28 10:39:02"),
+    ]
+    (state_dir / "net_orders.jsonl").write_text(
+        "".join(json.dumps(o, ensure_ascii=False) + "\n" for o in orders),
+        encoding="utf-8")
+    _clear_caches()
+    return live
+
+
+def _note_under_node(payload):
+    html = _html()
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    helpers = html[html.index("const BOOK_RANGES"):html.index("const App = {")]
+    from tests.test_dashboard_i18n import i18n_block
+    prog = r"""
+function fmtInt(v) { return Number(v).toLocaleString("zh-TW"); }
+let LANG = "zh";
+""" + i18n_block(html) + r"""
+function t(key, params) {
+  const table = I18N[LANG] || I18N.zh;
+  let s = table[key] || key;
+  if (params) for (const k of Object.keys(params)) s = s.split("{" + k + "}").join(String(params[k]));
+  return s;
+}
+""" + helpers + r"""
+const book = JSON.parse(process.argv[1]);
+console.log(JSON.stringify({ note: bookBridgeNote(book),
+  newest: (book.orders || [])[0] || null, avg: book.avg_entry, net: book.net_qty }));
+"""
+    run = subprocess.run([node, "-e", prog, json.dumps(payload)],
+                         capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert run.returncode == 0, run.stderr + run.stdout
+    return json.loads(run.stdout)
+
+
+def test_reduce_to_net_note_uses_the_newest_order_and_avg_entry(tmp_path):
+    live = _write_reduce(tmp_path)
+    now = datetime(2026, 12, 28, 10, 41, tzinfo=TZ)
+    got = real_book.real_book(now, str(live), book_range="7d")
+    assert got["net_qty"] == -1 and got["avg_entry"] == 38249
+    assert got["bridge"]["session"]["bridge_net"]
+    assert got["orders"][0]["time"].startswith("2026-12-28 10:39")
+    assert got["orders"][0]["net_from"] == -2 and got["orders"][0]["net_to"] == -1
+    assert any(o["time"].startswith("2026-12-22 11:46") for o in got["orders"])
+    note = _note_under_node(got)["note"]
+    assert "10:39" in note and "38,249" in note
+    assert "11:46" not in note and "39,383" not in note
+    assert "減倉至目前部位" in note
+    assert HOLD in note
+
+
+def test_range_filter_hides_the_note_instead_of_an_older_order(tmp_path):
+    live = _write_reduce(tmp_path)
+    now = datetime(2026, 12, 28, 10, 41, tzinfo=TZ)
+    week = real_book.real_book(now, str(live), book_range="7d")
+    assert "10:39" in _note_under_node(week)["note"]
+    later = datetime(2026, 12, 29, 10, 0, tzinfo=TZ)
+    today = real_book.real_book(later, str(live), book_range="today")
+    assert all(not str(o.get("time") or "").startswith("2026-12-28 10:39")
+               for o in today["orders"])
+    assert _note_under_node(today)["note"] == ""
+    # The order that set the current net is gone; 12/22 must not come back.
+    stripped = dict(week, orders=[o for o in week["orders"]
+                                  if not str(o.get("time") or "").startswith("2026-12-28 10:39")])
+    assert stripped["orders"] and stripped["orders"][0]["net_to"] != stripped["net_qty"]
+    assert any(str(o.get("time") or "").startswith("2026-12-22 11:46")
+               for o in stripped["orders"])
+    assert _note_under_node(stripped)["note"] == ""
+
+
+def test_dec31_note_still_matches_the_issue_render(tmp_path):
+    live = _write_night(tmp_path, closed=False)
+    got = real_book.real_book(NIGHT_1830, str(live), book_range="7d")
+    note = _note_under_node(got)["note"]
+    assert note == (
+        "時間差：帳戶在 18:01 以 38,885 重新開倉，"
+        "DynamicExitPullbackStrategyV2 自己的進場是 38,815。"
+        "DynamicExitPullbackStrategyV2 出場後歸零。")

@@ -956,6 +956,7 @@ const I18N = {
     "rb.hold_account": "帳戶 Account: {p0} · 券商成本 broker cost @{p1}",
     "rb.hold_account_flat": "帳戶 Account: 空手 flat",
     "rb.bridge_gap": "時間差：帳戶在 {p0} 以 {p1} 重新開倉，{p2} 自己的進場是 {p3}。{p2} 出場後歸零。",
+    "rb.bridge_gap_reduce": "時間差：帳戶在 {p0} 減倉至目前部位，券商成本 {p1}，{p2} 自己的進場是 {p3}。{p2} 出場後歸零。",
     "rb.bridge_gap_flat": "時間差：帳戶空手，{p0} 仍持有自己的部位。出場後歸零。",
     "rb.day": "時段",
     "rb.trades": "筆數",
@@ -1651,6 +1652,7 @@ const I18N = {
     "rb.hold_account": "帳戶 Account: {p0} · 券商成本 broker cost @{p1}",
     "rb.hold_account_flat": "帳戶 Account: 空手 flat",
     "rb.bridge_gap": "Timing gap: the account reopened at {p0} at {p1} while {p2}'s own entry is {p3}; it returns to 0 when {p2} exits.",
+    "rb.bridge_gap_reduce": "Timing gap: the account reduced to its current position at {p0}, broker cost {p1}, while {p2}'s own entry is {p3}; it returns to 0 when {p2} exits.",
     "rb.bridge_gap_flat": "Timing gap: the account is flat while {p0} still holds its own position; it returns to 0 after that exit.",
     "rb.day": "Sessions",
     "rb.trades": "Trades",
@@ -3131,13 +3133,18 @@ function bookBridgeNote(book) {
   const own = held.map((row) => row.entry_price).filter((px) => px != null);
   const net = Number(book.net_qty) || 0;
   if (!net) return t("rb.bridge_gap_flat", {p0: names});
+  const avg = book.avg_entry;
+  if (!avg || !own.length) return "";
   const orders = Array.isArray(book.orders) ? book.orders : [];
-  const reopen = orders.find((o) => Number(o.net_to) === net
-    && Math.abs(Number(o.net_to) || 0) > Math.abs(Number(o.net_from) || 0));
-  const when = bookHoldClock((reopen && reopen.time) || "");
-  const px = (reopen && reopen.price) || book.avg_entry;
-  if (!when || !px || !own.length) return "";
-  return t("rb.bridge_gap", {p0: when, p1: fmtInt(px), p2: names,
+  // Newest first. Only the order that produced the current net counts;
+  // a missing one (range filter) must not fall back to an older match.
+  const latest = orders[0];
+  if (!latest || Number(latest.net_to) !== net) return "";
+  const when = bookHoldClock(latest.time || "");
+  if (!when) return "";
+  const increased = Math.abs(Number(latest.net_to) || 0) > Math.abs(Number(latest.net_from) || 0);
+  return t(increased ? "rb.bridge_gap" : "rb.bridge_gap_reduce", {
+    p0: when, p1: fmtInt(avg), p2: names,
     p3: own.map((n) => fmtInt(n)).join(" / ")});
 }
 
