@@ -136,7 +136,12 @@ def build_config_snapshot(config_path: str) -> dict:
             "sleeve_id": s.sleeve_id, "strategy": s.strategy_name,
             "mode": s.execution_mode, "params": _clean_params(s.strategy_kwargs),
         } for s in specs],
-        "caps": {"max_net": risk.max_net_lots, "max_gross": risk.max_gross_lots},
+        "caps": {
+            "max_net": risk.max_net_lots,
+            "max_gross": risk.max_gross_lots,
+            # Same default as load_portfolio_config (config_loader.py:51).
+            "max_same_strategy_lots": risk.max_same_strategy_lots,
+        },
         "app_version": APP_VERSION,
     }
 

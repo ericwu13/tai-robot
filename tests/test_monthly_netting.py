@@ -324,8 +324,21 @@ def test_config_snapshot_whitelist_drops_planted_secrets(tmp_path):
                    "should-not-copy", "broker_login_id", "account_number"):
         assert needle not in dumped
     assert snap["sleeves"][0]["params"] == {"lookback": 12}
-    assert snap["caps"] == {"max_net": 2, "max_gross": 2}
+    # Absent risk.max_same_strategy_lots uses the live loader default
+    # (src/portfolio/config_loader.py:51).
+    assert snap["caps"] == {"max_net": 2, "max_gross": 2, "max_same_strategy_lots": 1}
     assert "app_version" in snap
+
+    cfg.write_text(yaml.safe_dump({
+        "portfolio": {
+            "symbol": "TMF00", "point_value": 10, "execution_mode": "auto",
+            "log_dir": str(tmp_path / "live"), "state_dir": str(tmp_path / "st"),
+        },
+        "risk": {"max_net_lots": 2, "max_gross_lots": 2, "max_same_strategy_lots": 4},
+        "sleeves": [{"id": "depv2", "strategy": "DEPV2", "mode": "real"}],
+    }), encoding="utf-8")
+    configured = build_config_snapshot(str(cfg))
+    assert configured["caps"]["max_same_strategy_lots"] == 4
 
 
 def test_snapshot_writer_is_idempotent_across_trading_days_and_1500(tmp_path):
