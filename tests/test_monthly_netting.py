@@ -438,6 +438,63 @@ def test_month_rollover_posts_finished_month_once(tmp_path, monkeypatch, wall):
     assert sent == ["2"]
 
 
+def test_generate_due_writes_one_snapshot_per_trading_day_across_1500(tmp_path):
+    from src.scorecard.generate import generate_due
+    from src.scorecard.monthly_netting import snapshot_path
+    from tests.test_scorecard_build import _install, _order
+
+    inst = _install(
+        tmp_path, day="2026-12-30", paper=True,
+        orders=[_order("S1", 0, 1, 39000, "2026-12-30 14:00:00")],
+    )
+    runtime = inst["runtime"]
+    generate_due(runtime, now=datetime(2026, 12, 30, 14, 0, tzinfo=TZ))
+    first = snapshot_path(runtime["log_dir"], "2026-12-30")
+    assert Path(first).is_file()
+    before = Path(first).read_text(encoding="utf-8")
+
+    orders = Path(inst["state"]) / "net_orders.jsonl"
+    orders.write_text(
+        orders.read_text(encoding="utf-8")
+        + json.dumps(_order("S2", 1, 0, 39010, "2026-12-30 15:30:00")) + "\n",
+        encoding="utf-8")
+    generate_due(runtime, now=datetime(2026, 12, 31, 14, 0, tzinfo=TZ))
+    second = snapshot_path(runtime["log_dir"], "2026-12-31")
+    assert Path(second).is_file()
+    assert first != second
+
+    cfg = Path(runtime["config_path"])
+    text = cfg.read_text(encoding="utf-8").replace("max_net_lots: 3", "max_net_lots: 1")
+    cfg.write_text(text + "\n# changed\n", encoding="utf-8")
+    generate_due(runtime, now=datetime(2026, 12, 31, 14, 0, tzinfo=TZ))
+    assert Path(first).read_text(encoding="utf-8") == before
+    assert Path(second).is_file()
+
+
+def test_failed_send_same_day_does_not_reread_the_month(tmp_path, monkeypatch):
+    from src.scorecard.generate import generate_due
+    from src.scorecard import monthly_netting
+
+    inst = _month_open_runtime(tmp_path, "2026-12-01", "2026-12-01 10:00:00")
+    monkeypatch.setattr(
+        "src.live.discord_notify.DiscordNotifier._send",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("send failed")))
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
+                        lambda self, timeout_s=5.0: True)
+    now = datetime(2026, 12, 1, 14, 0, tzinfo=TZ)
+    generate_due(inst["runtime"], now=now)
+    reads = {"n": 0}
+    real = monthly_netting.build_report
+
+    def counted(*args, **kwargs):
+        reads["n"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(monthly_netting, "build_report", counted)
+    generate_due(inst["runtime"], now=now)
+    assert reads["n"] == 0
+
+
 @pytest.mark.parametrize("wall", WALL, ids=lambda t: t.strftime("%Y-%m-%d %H:%M"))
 def test_failed_monthly_post_leaves_no_marker_and_retries(tmp_path, monkeypatch, wall):
     from src.scorecard.generate import generate_due
@@ -459,6 +516,25 @@ def test_failed_monthly_post_leaves_no_marker_and_retries(tmp_path, monkeypatch,
     generate_due(inst["runtime"], now=now)
     marker = posted_marker(inst["runtime"]["log_dir"], "2026-11")
     assert not Path(marker).is_file()
+    builds = {"n": 0}
+    real_build = __import__("src.scorecard.monthly_netting", fromlist=["build_report"]).build_report
+
+    def counted(*args, **kwargs):
+        builds["n"] += 1
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr("src.scorecard.monthly_netting.build_report", counted)
     generate_due(inst["runtime"], now=now)
+    assert builds["n"] == 0
+    assert not Path(marker).is_file()
+
+    from tests.test_scorecard_build import _order
+    orders = Path(inst["state"]) / "net_orders.jsonl"
+    orders.write_text(
+        orders.read_text(encoding="utf-8")
+        + json.dumps(_order("M2", 1, 0, 39010, "2026-12-02 10:00:00")) + "\n",
+        encoding="utf-8")
+    generate_due(inst["runtime"], now=datetime(2026, 12, 2, 14, 0, tzinfo=TZ))
     assert Path(marker).is_file()
     assert calls["n"] == 2
+    assert builds["n"] == 1

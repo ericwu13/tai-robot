@@ -202,10 +202,13 @@ def generate_due(
             written.append(day)
             emit(f"[SCORECARD] wrote {day} status={doc.get('status')}")
     # Once-per-day scorecard job. The live tick calls this from
-    # maybe_generate_from_tick; the monthly post is one guarded call
-    # after the writes and never raises into the caller.
+    # maybe_generate_from_tick. Snapshot and monthly post are guarded
+    # calls after the writes and never raise into the caller.
     try:
-        from src.scorecard.monthly_netting import maybe_post_finished_month
+        from src.scorecard.monthly_netting import (
+            maybe_post_finished_month, maybe_write_daily_snapshot,
+        )
+        maybe_write_daily_snapshot(runtime, log=emit)
         maybe_post_finished_month(runtime, log=emit)
     except Exception as exc:
         emit(f"[MONTHLY] post failed: [{type(exc).__name__}] {exc}")
@@ -278,11 +281,11 @@ def cli_main(args) -> int:
     print(f"wrote {json_path}")
     print(f"wrote {fills_path}")
     print(f"status {status}")
-    # Offline CLI only: the tick-path generator runs inside the trading
-    # process and must not write snapshots. Date is the requested TAIFEX day.
     from src.scorecard.monthly_netting import (
-        maybe_post_finished_month, write_config_snapshot,
+        maybe_post_finished_month, maybe_write_daily_snapshot, write_config_snapshot,
     )
+    # CLI day is the requested TAIFEX day. The daily job uses the record clock.
     write_config_snapshot(config, runtime["log_dir"], day)
+    maybe_write_daily_snapshot(runtime)
     maybe_post_finished_month(runtime)
     return 0
