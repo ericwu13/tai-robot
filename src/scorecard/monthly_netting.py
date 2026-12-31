@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from src.portfolio.config_loader import load_portfolio_config
 from src.scorecard import book
 from src.scorecard.generate import resolve_runtime_paths, scorecards_dir
-from src.scorecard.reconcile import _unattributed_sides
+from src.scorecard.reconcile import _unattributed_by_day
 from src.utils import fileio
 from version import APP_VERSION
 
@@ -409,30 +409,19 @@ def conflict_report(sleeve_events, real_ids, as_of, month, sleeve_trips):
             "net_per_sleeve": {k: round(v, 2) for k, v in nets.items() if entries.get(k)}}
 
 
-def _account_net_at(orders, when, parsed=None) -> int:
-    net, started = 0, False
-    for i, order in enumerate(orders):
-        stamp = parsed[i] if parsed is not None else _when(order.get("time"))
-        if stamp is None or stamp > when:
-            continue
-        if not started and isinstance(order.get("net_from"), int):
-            net, started = order["net_from"], True
-        if isinstance(order.get("net_to"), int):
-            net = order["net_to"]
-    return net
-
-
 def flat_points(orders, sleeve_events, real_ids, sessions, as_of, clock):
     """All-flat moments from order ``target_net_qty`` and sleeve entry/exit times.
 
     ``session.json`` ``broker.position_size`` is consulted only when ``as_of``
     is the current record clock.
+
+    One sweep over time. The account net at a moment is ``net_to`` of the
+    last order in log order (not time order) stamped at or before it.
     """
-    parsed = [_when(order.get("time")) for order in orders]
-    stamps = {as_of}
-    for stamp in parsed:
-        if stamp is not None and stamp <= as_of:
-            stamps.add(stamp)
+    timed = sorted((stamp, i) for i, stamp in enumerate(
+        _when(order.get("time")) for order in orders)
+        if stamp is not None and stamp <= as_of)
+    stamps = {as_of} | {stamp for stamp, _i in timed}
     for ev in sleeve_events:
         if ev["t"] <= as_of:
             stamps.add(ev["t"])
@@ -440,14 +429,18 @@ def flat_points(orders, sleeve_events, real_ids, sessions, as_of, clock):
         (ev for ev in sleeve_events if ev["sid"] in real_ids),
         key=lambda e: e["t"])
     pos = {sid: 0 for sid in real_ids}
-    idx = 0
+    idx = order_idx = 0
+    last_order = -1
     points = []
     as_now = clock is not None and as_of >= clock
     for stamp in sorted(stamps):
         while idx < len(events) and events[idx]["t"] <= stamp:
             _apply_event(pos, events[idx])
             idx += 1
-        if _account_net_at(orders, stamp, parsed) != 0:
+        while order_idx < len(timed) and timed[order_idx][0] <= stamp:
+            last_order = max(last_order, timed[order_idx][1])
+            order_idx += 1
+        if last_order >= 0 and orders[last_order]["net_to"] != 0:
             continue
         flat = True
         for sid in real_ids:
@@ -522,6 +515,7 @@ def build_report(runtime: dict, month: str, *, as_of: datetime | None = None) ->
     timing = round(now_bridge["bridge_net"] - residual, 2)
 
     days, quality, unattr = [], [], []
+    sides_by_day = _unattributed_by_day(log_dir, state)
     day_keys = sorted({str(r.get("trading_day") or "")
                        for r in list(built["trips"]) + list(built["sleeve_trips"])
                        if _month(str(r.get("trading_day") or "")) == month})
@@ -535,7 +529,7 @@ def build_report(runtime: dict, month: str, *, as_of: datetime | None = None) ->
              and _when(r.get("exit_time")) and _when(r["exit_time"]) <= as_of])
         bucket["trading_day"] = day
         days.append(bucket)
-        sides = _unattributed_sides(log_dir, state, day)
+        sides = sides_by_day.get(day, [])
         rows = [r for r in built["sleeve_trips"]
                 if r.get("trading_day") == day and r.get("unattributed")]
         for side in sides:
