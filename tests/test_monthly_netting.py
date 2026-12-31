@@ -7,7 +7,7 @@ to goldens captured from master.
 from __future__ import annotations
 
 import json
-import time
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -702,20 +702,35 @@ def test_conflict_sweep_matches_minute_reference_on_dec31_fixture(tmp_path, monk
         _conflict_report_reference(events, real_ids, as_of, "2027-01", []))
 
 
-def test_month_build_six_month_history_stays_under_one_second(tmp_path):
+def test_flat_points_follow_log_order_when_times_are_out_of_order():
+    from src.scorecard.monthly_netting import flat_points
+
+    def at(hour):
+        return datetime(2026, 12, 1, hour, 0, tzinfo=TZ)
+
+    # The 10:00 row is logged last, so it still sets the net at 11:00.
+    orders = [{"time": f"2026-12-01 {hh}:00", "net_to": net}
+              for hh, net in (("09", 1), ("11", 1), ("bad", 5), ("12", 0), ("10", 0))]
+    assert flat_points(orders, [], set(), {}, at(13), None) == [
+        at(10), at(11), at(12), at(13)]
+    assert flat_points(orders[:3], [], set(), {}, at(13), None) == []
+    assert flat_points([], [], set(), {}, at(13), None) == [at(13)]
+
+
+def _daily_history(tmp_path, first, last):
+    """Four real sleeves, one round trip each per weekday."""
     from tests.test_scorecard_build import _trade, _write_orders, _write_session, _write_state
 
     live = tmp_path / "live"
     state = tmp_path / "portfolio"
-    live.mkdir()
+    live.mkdir(parents=True)
     sids = ("v3", "short", "depv2", "long")
     sides = {"v3": "SHORT", "short": "SHORT", "depv2": "LONG", "long": "LONG"}
     trades = {sid: [] for sid in sids}
     orders = []
     seq = 1
-    day = datetime(2026, 7, 1)
-    end = datetime(2026, 12, 31)
-    while day <= end:
+    day = first
+    while day <= last:
         if day.weekday() < 5:
             for i, sid in enumerate(sids):
                 entry = day.replace(hour=9, minute=10 + i)
@@ -745,12 +760,50 @@ def test_month_build_six_month_history_stays_under_one_second(tmp_path):
         })
     _write_state(state, sleeves, updated_at="2026-12-31T13:45:01+08:00")
     _write_orders(state, orders)
-    runtime = _write_cfg(tmp_path, [
+    return _write_cfg(tmp_path, [
         {"id": sid, "strategy": sid, "mode": "real"} for sid in sids
     ])
-    started = time.perf_counter()
-    doc = build_report(runtime, "2026-12", as_of=datetime(2026, 12, 31, 14, 0, tzinfo=TZ))
-    elapsed = time.perf_counter() - started
-    assert doc["month"] == "2026-12"
-    assert doc["conflicts"]["episodes"] >= 1
-    assert elapsed < 1.0, elapsed
+
+
+def test_month_build_work_is_bounded_by_history_not_days(tmp_path, monkeypatch):
+    """Counts work, not seconds: a cold process spends most of a build
+    importing ``holidays``, so a wall-clock limit measured the machine."""
+    from src.utils import fileio
+
+    as_of = datetime(2026, 12, 31, 14, 0, tzinfo=TZ)
+    opened = []
+    real_open = fileio.open_shared
+    monkeypatch.setattr(
+        fileio, "open_shared", lambda path: opened.append(path) or real_open(path))
+
+    def measure(name, first, last):
+        runtime = _daily_history(tmp_path / name, first, last)
+        build_report(runtime, "2026-12", as_of=as_of)  # imports, calendar memos
+        opened.clear()
+        calls = 0
+
+        def count(_frame, event, _arg):
+            nonlocal calls
+            calls += event in ("call", "c_call")
+
+        previous = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            doc = build_report(runtime, "2026-12", as_of=as_of)
+        finally:
+            sys.setprofile(previous)
+        assert doc["month"] == "2026-12"
+        assert doc["conflicts"]["episodes"] >= 1
+        return len(doc["bridge"]["days"]), len(opened), calls
+
+    end = datetime(2026, 12, 31)
+    one_day = measure("day", datetime(2026, 10, 1), datetime(2026, 12, 1))
+    three_months = measure("three", datetime(2026, 10, 1), end)
+    six_months = measure("six", datetime(2026, 7, 1), end)
+
+    # Files are read a fixed number of times, not once per trading day.
+    assert one_day[0] == 1 and six_months[0] > 20
+    assert one_day[1] == three_months[1] == six_months[1] > 0
+    # Twice the history is about twice the work (1.95x). Rescanning every
+    # order at every timestamp made it 2.9x.
+    assert six_months[2] < 2.4 * three_months[2], (three_months, six_months)

@@ -370,8 +370,9 @@ def _sleeve_lots_by_seq(log_dir: str, state: dict) -> dict[str, int]:
     return {key: max(entry_lots.get(key, 0), exit_lots.get(key, 0)) for key in keys}
 
 
-def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dict]:
-    """Closed real sleeve sides with no seq or no matched fill price.
+def _unattributed_by_day(log_dir: str, state: dict) -> dict[str, list[dict]]:
+    """Closed real sleeve sides with no seq or no matched fill price, by the
+    TAIFEX trading day of the exit. Reads each sleeve's session once.
 
     A side with a seq is attributed when its recorded ``real_*`` price
     is > 0, same as master. A side with no seq is attributed only when
@@ -379,7 +380,7 @@ def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dic
     > 0. An unmarked empty seq stays unattributed even if ``real_*``
     is > 0.
     """
-    out = []
+    out: dict[str, list[dict]] = {}
     symbol = str(state.get("symbol") or "").strip()
     if not symbol:
         return out
@@ -397,8 +398,9 @@ def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dic
                 continue
             exit_when = (_parse_when(trade.get("real_exit_dt"))
                          or _parse_when(trade.get("exit_dt")))
-            if not _on_trading_day(exit_when, trading_day):
+            if exit_when is None:
                 continue
+            day = book.taifex_trading_date(exit_when)
             for action, seq_key, px_key in (
                 ("entry", "entry_order_seq", "real_entry_price"),
                 ("exit", "exit_order_seq", "real_exit_price"),
@@ -412,7 +414,7 @@ def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dic
                     continue
                 # Same-side handoff (#555) with no marker, or a marker
                 # whose price is missing or 0: still report the side.
-                out.append({
+                out.setdefault(day, []).append({
                     "sleeve": sid,
                     "action": action,
                     "seq": seq,
@@ -420,6 +422,11 @@ def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dic
                     "handoff": not seq,
                 })
     return out
+
+
+def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dict]:
+    """``_unattributed_by_day`` for one trading day."""
+    return _unattributed_by_day(log_dir, state).get(trading_day, [])
 
 
 def _account_day_money(trips: list[dict], trading_day: str) -> tuple[int | None, int | None, bool]:
