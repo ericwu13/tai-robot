@@ -13,11 +13,14 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from scripts.dashboard import real_book, snapshot
 from scripts.dashboard.real_pnl import classify
 from scripts.monitor.common import TZ_TPE
 from src.backtest.broker import BrokerContext, OrderSide
 from src.backtest.strategy import BacktestStrategy
+from src.live import live_runner
 from src.live.live_runner import LiveRunner
 from src.live.session_store import load_session
 from src.market_data.models import Bar
@@ -38,6 +41,18 @@ HANDOFF_BAR = 38465
 
 def _at(hour: int, minute: int) -> datetime:
     return NIGHT.replace(hour=hour, minute=minute)
+
+
+@pytest.fixture(autouse=True)
+def _clock_in_that_night(monkeypatch):
+    """``LiveRunner`` stamps a bar-close exit with the wall clock, and the
+    trading-day bridge groups rows by that time."""
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 31, 4, 58, tzinfo=tz)
+
+    monkeypatch.setattr(live_runner, "datetime", _Clock)
 
 
 def _bar(dt: datetime, close: int, *, high: int | None = None,
