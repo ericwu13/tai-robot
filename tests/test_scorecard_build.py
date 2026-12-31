@@ -202,7 +202,7 @@ def _build(inst, day, now=None):
 def test_scorecard_modules_import_no_dashboard():
     code = (
         "import sys\n"
-        "import src.scorecard.build, src.scorecard.generate\n"
+        "import src.scorecard.build, src.scorecard.generate, src.scorecard.reconcile\n"
         "leaked = sorted(n for n in sys.modules "
         "if n == 'scripts' or n.startswith('scripts.'))\n"
         "assert not leaked, leaked\n"
@@ -324,7 +324,11 @@ def test_win_rate_null_with_no_trades_and_quiet_day_complete(tmp_path):
     assert row["real"]["win_rate"] is None
     assert doc["status"] == "complete"
     assert doc["incomplete_reasons"] == []
-    assert doc["reconciliation"] == "unavailable"
+    recon = doc["reconciliation"]
+    assert isinstance(recon, dict)
+    assert recon["band_twd"] == 20
+    assert recon["status"] == "ok"
+    assert recon["mismatches"] == []
 
 
 @pytest.mark.parametrize("kind,reason", [
