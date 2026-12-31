@@ -385,3 +385,80 @@ def test_cli_writes_monthly_files_and_posts_only_with_flag(tmp_path, monkeypatch
     ])
     assert code == 0
     assert sent and sent[0][1] == "2"
+
+
+def _month_open_runtime(tmp_path, day, fill_time):
+    from tests.test_scorecard_build import _install, _order
+    inst = _install(
+        tmp_path, day=day, paper=True,
+        orders=[_order("M1", 0, 1, 39000, fill_time)],
+    )
+    settings = tmp_path / "settings.yaml"
+    settings.write_text(yaml.safe_dump({
+        "notifications": {
+            "discord_bot_token": "tok",
+            "discord_channel_id": "1",
+            "discord_daily_report_channel_id": "2",
+        },
+    }), encoding="utf-8")
+    return inst
+
+
+@pytest.mark.parametrize("wall", WALL, ids=lambda t: t.strftime("%Y-%m-%d %H:%M"))
+def test_month_rollover_posts_finished_month_once(tmp_path, monkeypatch, wall):
+    from src.scorecard.generate import generate_due
+    from src.scorecard.monthly_netting import posted_marker
+
+    _freeze_now(monkeypatch, wall)
+    inst = _month_open_runtime(tmp_path, "2026-12-01", "2026-12-01 10:00:00")
+    sent = []
+
+    def fake_send(self, content, channel_id="", **_k):
+        sent.append(channel_id)
+
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._send", fake_send)
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
+                        lambda self, timeout_s=5.0: True)
+    now = datetime(2026, 12, 1, 14, 0)
+    generate_due(inst["runtime"], now=now.replace(tzinfo=TZ))
+    assert sent == ["2"]
+    marker = posted_marker(inst["runtime"]["log_dir"], "2026-11")
+    assert Path(marker).is_file()
+    generate_due(inst["runtime"], now=now.replace(tzinfo=TZ))
+    assert sent == ["2"]
+
+    from tests.test_scorecard_build import _order
+    state = Path(inst["state"])
+    orders = state / "net_orders.jsonl"
+    orders.write_text(
+        orders.read_text(encoding="utf-8")
+        + json.dumps(_order("M2", 1, 0, 39010, "2026-12-02 10:00:00")) + "\n",
+        encoding="utf-8")
+    generate_due(inst["runtime"], now=datetime(2026, 12, 2, 14, 0, tzinfo=TZ))
+    assert sent == ["2"]
+
+
+@pytest.mark.parametrize("wall", WALL, ids=lambda t: t.strftime("%Y-%m-%d %H:%M"))
+def test_failed_monthly_post_leaves_no_marker_and_retries(tmp_path, monkeypatch, wall):
+    from src.scorecard.generate import generate_due
+    from src.scorecard.monthly_netting import posted_marker
+
+    _freeze_now(monkeypatch, wall)
+    inst = _month_open_runtime(tmp_path / "fail", "2026-12-01", "2026-12-01 10:00:00")
+    calls = {"n": 0}
+
+    def flaky(self, content, channel_id="", **_k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("send failed")
+
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier._send", flaky)
+    monkeypatch.setattr("src.live.discord_notify.DiscordNotifier.flush",
+                        lambda self, timeout_s=5.0: True)
+    now = datetime(2026, 12, 1, 14, 0, tzinfo=TZ)
+    generate_due(inst["runtime"], now=now)
+    marker = posted_marker(inst["runtime"]["log_dir"], "2026-11")
+    assert not Path(marker).is_file()
+    generate_due(inst["runtime"], now=now)
+    assert Path(marker).is_file()
+    assert calls["n"] == 2

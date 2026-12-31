@@ -533,6 +533,65 @@ def write_report(runtime: dict, doc: dict) -> tuple[str, str]:
     return json_path, md_path
 
 
+def posted_marker(log_dir: str, month: str) -> str:
+    return os.path.join(os.path.dirname(monthly_paths(log_dir, month)[0]), f"{month}.posted")
+
+
+def _previous_trading_day(day: str) -> str:
+    from datetime import timedelta
+    from src.regime.switch_logic import _is_closed_day
+    try:
+        cursor = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    for _ in range(15):
+        cursor = cursor - timedelta(days=1)
+        if not _is_closed_day(cursor):
+            return cursor.isoformat()
+    return ""
+
+
+def maybe_post_finished_month(runtime: dict, *, log=None) -> bool:
+    """On the first TAIFEX trading day of a new month, post the month just finished.
+
+    Trading date comes from the records via ``taifex_trading_date``. Never
+    raises. Writes ``scorecards/monthly/YYYY-MM.posted`` only after a
+    successful send.
+    """
+    emit = log or (lambda msg: None)
+    try:
+        log_dir = runtime["log_dir"]
+        state_dir = runtime["state_dir"]
+        day = trading_date_from_records(log_dir, state_dir)
+        if not day:
+            return False
+        prev = _previous_trading_day(day)
+        if not prev or prev[:7] == day[:7]:
+            return False
+        month = prev[:7]
+        marker = posted_marker(log_dir, month)
+        if os.path.isfile(marker):
+            return False
+        clock = record_clock(log_dir, state_dir)
+        doc = build_report(runtime, month, as_of=clock)
+        write_report(runtime, doc)
+        config = str(runtime.get("config_path") or "")
+        settings = os.path.join(os.path.dirname(os.path.abspath(config)), "settings.yaml") if config else ""
+        if not post_summary(doc, settings):
+            emit(f"[MONTHLY] post failed for {month}; will retry")
+            return False
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        fileio.atomic_write_text(marker, month + "\n")
+        emit(f"[MONTHLY] posted {month}")
+        return True
+    except Exception as exc:
+        try:
+            emit(f"[MONTHLY] post failed: [{type(exc).__name__}] {exc}")
+        except Exception:
+            pass
+        return False
+
+
 def post_summary(doc: dict, settings_path: str) -> bool:
     if not settings_path or not os.path.isfile(settings_path):
         return False
@@ -552,8 +611,7 @@ def post_summary(doc: dict, settings_path: str) -> bool:
     from src.live.discord_notify import DiscordNotifier
     notifier = DiscordNotifier(token, channel or daily, daily_report_channel_id=daily)
     notifier._send(render_markdown(doc).strip(), daily)
-    notifier.flush(timeout_s=10.0)
-    return True
+    return bool(notifier.flush(timeout_s=10.0))
 
 
 def cli_main(args) -> int:
