@@ -1152,28 +1152,6 @@ def test_real_portfolio_app_boots_past_login_in_paper_and_auto(tmp_path, monkeyp
         ) = saved_com
 
 
-def _pin_portfolio_boot_clock(monkeypatch) -> None:
-    """Keep paper-restart boot on the test bar's DAY session.
-
-    ``_start_portfolio`` calls ``flatten_session_end_after_resume()``
-    with no ``now``. That reads ``coordinator._now_tpe``, which uses
-    ``datetime.now``. Inside 04:58–05:00 or 13:43–13:45 TPE the restored
-    LONG is flattened before the snapshot.
-    """
-    import src.portfolio.coordinator as coordinator
-
-    pinned = datetime(2026, 12, 3, 9, 5)
-
-    def _now_tpe(now=None):
-        moment = pinned if now is None else now
-        tz = coordinator._TZ_TPE
-        if moment.tzinfo is None:
-            return moment.replace(tzinfo=tz)
-        return moment.astimezone(tz)
-
-    monkeypatch.setattr(coordinator, "_now_tpe", _now_tpe)
-
-
 def test_paper_child_start_keeps_long_and_schedules_restart(tmp_path, monkeypatch):
     """Paper ``_wait_account`` starts with no OpenInterest read.
 
@@ -1184,6 +1162,7 @@ def test_paper_child_start_keeps_long_and_schedules_restart(tmp_path, monkeypatc
     import queue
 
     import run_backtest as rb
+    import src.portfolio.coordinator as coordinator
     import src.portfolio.restart as pr
     from scripts.run_portfolio import build_coordinator_from_config
     from src.live.degraded_restart import save_auto_restart
@@ -1191,7 +1170,11 @@ def test_paper_child_start_keeps_long_and_schedules_restart(tmp_path, monkeypatc
     from src.portfolio.restart import RESTART_POLL_MS
 
     _no_signals(monkeypatch)
-    _pin_portfolio_boot_clock(monkeypatch)
+    # Mid-session. On the real clock the session-end flatten closes the lot
+    # when the test runs in the last 2 minutes before a close.
+    real_now_tpe = coordinator._now_tpe
+    monkeypatch.setattr(coordinator, "_now_tpe", lambda now=None: real_now_tpe(
+        now or datetime(2026, 12, 3, 9, 1)))
     strategies = tmp_path / "strategies"
     strategies.mkdir()
     (strategies / "always_long.py").write_text(
