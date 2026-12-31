@@ -1363,7 +1363,7 @@ class PortfolioCoordinator:
             if hold:
                 runner.suppress_strategy = True
             try:
-                runner.feed_1m_bar(bar)
+                runner.feed_1m_bar(bar, now=bar_tpe)
             except Exception as exc:
                 logger.warning("[PORTFOLIO] Sleeve %s feed_1m_bar failed: %s", sid, exc)
             if hold:
@@ -2248,7 +2248,8 @@ class PortfolioCoordinator:
         if callable(save):
             save()
 
-    def _flatten_sleeve_sims(self, reason: str) -> None:
+    def _flatten_sleeve_sims(self, reason: str, *,
+                             now: datetime | None = None) -> None:
         """Force-close every sleeve's simulated position. The real net is separate.
 
         ``force_close_position`` does not save, so each closed sleeve is
@@ -2260,7 +2261,7 @@ class PortfolioCoordinator:
             if int(getattr(runner.broker, "position_size", 0) or 0) <= 0:
                 continue
             try:
-                runner.force_close_position("session_end", reason)
+                runner.force_close_position("session_end", reason, now=now)
             except Exception as exc:
                 logger.warning(
                     "[PORTFOLIO] Sleeve %s session-end force close failed: %s", sid, exc,
@@ -2399,7 +2400,7 @@ class PortfolioCoordinator:
             return None
         if self._pending_order is not None:
             return None
-        self._flatten_sleeve_sims("session_end")
+        self._flatten_sleeve_sims("session_end", now=moment)
         sent = self._rebalance_body(moment, price_hint=self._last_price, trigger="session_end")
         if self.current_real_net_qty == 0 and self._pending_order is None:
             self._session_end_flattened_key = marker
