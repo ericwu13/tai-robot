@@ -5,10 +5,28 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  # Full suite once per clock. Check names: "test (unfrozen)",
+  # "test (14:59 TPE)", "test (15:01 TPE)", "test (06:30 TPE)".
+  # The required check remains the aggregate job named "test".
+  clock:
+    name: test (${{ matrix.leg }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: unfrozen
+            tai_test_now: ""
+          - leg: "14:59 TPE"
+            tai_test_now: "2026-12-31T14:59:00+08:00"
+          - leg: "15:01 TPE"
+            tai_test_now: "2026-12-31T15:01:00+08:00"
+          - leg: "06:30 TPE"
+            tai_test_now: "2026-12-31T06:30:00+08:00"
+    env:
+      TAI_TEST_NOW: ${{ matrix.tai_test_now }}
     steps:
       - uses: actions/checkout@v4
 
@@ -17,10 +35,31 @@ jobs:
           python-version: "3.13"
 
       - name: Install dependencies
-        run: pip install pyyaml keyring httpx pytest pandas holidays feedparser
+        run: pip install pyyaml keyring httpx pytest pandas holidays feedparser time-machine
 
       - name: Create settings stub
         run: cp settings.example.yaml settings.yaml
 
       - name: Run tests
         run: pytest tests/ -x -v
+
+  # Keep the required check name "test". A skipped required check counts
+  # as passing, so this job always runs and fails unless every matrix leg
+  # succeeded.
+  test:
+    name: test
+    needs: clock
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require every clock-matrix leg
+        env:
+          MATRIX_RESULT: ${{ needs.clock.result }}
+        run: |
+          echo "clock matrix result: ${MATRIX_RESULT}"
+          if [ "${MATRIX_RESULT}" != "success" ]; then
+            echo "One or more clock-matrix legs failed or were cancelled."
+            exit 1
+          fi
