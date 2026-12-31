@@ -13,13 +13,16 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from scripts.dashboard import real_book, snapshot
 from scripts.dashboard.real_pnl import classify
 from scripts.monitor.common import TZ_TPE
-from src.backtest.broker import BrokerContext, OrderSide
+from src.backtest.broker import BrokerContext, OrderSide, Trade
+from src.backtest.engine import BacktestEngine
 from src.backtest.strategy import BacktestStrategy
-from src.live.live_runner import LiveRunner
-from src.live.session_store import load_session
+from src.live.live_runner import LiveRunner, LiveState
+from src.live.session_store import load_session, save_session
 from src.market_data.models import Bar
 from src.portfolio.coordinator import PortfolioCoordinator
 from src.portfolio.models import NetOrderIntent, PortfolioRiskConfig, SleeveSpec
@@ -248,8 +251,45 @@ def _api_trades(tmp_path: Path) -> list[dict]:
     return got["trades"]
 
 
+def _freeze_wall(monkeypatch, when: datetime) -> None:
+    """Pin LiveRunner / coordinator wall clocks. Production bar stamps
+    must ignore this; a leak shows up as a trading-day bridge miss."""
+    real = datetime
+
+    class _Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            stamp = when
+            if tz is None:
+                return stamp.replace(tzinfo=None)
+            if stamp.tzinfo is None:
+                return stamp.replace(tzinfo=tz)
+            return stamp.astimezone(tz)
+
+    monkeypatch.setattr("src.live.live_runner.datetime", _Frozen)
+    monkeypatch.setattr("src.portfolio.coordinator.datetime", _Frozen)
+
+
+def _run_dec31_handoff(tmp_path: Path):
+    sent: list[NetOrderIntent] = []
+    coord = _coord(tmp_path, {"v3": _V3Short(), "short": _ShortOnly()},
+                   real=("v3", "short"), executor=_recorder(sent))
+    _open_v3(coord, sent)
+    _handoff_bar(coord, sent)
+    _flatten(coord, sent)
+    return coord, _book(tmp_path)
+
+
 class TestDec31Fixture:
-    def test_handoff_books_broker_cost_and_the_session_bridge_is_zero(self, tmp_path):
+    @pytest.mark.parametrize("wall", [
+        None,
+        datetime(2026, 12, 31, 14, 59, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 15, 13, tzinfo=TZ_TPE),
+    ])
+    def test_handoff_books_broker_cost_and_the_session_bridge_is_zero(
+            self, tmp_path, monkeypatch, wall):
+        if wall is not None:
+            _freeze_wall(monkeypatch, wall)
         sent: list[NetOrderIntent] = []
         v3 = _V3Short()
         short = _ShortOnly()
@@ -311,6 +351,8 @@ class TestDec31Fixture:
         assert so_row["gross_pnl"] == (ENTRY_PX - EXIT_PX) * 10
         assert got["bridge"]["session"]["bridge_net"] == 0
         assert got["bridge"]["trading_day"]["bridge_net"] == 0
+        assert v3_row["trading_day"] == "2026-12-31"
+        assert so_row["trading_day"] == "2026-12-31"
         assert len(got["trips"]) == 1
         assert got["trips"][0]["missing"] is False
 
@@ -319,6 +361,36 @@ class TestDec31Fixture:
         assert api["TMF00_short"]["real_status"] == "real"
         assert classify(saved_v3, 10)["status"] == "real"
         assert classify(short_trade, 10)["status"] == "real"
+
+    @pytest.mark.parametrize("wall", [
+        datetime(2026, 12, 31, 8, 0, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 14, 59, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 15, 0, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 15, 13, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 23, 59, 30, tzinfo=TZ_TPE),
+        datetime(2026, 12, 30, 10, 0, tzinfo=TZ_TPE),
+        datetime(2027, 1, 1, 0, 0, 30, tzinfo=TZ_TPE),
+        datetime(2027, 1, 5, 10, 0, tzinfo=TZ_TPE),
+    ])
+    def test_handoff_bridge_stays_zero_under_frozen_wall_clocks(
+            self, tmp_path, monkeypatch, wall):
+        _freeze_wall(monkeypatch, wall)
+        coord, got = _run_dec31_handoff(tmp_path)
+        rows = {r["strategy"]: r for r in got["sleeve_trips"]}
+        v3_row = rows["2.11BbandSmaShortV3"]
+        so_row = rows["BollingerBreakoutATRShortOnly"]
+        v3_trade = _trades(coord.sleeves["v3"])[-1]
+        short_trade = _trades(coord.sleeves["short"])[-1]
+        assert v3_trade["exit_dt"] == "2026-12-31 01:02:00"
+        assert short_trade["entry_dt"] == "2026-12-31 01:02:00"
+        assert short_trade["exit_dt"] == "2026-12-31 04:58"
+        assert v3_row["trading_day"] == "2026-12-31"
+        assert so_row["trading_day"] == "2026-12-31"
+        assert v3_row["exit_time"].startswith("2026-12-31")
+        assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["account_net"] == 1714
+        assert got["bridge"]["trading_day"]["strategy_net"] == 1714
 
     def test_short_only_stop_stays_on_its_own_entry_across_restart(self, tmp_path):
         sent: list[NetOrderIntent] = []
@@ -366,7 +438,15 @@ class TestDec31Fixture:
 
 
 class TestLongMirror:
-    def test_long_handoff_books_the_closing_sleeves_real_cost(self, tmp_path):
+    @pytest.mark.parametrize("wall", [
+        None,
+        datetime(2026, 12, 31, 14, 59, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 15, 13, tzinfo=TZ_TPE),
+    ])
+    def test_long_handoff_books_the_closing_sleeves_real_cost(
+            self, tmp_path, monkeypatch, wall):
+        if wall is not None:
+            _freeze_wall(monkeypatch, wall)
         sent: list[NetOrderIntent] = []
         coord = _coord(tmp_path, {"v3": _V3Long(), "long": _LongOnly()},
                        real=("v3", "long"), executor=_recorder(sent))
@@ -396,6 +476,7 @@ class TestLongMirror:
         assert rows["LongV3"]["gross_pnl"] == 0
         assert rows["BollingerBreakoutATRLongOnly"]["gross_pnl"] == (38720 - ENTRY_PX) * 10
         assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
 
 
 class TestNoWrite:
@@ -488,7 +569,15 @@ class TestOppositeReversalUnchanged:
 
 
 class TestMultiLot:
-    def test_two_lot_full_handoff_uses_the_recorded_real_price(self, tmp_path):
+    @pytest.mark.parametrize("wall", [
+        None,
+        datetime(2026, 12, 31, 14, 59, tzinfo=TZ_TPE),
+        datetime(2026, 12, 31, 15, 13, tzinfo=TZ_TPE),
+    ])
+    def test_two_lot_full_handoff_uses_the_recorded_real_price(
+            self, tmp_path, monkeypatch, wall):
+        if wall is not None:
+            _freeze_wall(monkeypatch, wall)
         sent: list[NetOrderIntent] = []
         coord = _coord(
             tmp_path,
@@ -512,6 +601,7 @@ class TestMultiLot:
         assert rows["2.11BbandSmaShortV3"]["unattributed"] is False
         assert rows["BollingerBreakoutATRShortOnly"]["unattributed"] is False
         assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
 
     def test_partial_qty_mismatch_writes_nothing_and_sends_no_order(self, tmp_path):
         # A holds 2 and goes flat while C and D each open 1. Net stays -2
@@ -635,3 +725,443 @@ class TestClassifyMatchesMasterWithoutMarker:
         got = classify(trade, 10)
         assert got["status"] == "real"
         assert got["real_pnl"] == (38479 - 38655) * -1 * 10
+
+
+OLD_WALL_ENTRY_DT = "2026-12-31 10:01:01"
+
+
+class _CloseLater(_HoldShort):
+    display_name = "CloseLater"
+
+    def __init__(self, *, exit_at: datetime | None = None) -> None:
+        super().__init__()
+        self.exit_at = exit_at or _at(1, 1)
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.entered:
+            broker.entry("Hold", OrderSide.SHORT, qty=self.qty)
+            self.entered = True
+        elif broker.position_size > 0 and bar.dt >= self.exit_at:
+            broker.close("Hold", tag="X")
+
+
+class TestPersistedStampSurvivesRestart:
+    def test_old_wall_clock_entry_dt_is_kept_and_the_exit_fill_matches(
+            self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"hold": _HoldShort()},
+                       real=("hold",), executor=_recorder(sent))
+        entry_seq = _open_v3(coord, sent)
+        path = coord.sleeves["hold"]._session_path
+        saved = load_session(path)
+        saved["broker"]["_entry_dt"] = OLD_WALL_ENTRY_DT
+        save_session(path, saved)
+        assert load_session(path)["broker"]["_entry_dt"] == OLD_WALL_ENTRY_DT
+
+        sent2: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent2.append(intent)
+            return f"23156274{len(sent) + len(sent2):05d}"
+
+        coord2 = _coord(tmp_path, {"hold": _CloseLater()},
+                        real=("hold",), executor=_exec)
+        assert coord2.start_all(
+            broker_net_qty=-1, oi_known=True, now=_at(0, 2)) == "resumed"
+        assert coord2.guard.halted is False
+        restored = coord2.sleeves["hold"].broker
+        assert restored._entry_dt == OLD_WALL_ENTRY_DT
+        assert restored.position_size == 1
+        assert restored.entry_order_seq == entry_seq
+
+        coord2.on_1m_bar(_bar(_at(1, 1), EXIT_PX), now=_at(1, 1))
+        assert sent2 and sent2[-1].buy_sell == "BUY"
+        exit_seq = _fill(coord2, EXIT_PX, _at(1, 2))
+        assert coord2.guard.halted is False
+        trade = _trades(coord2.sleeves["hold"])[-1]
+        assert trade["entry_dt"] == OLD_WALL_ENTRY_DT
+        assert trade["entry_order_seq"] == entry_seq
+        assert trade["exit_order_seq"] == exit_seq
+        assert trade["real_exit_price"] == EXIT_PX
+
+        got = _book(tmp_path)
+        assert len(got["sleeve_trips"]) == 1
+        row = got["sleeve_trips"][0]
+        assert row["unattributed"] is False and row["missing"] is False
+        assert row["entry_price"] == ENTRY_PX
+        assert row["exit_price"] == EXIT_PX
+        log = (tmp_path / "portfolio" / "net_orders.jsonl").read_text(
+            encoding="utf-8")
+        assert log.count('"buy_sell": "SELL"') == 1
+        assert log.count('"buy_sell": "BUY"') == 1
+        assert entry_seq in log and exit_seq in log
+
+    def test_restart_keeps_old_stamp_through_exit_and_handoff(self, tmp_path):
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"v3": _V3Short(), "short": _ShortOnly()},
+                       real=("v3", "short"), executor=_recorder(sent))
+        entry_seq = _open_v3(coord, sent)
+        path = coord.sleeves["v3"]._session_path
+        saved = load_session(path)
+        saved["broker"]["_entry_dt"] = OLD_WALL_ENTRY_DT
+        save_session(path, saved)
+
+        sent2: list[NetOrderIntent] = []
+
+        def _exec(intent: NetOrderIntent) -> str:
+            sent2.append(intent)
+            return f"23156274{len(sent) + len(sent2):05d}"
+
+        coord2 = _coord(tmp_path, {"v3": _V3Short(), "short": _ShortOnly()},
+                        real=("v3", "short"), executor=_exec)
+        assert coord2.start_all(
+            broker_net_qty=-1, oi_known=True, now=_at(0, 2)) == "resumed"
+        assert coord2.guard.halted is False
+        assert coord2.sleeves["v3"].broker._entry_dt == OLD_WALL_ENTRY_DT
+
+        before = len(sent2)
+        coord2.on_1m_bar(_bar(_at(1, 1), HANDOFF_BAR), now=_at(1, 1))
+        assert len(sent2) == before
+        assert coord2._pending_order is None
+        v3_trade = _trades(coord2.sleeves["v3"])[-1]
+        assert v3_trade["entry_dt"] == OLD_WALL_ENTRY_DT
+        assert v3_trade["exit_handoff"] == HANDOFF
+        assert v3_trade["entry_order_seq"] == entry_seq
+        assert coord2.sleeves["short"].broker.entry_handoff == HANDOFF
+
+        exit_seq = _flatten(coord2, sent2)
+        got = _book(tmp_path)
+        rows = {r["strategy"]: r for r in got["sleeve_trips"]}
+        assert rows["2.11BbandSmaShortV3"]["unattributed"] is False
+        assert rows["BollingerBreakoutATRShortOnly"]["unattributed"] is False
+        assert got["bridge"]["session"]["bridge_net"] == 0
+        assert got["bridge"]["trading_day"]["bridge_net"] == 0
+        assert coord2.guard.halted is False
+        log = (tmp_path / "portfolio" / "net_orders.jsonl").read_text(
+            encoding="utf-8")
+        assert log.count('"buy_sell": "SELL"') == 1
+        assert log.count('"buy_sell": "BUY"') == 1
+        assert entry_seq in log and exit_seq in log
+
+
+class TestGuiFeedKeepsWallClock:
+    def test_standalone_feed_without_now_stamps_the_wall_clock(
+            self, tmp_path, monkeypatch):
+        wall = datetime(2026, 12, 31, 11, 15, 1, tzinfo=TZ_TPE)
+        _freeze_wall(monkeypatch, wall)
+        runner = LiveRunner(
+            strategy=_HoldShort(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "gui"), bot_name="gui",
+        )
+        runner.state = LiveState.RUNNING
+        runner.feed_1m_bar(_bar(_at(11, 14), ENTRY_PX))
+        assert runner.broker.position_size == 1
+        assert runner.broker._entry_dt == "2026-12-31 11:15:01"
+        runner.broker.queue_market_close("X", "Hold")
+        runner.feed_1m_bar(_bar(_at(11, 15), EXIT_PX))
+        trade = runner.broker.trades[-1]
+        assert trade.entry_dt == "2026-12-31 11:15:01"
+        assert trade.exit_dt == "2026-12-31 11:15:01"
+
+    def test_manual_stop_and_news_flatten_still_stamp_the_wall_clock(
+            self, tmp_path, monkeypatch):
+        wall = datetime(2026, 12, 31, 11, 15, 1, tzinfo=TZ_TPE)
+        _freeze_wall(monkeypatch, wall)
+        runner = LiveRunner(
+            strategy=_HoldShort(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "stop"), bot_name="stop",
+        )
+        runner.state = LiveState.RUNNING
+        runner.feed_1m_bar(_bar(_at(11, 14), ENTRY_PX))
+        runner.force_close_position("stop", "live runner stopped")
+        assert runner.broker.trades[-1].exit_dt == "2026-12-31 11:15:01"
+
+        news = LiveRunner(
+            strategy=_HoldShort(), symbol="TMF00", point_value=10,
+            log_dir=str(tmp_path / "news"), bot_name="news",
+        )
+        news.state = LiveState.RUNNING
+        news.feed_1m_bar(_bar(_at(11, 14), ENTRY_PX))
+        news.force_close_position("news_risk_off", "news flatten")
+        assert news.broker.trades[-1].exit_dt == "2026-12-31 11:15:01"
+
+
+class _StopExit(_HoldShort):
+    display_name = "StopExit"
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.entered:
+            broker.entry("Hold", OrderSide.SHORT, qty=self.qty)
+            self.entered = True
+            return
+        if broker.position_size > 0:
+            broker.exit("Hold", "Hold", stop=bar.close + 5)
+
+
+class _LimitExit(_HoldShort):
+    display_name = "LimitExit"
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.entered:
+            broker.entry("Hold", OrderSide.SHORT, qty=self.qty)
+            self.entered = True
+            return
+        if broker.position_size > 0:
+            broker.exit("Hold", "Hold", limit=bar.close - 5)
+
+
+def _assert_parity(live, bt) -> None:
+    from src.evolution.family_roster import daily_pnl_series
+    assert live.entry_dt == bt.entry_dt
+    assert live.exit_dt == bt.exit_dt
+    assert daily_pnl_series([live]) == daily_pnl_series([bt])
+
+
+class TestPortfolioStampMatchesBacktest:
+    def test_on_close_entry_stamps_equal_the_backtest(self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(1, 1), HANDOFF_BAR),
+        ]
+        bt = BacktestEngine(
+            _CloseLater(), point_value=10, fill_mode="on_close").run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _CloseLater(), bars)
+        _assert_parity(live, bt)
+        assert live.entry_dt == "2026-12-31 00:01:00"
+
+    def test_next_open_entry_stamps_equal_the_backtest(self, tmp_path):
+        # Contiguous 1-min bars: next_open fills on the following bar at
+        # that bar's open, which is the same instant as the signal bar's
+        # close. Live portfolio entries fill on_close at that close stamp.
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(0, 1), ENTRY_PX),
+            _bar(_at(1, 1), HANDOFF_BAR),
+        ]
+        bt = BacktestEngine(
+            _CloseLater(), point_value=10, fill_mode="next_open").run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _CloseLater(), bars)
+        assert bt.entry_dt == "2026-12-31 00:01:00"
+        _assert_parity(live, bt)
+
+    def test_signal_exit_stamps_equal_the_backtest(self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(1, 1), HANDOFF_BAR),
+        ]
+        bt = BacktestEngine(_CloseLater(), point_value=10).run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _CloseLater(), bars)
+        _assert_parity(live, bt)
+        assert live.exit_dt == "2026-12-31 01:02:00"
+
+    def test_stop_exit_stamps_equal_the_backtest(self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(0, 1), ENTRY_PX),
+            Bar("TMF00", _at(0, 2), ENTRY_PX, ENTRY_PX + 20, ENTRY_PX - 5,
+                ENTRY_PX + 10, 50, 60),
+        ]
+        bt = BacktestEngine(_StopExit(), point_value=10).run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _StopExit(), bars, fill_exit=False)
+        _assert_parity(live, bt)
+        assert live.exit_tag == bt.exit_tag
+
+    def test_limit_exit_stamps_equal_the_backtest(self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(0, 1), ENTRY_PX),
+            Bar("TMF00", _at(0, 2), ENTRY_PX, ENTRY_PX + 5, ENTRY_PX - 20,
+                ENTRY_PX - 10, 50, 60),
+        ]
+        bt = BacktestEngine(_LimitExit(), point_value=10).run(bars).trades[-1]
+        live = _live_round_trip(tmp_path, _LimitExit(), bars, fill_exit=False)
+        _assert_parity(live, bt)
+        assert live.exit_tag == bt.exit_tag
+
+    def test_night_2359_exit_stamps_and_daily_pnl_dates_match(self, tmp_path):
+        bars = [
+            _bar(datetime(2026, 12, 28, 23, 58), 39000),
+            _bar(datetime(2026, 12, 28, 23, 59), 40000),
+        ]
+        strategy = _CloseLaterExitAt(datetime(2026, 12, 28, 23, 59))
+        bt = BacktestEngine(strategy, point_value=10).run(bars).trades[-1]
+        live = _live_round_trip(
+            tmp_path, _CloseLaterExitAt(datetime(2026, 12, 28, 23, 59)), bars)
+        _assert_parity(live, bt)
+        assert live.exit_dt == "2026-12-29 00:00:00"
+        assert list(daily_pnl_series_dates(live)) == ["2026-12-29"]
+
+    def test_session_end_flatten_stamp_equals_the_backtest_force_close(
+            self, tmp_path):
+        bars = [
+            _bar(_at(0, 0), ENTRY_PX),
+            _bar(_at(4, 58), EXIT_PX),
+        ]
+        bt = BacktestEngine(_HoldShort(), point_value=10).run(bars).trades[-1]
+        sent: list[NetOrderIntent] = []
+        coord = _coord(tmp_path, {"hold": _HoldShort()},
+                       real=("hold",), executor=_recorder(sent))
+        coord.start_all()
+        coord.on_1m_bar(bars[0])
+        _fill(coord, ENTRY_PX, _at(0, 1))
+        coord.on_1m_bar(bars[1])
+        live = coord.sleeves["hold"].broker.trades[-1]
+        _assert_parity(live, bt)
+        assert live.exit_dt == "2026-12-31 04:58"
+
+
+def daily_pnl_series_dates(trade):
+    from src.evolution.family_roster import daily_pnl_series
+    return daily_pnl_series([trade]).keys()
+
+
+def _live_round_trip(tmp_path, strategy, bars, *, fill_exit=True):
+    sent: list[NetOrderIntent] = []
+    coord = _coord(tmp_path, {"hold": strategy},
+                   real=("hold",), executor=_recorder(sent))
+    coord.start_all()
+    coord.on_1m_bar(bars[0])
+    _fill(coord, bars[0].close, _at(0, 1))
+    for bar in bars[1:]:
+        coord.on_1m_bar(bar)
+        if fill_exit and coord._pending_order is not None:
+            _fill(coord, bar.close, bar.dt)
+    return coord.sleeves["hold"].broker.trades[-1]
+
+
+class TestInvVolUsesBacktestExitDate:
+    def test_2359_loss_keeps_master_weights_and_the_next_order(self, tmp_path):
+        from src.evolution.family_roster import daily_pnl_series
+        from src.portfolio.overlay import compute_causal_inv_vol_multipliers
+
+        bars = [
+            _bar(datetime(2026, 12, 28, 23, 58), 39000),
+            _bar(datetime(2026, 12, 28, 23, 59), 40000),
+        ]
+        bt = BacktestEngine(_CloseLaterExitAt(datetime(2026, 12, 28, 23, 59)),
+                            point_value=10).run(bars).trades[-1]
+        assert bt.exit_dt == "2026-12-29 00:00:00"
+
+        sent: list[NetOrderIntent] = []
+        coord = _coord_inv(tmp_path, sent)
+        coord.start_all()
+        coord.on_1m_bar(bars[0])
+        _fill(coord, 39000, datetime(2026, 12, 28, 23, 59))
+        coord.on_1m_bar(bars[1])
+        _fill(coord, 40000, datetime(2026, 12, 29, 0, 0))
+        live = coord.sleeves["loss"].broker.trades[-1]
+        assert live.exit_dt == bt.exit_dt
+        assert live.exit_dt[:10] == "2026-12-29"
+
+        prior = {
+            "loss": {f"2026-12-{d:02d}": 100.0 for d in range(20, 28)},
+            "gain": {f"2026-12-{d:02d}": -50.0 for d in range(20, 28)},
+        }
+        live_daily = {
+            "loss": {**prior["loss"], **daily_pnl_series(
+                coord.sleeves["loss"].broker.trades)},
+            "gain": dict(prior["gain"]),
+        }
+        bt_daily = {
+            "loss": {**prior["loss"], **daily_pnl_series([bt])},
+            "gain": dict(prior["gain"]),
+        }
+        live_w = compute_causal_inv_vol_multipliers(
+            live_daily, ["loss", "gain"], as_of_date="2026-12-29")
+        bt_w = compute_causal_inv_vol_multipliers(
+            bt_daily, ["loss", "gain"], as_of_date="2026-12-29")
+        assert live_w == bt_w
+        wrong = dict(live_daily["loss"])
+        wrong.pop("2026-12-29", None)
+        wrong["2026-12-28"] = wrong.get("2026-12-28", 0.0) + float(live.pnl)
+        wrong_w = compute_causal_inv_vol_multipliers(
+            {"loss": wrong, "gain": live_daily["gain"]},
+            ["loss", "gain"], as_of_date="2026-12-29")
+        assert wrong_w != live_w
+
+        for sid, days in prior.items():
+            broker = coord.sleeves[sid].broker
+            for day, pnl in days.items():
+                broker.trades.append(Trade(
+                    tag="H", side=OrderSide.LONG, qty=1,
+                    entry_price=39000, exit_price=39000, entry_bar_index=0,
+                    exit_bar_index=0, pnl=int(pnl),
+                    entry_dt=f"{day} 10:00:00", exit_dt=f"{day} 11:00:00",
+                ))
+        weights = coord.refresh_inv_vol_weights(
+            now=datetime(2026, 12, 29, 15, 0, tzinfo=TZ_TPE))
+        assert weights == live_w
+
+        coord.sleeves["loss"].strategy = _LongAt1500()
+        coord.sleeves["gain"].strategy = _ShortAt1500()
+        before = len(sent)
+        coord.on_1m_bar(_bar(datetime(2026, 12, 29, 15, 0), 39100))
+        # Equal weights: long 1 and short 1 net to 0, same as the backtest date.
+        assert len(sent) == before
+        assert coord.current_real_net_qty == 0
+
+
+class _LongAt1500(BacktestStrategy):
+    display_name = "LongAt1500"
+    kline_type = 0
+    kline_minute = 1
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and bar.dt >= datetime(2026, 12, 29, 15, 0):
+            broker.entry("L", OrderSide.LONG, qty=1)
+
+
+class _ShortAt1500(BacktestStrategy):
+    display_name = "ShortAt1500"
+    kline_type = 0
+    kline_minute = 1
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and bar.dt >= datetime(2026, 12, 29, 15, 0):
+            broker.entry("S", OrderSide.SHORT, qty=1)
+
+
+class _CloseLaterExitAt(_HoldShort):
+    display_name = "CloseLaterExitAt"
+
+    def __init__(self, exit_at: datetime) -> None:
+        super().__init__()
+        self.exit_at = exit_at
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0 and not self.entered:
+            broker.entry("Hold", OrderSide.SHORT, qty=self.qty)
+            self.entered = True
+        elif broker.position_size > 0 and bar.dt >= self.exit_at:
+            broker.close("Hold", tag="X")
+
+
+def _coord_inv(tmp_path: Path, sent: list) -> PortfolioCoordinator:
+    sleeves = {
+        "loss": _runner(tmp_path, "loss", _CloseLaterExitAt(
+            datetime(2026, 12, 28, 23, 59))),
+        "gain": _runner(tmp_path, "gain", _HoldShort(enter=False)),
+    }
+    specs = [
+        SleeveSpec(sid, type(s.strategy).__name__, family="breakout_short",
+                   execution_mode="real", max_lots=2)
+        for sid, s in sleeves.items()
+    ]
+    return PortfolioCoordinator(
+        risk_config=PortfolioRiskConfig(
+            symbol="TMF00", point_value=10, max_net_lots=2,
+            max_same_strategy_lots=2, enable_regime_overlay=False,
+            enable_inv_vol_weights=True,
+        ),
+        specs=specs,
+        sleeves=sleeves,
+        state_dir=tmp_path / "portfolio",
+        execution_mode="auto",
+        net_broker_executor=_recorder(sent),
+    )
