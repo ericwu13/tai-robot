@@ -201,6 +201,15 @@ class Trade:
     # from the trade alone.
     entry_order_seq: str = ""
     exit_order_seq: str = ""
+    # Same-side sleeve handoff (#555): "handoff" when that side passed the
+    # open broker lot with no order. Empty otherwise. The ledger matches
+    # this marker when the seq is empty; a guessed price is never used.
+    entry_handoff: str = ""
+    exit_handoff: str = ""
+    # Ledger-only handoff prices (#555 option B). Not read by
+    # effective_entry_price(), stops, the guard, or any order path.
+    entry_handoff_price: int = 0
+    exit_handoff_price: int = 0
     # True when the position was opened by a build that stamps the seqs, so
     # an empty seq really means "no real order". False on trades restored
     # from older session files: there an empty seq says nothing and the
@@ -419,6 +428,10 @@ class SimulatedBroker:
         # Seq no of the real entry order for the open position (see
         # Trade.entry_order_seq); snapshotted into the Trade on close.
         self.entry_order_seq: str = ""
+        # Handoff marker for the open position's entry (#555). Copied onto
+        # the Trade at close, then cleared.
+        self.entry_handoff: str = ""
+        self.entry_handoff_price: int = 0
         # Whether the open position was opened by this (seq-stamping) code;
         # False for a position restored from an older session file.
         self.entry_seq_tracked: bool = False
@@ -553,6 +566,8 @@ class SimulatedBroker:
                 self.net_fill_price = 0
                 self.real_lots = None
                 self.entry_order_seq = ""
+                self.entry_handoff = ""
+                self.entry_handoff_price = 0
                 self.entry_seq_tracked = True
                 self.pending_exit_order_seq = ""
         self._pending_entries.clear()
@@ -693,6 +708,10 @@ class SimulatedBroker:
             strategy=self.entry_strategy,
             entry_order_seq=self.entry_order_seq,
             exit_order_seq=self.pending_exit_order_seq,
+            entry_handoff=self.entry_handoff,
+            exit_handoff="",
+            entry_handoff_price=int(self.entry_handoff_price or 0),
+            exit_handoff_price=0,
             seq_tracked=self.entry_seq_tracked,
             cost=cost,
             real_lots=self.real_lots,
@@ -714,6 +733,8 @@ class SimulatedBroker:
         self.net_fill_price = 0
         self.real_lots = None
         self.entry_order_seq = ""
+        self.entry_handoff = ""
+        self.entry_handoff_price = 0
         self.entry_seq_tracked = False
         self.pending_exit_order_seq = ""
         self.pending_real_exit_price = None
@@ -987,6 +1008,8 @@ class SimulatedBroker:
         self.real_entry_dt = trade.real_entry_dt or ""
         self.real_lots = trade.real_lots
         self.entry_order_seq = str(trade.entry_order_seq or "")
+        self.entry_handoff = str(getattr(trade, "entry_handoff", "") or "")
+        self.entry_handoff_price = int(getattr(trade, "entry_handoff_price", 0) or 0)
         self.entry_seq_tracked = bool(trade.seq_tracked)
         if trade.source:
             self.trade_source = trade.source
@@ -1016,6 +1039,8 @@ class SimulatedBroker:
             "net_fill_price": self.net_fill_price,
             "real_lots": self.real_lots,
             "entry_order_seq": self.entry_order_seq,
+            "entry_handoff": self.entry_handoff,
+            "entry_handoff_price": self.entry_handoff_price,
             "entry_seq_tracked": self.entry_seq_tracked,
             "pending_exit_order_seq": self.pending_exit_order_seq,
             "pending_real_exit_price": self.pending_real_exit_price,
@@ -1037,6 +1062,10 @@ class SimulatedBroker:
                     "strategy": t.strategy,
                     "entry_order_seq": t.entry_order_seq,
                     "exit_order_seq": t.exit_order_seq,
+                    "entry_handoff": t.entry_handoff,
+                    "exit_handoff": t.exit_handoff,
+                    "entry_handoff_price": t.entry_handoff_price,
+                    "exit_handoff_price": t.exit_handoff_price,
                     "seq_tracked": t.seq_tracked,
                     "cost": t.cost,
                     "real_lots": t.real_lots,
@@ -1104,6 +1133,11 @@ class SimulatedBroker:
         else:
             broker.real_lots = None
         broker.entry_order_seq = str(data.get("entry_order_seq", "") or "")
+        broker.entry_handoff = str(data.get("entry_handoff", "") or "")
+        try:
+            broker.entry_handoff_price = int(data.get("entry_handoff_price", 0) or 0)
+        except (TypeError, ValueError):
+            broker.entry_handoff_price = 0
         broker.entry_seq_tracked = bool(data.get("entry_seq_tracked", False))
         broker.pending_exit_order_seq = str(data.get("pending_exit_order_seq", "") or "")
         # Older files have no parked price. 0 / "" are the same as unset.
@@ -1136,6 +1170,10 @@ class SimulatedBroker:
                 strategy=t.get("strategy", ""),
                 entry_order_seq=str(t.get("entry_order_seq", "") or ""),
                 exit_order_seq=str(t.get("exit_order_seq", "") or ""),
+                entry_handoff=str(t.get("entry_handoff", "") or ""),
+                exit_handoff=str(t.get("exit_handoff", "") or ""),
+                entry_handoff_price=int(t.get("entry_handoff_price", 0) or 0),
+                exit_handoff_price=int(t.get("exit_handoff_price", 0) or 0),
                 seq_tracked=bool(t.get("seq_tracked", False)),
                 cost=round_half_up(t.get("cost", 0)),
                 real_lots=_opt_lots(t.get("real_lots")) if "real_lots" in t else None,

@@ -57,8 +57,10 @@ from .sleeve_fills import (
     OrderLegs,
     allocate_real_lots,
     apply_price,
+    apply_same_side_handoff,
     apply_stop_ref,
     clear_seq,
+    detect_same_side_handoff,
     holder_real_lots,
     integer_weights,
     mark_unallocated_paper,
@@ -1862,6 +1864,7 @@ class PortfolioCoordinator:
         delta = plan.target_net_qty - self.current_real_net_qty
         if delta == 0:
             if self._pending_order is None:
+                self._guarded("sleeve handoff", self._book_same_side_handoff, moment)
                 self._guarded("leg book sync", self._sync_leg_book, plan)
             self.persist_state(now=moment)
             return None
@@ -2022,6 +2025,37 @@ class PortfolioCoordinator:
         if weights is not None and sum(weights.values()) != int(self.current_real_net_qty):
             weights = None
         self._leg_book = leg_snapshot(brokers, weights)
+
+    def _book_same_side_handoff(self, moment: datetime) -> None:
+        """Price a same-side real-sleeve handoff that sent no order (#555).
+
+        Runs only on the ``delta == 0`` path, before the leg book moves.
+        Writes nothing unless one real sleeve went flat and another
+        opened the same side and qty, and the closer has a recorded
+        real entry price. Never sends an order.
+        """
+        if self.execution_mode != "auto":
+            return
+        brokers = self._real_brokers()
+        found = detect_same_side_handoff(self._leg_book, brokers)
+        if found is None:
+            return
+        closer_id, opener_id, entry, qty = found
+        closer = brokers.get(closer_id)
+        opener = brokers.get(opener_id)
+        when = moment.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        price = apply_same_side_handoff(closer, opener, entry, qty, when)
+        if price <= 0:
+            return
+        for sid in (closer_id, opener_id):
+            runner = self.sleeves.get(sid)
+            if runner is not None:
+                self._save_sleeve(runner)
+        self._emit(
+            "on_status",
+            f"[PORTFOLIO] handoff {closer_id} -> {opener_id} "
+            f"x{qty} @{price} (no order)",
+        )
 
     def _plan_legs(self, intent: NetOrderIntent):
         """``(legs, leg book after)`` for this order. Changes nothing."""
