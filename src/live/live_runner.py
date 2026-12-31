@@ -2026,13 +2026,12 @@ class LiveRunner:
         if not self._aggregated_bars or self.broker.position_size <= 0:
             return 0
         last_bar = self._aggregated_bars[-1]
-        # Portfolio session-end flatten (``now`` set) dates the close by
-        # the last bar, as the backtest dates a bar close. A manual stop
-        # or a news flatten omits ``now`` and keeps the wall clock: those
-        # fire mid-bar, so neither bar open nor bar end is the close.
+        # Portfolio session-end flatten (``now`` set) uses the same stamp
+        # as BacktestEngine force_close: the last aggregated bar's open,
+        # minute precision. A manual stop or a news flatten omits ``now``
+        # and keeps the wall clock: those fire mid-bar.
         if now is not None and last_bar.dt:
-            last_close_dt = (last_bar.dt + timedelta(seconds=last_bar.interval)
-                             ).strftime("%Y-%m-%d %H:%M:%S")
+            last_close_dt = last_bar.dt.strftime("%Y-%m-%d %H:%M")
         else:
             last_close_dt = datetime.now(_TZ_TAIPEI).replace(
                 tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
