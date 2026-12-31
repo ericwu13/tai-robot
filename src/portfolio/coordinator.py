@@ -66,6 +66,7 @@ from .sleeve_fills import (
     mark_unallocated_paper,
     moves_between,
     plan_order_legs,
+    signed_position,
     snapshot as leg_snapshot,
     stamp_real_lots,
     stamp_seq,
@@ -911,13 +912,27 @@ class PortfolioCoordinator:
         The account can open a position on a sleeve's exit, and then the
         lot is another sleeve's. From the leg book, and only when it adds
         up to ``net``. The notice goes out with or without it.
+
+        A reverse closes first: between the two halves the book is flat
+        and the new sleeve's open has not been sent. That pending open is
+        named only when the plan, the sleeve positions and the book agree.
+        An operator STOP flatten does not move the leg book, so its line
+        is the post-flatten book (none) when the pre-flatten book added
+        up to the account and the flatten itself is complete.
         """
         try:
             book = self._leg_book
             lots = book.weights if book.weights is not None else book.positions
+            brokers = self._real_brokers()
             held = [(sid, broker, int(lots.get(sid, 0)))
-                    for sid, broker in self._real_brokers().items()]
-            if sum(n for _sid, _broker, n in held) != int(net):
+                    for sid, broker in brokers.items()]
+            book_sum = sum(n for _sid, _broker, n in held)
+            if str(payload.get("reason") or "") == "coordinator_stop_flatten":
+                if book_sum != int(payload.get("from_net") or 0) or int(net) != 0:
+                    return
+                payload["holders"] = []
+                return
+            if book_sum != int(net):
                 return
             payload["holders"] = [
                 {"sleeve": sid, "lots": n,
@@ -925,8 +940,31 @@ class PortfolioCoordinator:
                               or getattr(broker, "entry_handoff_price", 0) or 0)}
                 for sid, broker, n in held if n
             ]
+            pending = self._reverse_pending(brokers, lots, int(net))
+            if pending:
+                payload["pending"] = pending
         except Exception:
             logger.warning("[PORTFOLIO] holders line failed", exc_info=True)
+
+    def _reverse_pending(
+        self, brokers: dict[str, Any], lots: dict[str, int], net: int,
+    ) -> list[dict[str, Any]]:
+        """The reverse open still waiting, or [] when that is not unique."""
+        plan = self._last_plan
+        weights = integer_weights(plan, brokers)
+        if plan is None or weights is None:
+            return []
+        plan_target = int(plan.target_net_qty)
+        if plan_target == int(net) or sum(weights.values()) != plan_target:
+            return []
+        pending: list[dict[str, Any]] = []
+        for sid, broker in brokers.items():
+            want = int(weights.get(sid, 0))
+            if signed_position(broker) != want:
+                return []
+            if want != int(lots.get(sid, 0)):
+                pending.append({"sleeve": sid, "lots": want})
+        return pending
 
     def _notify_order_sent(self, intent: NetOrderIntent, seq_no: str) -> None:
         payload = self._order_payload("order_sent", intent, seq_no)
@@ -1831,7 +1869,7 @@ class PortfolioCoordinator:
         correction: float,
     ) -> None:
         note = self._order_notices.get(seq) or {}
-        self._notify_order_event({
+        payload = {
             "kind": "fill_price_correction",
             "seq": seq,
             "side": "BUY" if delta > 0 else "SELL",
@@ -1842,7 +1880,9 @@ class PortfolioCoordinator:
             "price": int(price),
             "est_price": int(round(booked)),
             "correction": float(correction),
-        })
+        }
+        self._add_holders(payload, self.current_real_net_qty)
+        self._notify_order_event(payload)
 
     def _block_order(self, message: str, moment: datetime) -> None:
         """Record a blocked automatic order. A block is never silent."""

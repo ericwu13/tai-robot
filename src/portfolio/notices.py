@@ -150,7 +150,19 @@ def _holders_line(payload: dict, label: str) -> str:
         lots, price = _int(row.get("lots")), _int(row.get("price"))
         parts.append(f"`{row.get('sleeve') or '?'}` {'多 long' if lots > 0 else '空 short'} "
                      f"{abs(lots)}" + (f" @{price:,}" if price else ""))
-    return f"\n{label}: " + (" · ".join(parts) or "無 none")
+    line = f"\n{label}: " + (" · ".join(parts) or "無 none")
+    pending = []
+    for row in payload.get("pending") or []:
+        if not isinstance(row, dict):
+            continue
+        lots = _int(row.get("lots"))
+        if not lots:
+            continue
+        pending.append(f"`{row.get('sleeve') or '?'}` {'多 long' if lots > 0 else '空 short'} "
+                       f"{abs(lots)}")
+    if pending:
+        line += " · 待成交 pending: " + " · ".join(pending)
+    return line
 
 
 def _order_line(payload: dict, qty_key: str = "qty") -> str:
@@ -208,7 +220,8 @@ def format_order_notice(payload: Any) -> tuple[str, bool]:
             f"(原估 est. was {_int(payload.get('est_price')):,})\n"
             f"{_legs_line(payload)}\n"
             f"{_order_line(payload)} | 已實現修正 Realized correction: "
-            f"{correction:+,.0f} NTD | 委託編號: `{seq or '?'}`",
+            f"{correction:+,.0f} NTD | 委託編號: `{seq or '?'}`"
+            f"{_holders_line(payload, HOLDING_NOW)}",
             True,
         )
     if kind == "internal_cross":
