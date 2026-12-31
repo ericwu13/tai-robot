@@ -371,7 +371,14 @@ def _sleeve_lots_by_seq(log_dir: str, state: dict) -> dict[str, int]:
 
 
 def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dict]:
-    """Closed real sleeve sides with no seq or no matched fill price."""
+    """Closed real sleeve sides with no seq or no matched fill price.
+
+    A side with a seq is attributed when its recorded ``real_*`` price
+    is > 0, same as master. A side with no seq is attributed only when
+    ``book.side_price`` reports source ``handoff`` and a handoff price
+    > 0. An unmarked empty seq stays unattributed even if ``real_*``
+    is > 0.
+    """
     out = []
     symbol = str(state.get("symbol") or "").strip()
     if not symbol:
@@ -400,8 +407,11 @@ def _unattributed_sides(log_dir: str, state: dict, trading_day: str) -> list[dic
                 price = _as_int(trade.get(px_key), 0) or 0
                 if seq and price > 0:
                     continue
-                # Same-side handoff (#555): no broker fill on this side.
-                # Still report the unpriced / unsequenced sleeve side.
+                handoff_price, source = book.side_price(trade, action)
+                if not seq and source == "handoff" and handoff_price > 0:
+                    continue
+                # Same-side handoff (#555) with no marker, or a marker
+                # whose price is missing or 0: still report the side.
                 out.append({
                     "sleeve": sid,
                     "action": action,
