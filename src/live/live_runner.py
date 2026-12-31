@@ -1514,8 +1514,8 @@ class LiveRunner:
 
         Used by tick-based live feed (BarBuilder produces Bar objects directly).
         Returns a completed aggregated bar if a timeframe boundary was crossed.
-        ``now`` is the coordinator bar/book moment when the portfolio path
-        supplies it; omitted, trade stamps stay the live wall clock.
+        ``now`` marks the portfolio path: trade stamps then follow the
+        bar, as the backtest does. Omitted, stamps stay the live wall clock.
         """
         if self.state != LiveState.RUNNING:
             return None
@@ -1614,9 +1614,10 @@ class LiveRunner:
         #                   second precision, used for bar-level exit
         #                   resolution where the actual fill moment within
         #                   the bar is unknown.
-        #   fill_dt       — trade entry/exit stamp. The portfolio
-        #                   coordinator passes the bar/book moment so a
-        #                   handoff (no broker fill time) stays on that
+        #   fill_dt       — trade entry/exit stamp. Portfolio sleeves
+        #                   (``now`` set) use ``bar_close_dt``, the same
+        #                   stamp BacktestEngine writes on this bar, so a
+        #                   handoff with no broker fill time stays on that
         #                   bar's trading day. GUI live omits ``now`` and
         #                   keeps the wall clock: the moment COM delivered
         #                   the next-minute tick (e.g. 11:15:01.234).
@@ -1624,7 +1625,12 @@ class LiveRunner:
         if bar.dt:
             bar_close_dt = (bar.dt + timedelta(seconds=bar.interval)
                            ).strftime("%Y-%m-%d %H:%M:%S")
-        fill_dt = _as_taipei(now).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        if now is not None:
+            fill_dt = bar_close_dt or _as_taipei(now).replace(
+                tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            fill_dt = datetime.now(_TZ_TAIPEI).replace(tzinfo=None
+                      ).strftime("%Y-%m-%d %H:%M:%S")
 
         # Captured before check_exits: a restored protective stop may close
         # the position on this bar, and the strategy would otherwise re-enter
@@ -2020,11 +2026,16 @@ class LiveRunner:
         if not self._aggregated_bars or self.broker.position_size <= 0:
             return 0
         last_bar = self._aggregated_bars[-1]
-        # Session-end flatten from the coordinator passes the bar/book
-        # moment. A manual stop or a news flatten omits ``now`` and keeps
-        # the wall clock: those fire mid-bar, so neither bar open nor
-        # bar end reflects the actual close moment.
-        last_close_dt = _as_taipei(now).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        # Portfolio session-end flatten (``now`` set) dates the close by
+        # the last bar, as the backtest dates a bar close. A manual stop
+        # or a news flatten omits ``now`` and keeps the wall clock: those
+        # fire mid-bar, so neither bar open nor bar end is the close.
+        if now is not None and last_bar.dt:
+            last_close_dt = (last_bar.dt + timedelta(seconds=last_bar.interval)
+                             ).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            last_close_dt = datetime.now(_TZ_TAIPEI).replace(
+                tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
         # Issue #61: prefer the last CLOSED 1-min bar close over the
         # strategy-TF aggregated close, which can be many minutes stale
         # at an arbitrary stop moment. No GUI tick price is reachable
