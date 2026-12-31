@@ -423,6 +423,52 @@ table.mini td.why { white-space: normal; min-width: 160px; }
 #n-bot .strip > div { grid-column: auto; }
 /* 工作流程 view */
 .warnline { color: var(--warn); }
+/* 迴圈 */
+.lp-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
+#lp-view .panel { margin-bottom: 14px; }
+.lp-map { overflow-x: auto; padding: 6px; }
+.lp-map svg { display: block; width: 100%; min-width: 860px; height: auto; font-size: 13px; }
+.lp-n rect { fill: var(--solid); stroke: var(--line); }
+.lp-n text { fill: var(--text); text-anchor: middle; dominant-baseline: central; }
+.lp-n .age { fill: var(--muted); font-size: 11px; }
+.lp-n.input rect { fill: none; stroke: var(--off); }
+.lp-n.human rect { stroke: var(--warn); stroke-width: 1.5; }
+.lp-n.missing rect { fill: var(--bad-bg); stroke: var(--bad); stroke-dasharray: 5 4; }
+.lp-n.missing text { fill: var(--bad); }
+.lp-e { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.lp-e.partial, .lp-e.human { stroke: var(--warn); }
+.lp-e.partial { stroke-dasharray: 12 4; }
+.lp-e.off { stroke: var(--off); stroke-dasharray: 2 4; }
+.lp-e.missing { stroke: var(--bad); stroke-dasharray: 7 5; stroke-width: 2; }
+.lp-e.lit { stroke-width: 3; }
+.lp-e.ok.lit { stroke: var(--ok); }
+#lp-filter { flex-wrap: wrap; border-radius: 22px; max-width: 100%; }
+.lp-map .dim { opacity: .16; }
+.lp-key { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 4px 14px 10px; color: var(--muted); font-size: 12px; }
+.lp-key svg { width: 30px; height: 8px; margin-right: 5px; vertical-align: middle; }
+.lp-pad { padding: 14px 18px; }
+.lp-pad h3 { margin: 0; font-size: 16px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.lp-pad h3 button { margin-left: auto; font-size: 13px; }
+.lp-pad p { margin: 6px 0 0; max-width: 75ch; }
+.lp-gap.broken { color: var(--bad); }
+.lp-steps { width: 100%; margin-top: 12px; }
+.lp-steps td, .lp-steps th { white-space: normal; vertical-align: top; }
+.lp-steps td:first-child { min-width: 170px; }
+.lp-steps code { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.lp-item { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 11px 18px; border: 0; border-radius: 0;
+  border-bottom: 1px solid var(--line); background: none; box-shadow: none; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
+.lp-item:last-child { border-bottom: 0; }
+.lp-item:hover, .lp-item[aria-pressed="true"] { background: var(--row-hover); }
+.lp-item:focus-visible, .lp-bar button:focus-visible { outline: 2px solid var(--ok); outline-offset: -2px; }
+.lp-item .chip { flex: 0 0 auto; min-width: 92px; justify-content: center; }
+.lp-item b { display: block; }
+#lp-view h4 { margin: 18px 0 8px; font-size: 14px; }
+@media (max-width: 760px) {
+  .lp-steps thead { display: none; }
+  .lp-steps, .lp-steps tbody, .lp-steps tr, .lp-steps td { display: block; width: 100%; }
+  .lp-steps tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .lp-steps td { border: 0; padding: 2px 0; }
+}
 .wf-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
 .hostb { display: inline-block; padding: 2px 10px; border-radius: 6px; font-size: 13px; font-weight: 700;
   color: var(--warn); background: var(--warn-bg); }
@@ -540,7 +586,7 @@ details.pnl[open] > summary::before { content: "▾"; }
 <header>
   <h1 data-i18n="app.title"></h1>
   <span class="seg nav" id="nav">
-    <button data-view="" class="on" data-i18n="nav.bots"></button><button data-view="news" data-i18n="nav.news"></button><button data-view="workflows" data-i18n="nav.workflows"></button>
+    <button data-view="" class="on" data-i18n="nav.bots"></button><button data-view="news" data-i18n="nav.news"></button><button data-view="workflows" data-i18n="nav.workflows"></button><button data-view="loops" data-i18n="nav.loops"></button>
   </span>
   <span class="chip s-off" id="market" data-i18n="header.loading"></span>
   <span class="chip s-warn" id="drift" hidden data-i18n="header.drift"></span>
@@ -743,6 +789,17 @@ details.pnl[open] > summary::before { content: "▾"; }
       </table>
     </div>
     <div class="toolbar" style="margin-top:10px"><span class="legend"><span data-i18n="wf.note"></span></span></div>
+  </section>
+
+  <section id="lp-view" hidden>
+    <div class="lp-bar"><span class="seg" id="lp-filter"></span><span class="legend" data-i18n="lp.hint"></span></div>
+    <div class="panel"><div class="lp-map" id="lp-map" tabindex="0" role="group"></div><div class="lp-key" id="lp-key"></div></div>
+    <div class="panel lp-pad" id="lp-detail" hidden></div>
+    <h4 data-i18n="lp.list"></h4>
+    <div class="panel" id="lp-list"></div>
+    <h4 data-i18n="lp.records"></h4>
+    <div class="panel lp-pad" id="lp-records"></div>
+    <div class="toolbar"><span class="legend" data-i18n="lp.foot"></span></div>
   </section>
 
   <section id="detail-view" hidden>
@@ -1466,6 +1523,25 @@ const I18N = {
     "nav.bots": "機器人",
     "nav.news": "新聞訊號",
     "nav.workflows": "工作流程",
+    "nav.loops": "迴圈",
+    "lp.all": "全部",
+    "lp.hint": "點一個迴圈，看它的完整路徑和斷在哪裡",
+    "lp.list": "所有迴圈",
+    "lp.gap": "斷點",
+    "lp.note": "說明",
+    "lp.from_to": "步驟",
+    "lp.code": "寫入與讀取的程式",
+    "lp.age": "資料更新",
+    "lp.switch": "設定 {p0}：{p1}",
+    "lp.on": "開",
+    "lp.off": "關",
+    "lp.unread": "這台主機讀不到 portfolio.yaml，先當作關閉",
+    "lp.records": "刻意不閉環的紀錄",
+    "lp.records_note": "只供查看，不影響交易，所以不算斷掉",
+    "lp.map_label": "迴圈總圖",
+    "lp.clear": "顯示全部",
+    "lp.foot": "這張圖由人工整理，測試會檢查引用的程式是否還在。資料更新時間來自檔案的修改時間。",
+    "lp.colon": "：",
     "header.loading": "讀取中…",
     "banner.offline": "無法連線到監控伺服器，畫面上的資料可能已過時。",
     "pnl.range_7d": "近 7 天",
@@ -2162,6 +2238,25 @@ const I18N = {
     "nav.bots": "Bots",
     "nav.news": "News signals",
     "nav.workflows": "Workflows",
+    "nav.loops": "Loops",
+    "lp.all": "All",
+    "lp.hint": "Pick a loop to see its full path and where it breaks",
+    "lp.list": "All loops",
+    "lp.gap": "Where it breaks",
+    "lp.note": "Note",
+    "lp.from_to": "Step",
+    "lp.code": "Code that writes and reads it",
+    "lp.age": "Data updated",
+    "lp.switch": "Setting {p0}: {p1}",
+    "lp.on": "on",
+    "lp.off": "off",
+    "lp.unread": "portfolio.yaml cannot be read on this machine, so this counts as off",
+    "lp.records": "Records with no loop, on purpose",
+    "lp.records_note": "Kept to be looked at. They do not affect trading, so they are not faults",
+    "lp.map_label": "Map of all loops",
+    "lp.clear": "Show all",
+    "lp.foot": "This map is kept by hand; tests check that the code it cites still exists. Data ages are file modification times.",
+    "lp.colon": ": ",
     "header.loading": "Loading…",
     "banner.offline": "Can't reach the monitor. The figures on screen may be stale.",
     "pnl.range_7d": "Last 7 days",
@@ -2440,6 +2535,12 @@ function el(tag, props, ...kids) {
   for (const c of kids) if (c !== null && c !== undefined) n.append(c instanceof Node ? c : String(c));
   return n;
 }
+function svgEl(tag, attrs, ...kids) {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  for (const c of kids) if (c !== null && c !== undefined) n.append(c);
+  return n;
+}
 const fmtInt = (v) => Number(v).toLocaleString("zh-TW");
 const ACCT_STALE_S = 180;
 function accountBalanceState(payload, nowMs) {
@@ -2707,6 +2808,9 @@ const SEV_LABEL = { high: "sev.high", medium: "sev.mid", low: "sev.low" };
 function tpeShort(iso) { return iso ? iso.slice(5, 16).replace("T", " ") : "—"; }
 function isoAgo(iso) { const t = Date.parse(iso || ""); return Number.isNaN(t) ? null : (Date.now() - t) / 1000; }
 
+const LP_CLS = { broken: "s-bad", off: "s-off", partial: "s-warn", closed: "s-ok" };
+const LP_STEP = { missing: "s-bad", off: "s-off", human: "s-warn", partial: "s-warn", ok: "s-ok" };
+const LP_EDGE = { ok: "--muted", partial: "--warn", human: "--warn", off: "--off", missing: "--bad" };
 const WF_CLS = { ok: "s-ok", warn: "s-warn", stale: "s-warn", bad: "s-bad", off: "s-off", unknown: "s-off", idle: "s-off" };
 function fmtSigned(v) { return v === null || v === undefined ? "—" : (v > 0 ? "+" : "") + fmtInt(Math.round(v)); }
 // 外資籌碼走勢 verdict words (chips_trend.flow_verdict): [tag, tail, tag class].
@@ -4279,6 +4383,123 @@ const App = {
     )));
   },
 
+  // ── 迴圈 ──
+  async refreshLoops() {
+    if (!this.lpOpen) return;
+    try {
+      const d = await this.getJson("/api/loops");
+      if (!this.lpOpen) return;
+      this.lp = d; this.lastOk = Date.now();
+      $("banner").classList.remove("show");
+      this.renderLoops();
+    } catch (e) {
+      $("banner").classList.add("show");
+    }
+  },
+
+  renderLoops() {
+    const d = this.lp, pick = this.lpPick, filter = this.lpFilter || "";
+    const shown = d.loops.filter((l) => !filter || l.status === filter);
+    const loop = shown.find((l) => l.id === pick) || null;
+    // A 30 s refresh rebuilds the lists; keep the keyboard where it was.
+    const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.lp : "";
+    const total = { id: "", label: t("lp.all"), count: d.loops.length };
+    $("lp-filter").replaceChildren(...[total, ...d.statuses].map((s) => el("button", {
+      type: "button", class: s.id === filter ? "on" : "", "aria-pressed": String(s.id === filter), "data-lp": "f:" + s.id,
+      onclick: () => { this.lpFilter = s.id; this.lpPick = ""; this.renderLoops(); } }, s.label + " " + s.count)));
+    this.drawLoopMap(d, loop ? [loop] : filter ? shown : null);
+    this.renderLoopDetail(d, loop);
+    $("lp-list").replaceChildren(...(shown.length ? shown.map((l) => el("button", {
+      type: "button", class: "lp-item", "aria-pressed": String(l === loop), "data-lp": "l:" + l.id,
+      onclick: () => {
+        this.lpPick = l === loop ? "" : l.id;
+        this.renderLoops();
+        if (this.lpPick) $("lp-map").scrollIntoView({ block: "nearest" });
+      } },
+      el("span", { class: "chip " + LP_CLS[l.status] }, l.status_label),
+      el("span", null, el("b", null, l.name), l.desc))) : [el("div", { class: "empty" }, "—")]));
+    $("lp-records").replaceChildren(el("div", { class: "sub" }, t("lp.records_note")),
+      ...d.records.map((r) => el("p", null, el("b", null, r.name + t("lp.colon")), r.desc)));
+    if (focus) for (const b of $("lp-view").querySelectorAll("[data-lp]")) if (b.dataset.lp === focus) b.focus({ preventScroll: true });
+  },
+
+  drawLoopMap(d, lit) {
+    const W = 172, H = 104, BW = 134, BH = 50, X0 = 78, Y0 = 82;
+    const xy = (c, r) => [X0 + c * W, Y0 + r * H];
+    const at = {};
+    for (const n of d.nodes) at[n.id] = xy(n.col, n.row);
+    const nodesLit = new Set(), edgesLit = new Set();
+    for (const l of lit || []) l.ring.forEach((id, i) => {
+      nodesLit.add(id); edgesLit.add(id + ">" + l.ring[(i + 1) % l.ring.length]);
+    });
+    // Cut a path end back to the edge of the box it starts or stops in.
+    const clip = (box, inside, next) => {
+      const dx = next[0] - inside[0], dy = next[1] - inside[1];
+      const tx = dx ? (box[0] + Math.sign(dx) * (BW / 2 + 3) - inside[0]) / dx : Infinity;
+      const ty = dy ? (box[1] + Math.sign(dy) * (BH / 2 + 3) - inside[1]) / dy : Infinity;
+      const k = Math.min(tx, ty);
+      return [inside[0] + dx * k, inside[1] + dy * k];
+    };
+    const paths = d.edges.map((e) => {
+      const p = e.route.length ? e.route.map(([c, r]) => xy(c, r)) : [at[e.from], at[e.to]];
+      const n = p.length;
+      const first = clip(at[e.from], p[0], p[1]), last = clip(at[e.to], p[n - 1], p[n - 2]);
+      p[0] = first; p[n - 1] = last;
+      const on = edgesLit.has(e.from + ">" + e.to);
+      return svgEl("path", { d: "M" + p.map((q) => q.map(Math.round).join(" ")).join("L"),
+        class: "lp-e " + e.state + (on ? " lit" : lit ? " dim" : ""), "marker-end": "url(#lp-a-" + (on && e.state === "ok" ? "lit" : e.state) + ")",
+        "stroke-linejoin": "round" });
+    });
+    // Lit paths last, so a dimmed one never crosses over them.
+    paths.sort((a, b) => a.classList.contains("lit") - b.classList.contains("lit"));
+    const boxes = d.nodes.map((n) => {
+      const [x, y] = at[n.id], aged = n.age_s !== null;
+      return svgEl("g", { class: "lp-n " + n.kind + (lit && !nodesLit.has(n.id) ? " dim" : "") },
+        svgEl("rect", { x: x - BW / 2, y: y - BH / 2, width: BW, height: BH, rx: 12 }),
+        svgEl("text", { x, y: aged ? y - 8 : y }, n.label),
+        aged ? svgEl("text", { x, y: y + 11, class: "age" }, ago(n.age_s)) : null);
+    });
+    const cols = Math.max(...d.nodes.map((n) => n.col)), rows = Math.max(...d.nodes.map((n) => n.row));
+    const box = $("lp-map"), left = box.scrollLeft;
+    box.replaceChildren(svgEl("svg", { viewBox: "0 0 " + (X0 * 2 + cols * W + 34) + " " + (Y0 + rows * H + 44), "aria-hidden": "true" },
+      svgEl("defs", null, ...Object.entries({ ...LP_EDGE, lit: "--ok" }).map(([s, color]) => svgEl("marker", { id: "lp-a-" + s, viewBox: "0 0 8 8", refX: 7, refY: 4,
+        markerWidth: 9, markerHeight: 9, markerUnits: "userSpaceOnUse", orient: "auto" },
+        svgEl("path", { d: "M0 0L8 4L0 8z", style: "fill:var(" + color + ")" })))),
+      ...paths, ...boxes));
+    box.scrollLeft = left;
+    box.setAttribute("aria-label", t("lp.map_label"));
+    const seen = new Map(d.edges.map((e) => [e.state, e.state_label]));
+    $("lp-key").replaceChildren(...Object.keys(LP_EDGE).filter((s) => seen.has(s)).map((s) => el("span", null,
+      svgEl("svg", { viewBox: "0 0 30 8", "aria-hidden": "true" }, svgEl("path", { d: "M0 4H30", class: "lp-e " + s })), seen.get(s))));
+  },
+
+  renderLoopDetail(d, loop) {
+    const box = $("lp-detail");
+    box.hidden = !loop;
+    if (!loop) return box.replaceChildren();
+    const node = Object.fromEntries(d.nodes.map((n) => [n.id, n]));
+    const edge = Object.fromEntries(d.edges.map((e) => [e.from + ">" + e.to, e]));
+    const rows = loop.ring.map((id, i) => {
+      const to = loop.ring[(i + 1) % loop.ring.length], e = edge[id + ">" + to];
+      return el("tr", null,
+        el("td", null, node[id].label + " → " + node[to].label),
+        el("td", null, el("span", { class: "chip " + LP_STEP[e.state] }, e.state_label)),
+        el("td", null, e.note ? el("div", null, e.note) : null,
+          e.switch ? el("div", null, t("lp.switch", { p0: e.switch.key, p1: t(e.switch.value ? "lp.on" : "lp.off") })) : null,
+          ...e.code.map((c) => el("code", null, c))),
+        el("td", null, ago(node[id].age_s)));
+    });
+    box.replaceChildren(
+      el("h3", null, loop.name, el("span", { class: "chip " + LP_CLS[loop.status] }, loop.status_label),
+        el("button", { type: "button", "data-lp": "clear", onclick: () => { this.lpPick = ""; this.renderLoops(); } }, t("lp.clear"))),
+      el("p", null, loop.desc),
+      ...(loop.gap ? [el("p", { class: "lp-gap " + loop.status }, el("b", null, t(loop.status === "broken" ? "lp.gap" : "lp.note") + t("lp.colon")), loop.gap)] : []),
+      ...(loop.switch_unread ? [el("p", { class: "sub" }, t("lp.unread"))] : []),
+      el("table", { class: "lp-steps" },
+        el("thead", null, el("tr", null, ...["lp.from_to", "col.status", "lp.code", "lp.age"].map((k) => el("th", null, t(k))))),
+        el("tbody", null, ...rows)));
+  },
+
   renderDrivers() {
     const d = (this.pulse || {}).drivers || {};
     const item = (x) => el("div", { class: "drv", title: [x.reason, t("drv.raw", {p0: signedText(x.score)}),
@@ -4684,14 +4905,17 @@ const App = {
     this.current = m ? decodeURIComponent(m[1]) : null;
     this.newsOpen = location.hash === "#news";
     this.wfOpen = location.hash === "#workflows";
-    const view = this.newsOpen ? "news" : this.wfOpen ? "workflows" : "";
+    this.lpOpen = location.hash === "#loops";
+    const view = this.newsOpen ? "news" : this.wfOpen ? "workflows" : this.lpOpen ? "loops" : "";
     for (const b of $("nav").children) b.classList.toggle("on", b.dataset.view === view);
-    $("fleet-view").hidden = !!this.current || this.newsOpen || this.wfOpen;
+    $("fleet-view").hidden = !!this.current || this.newsOpen || this.wfOpen || this.lpOpen;
     $("detail-view").hidden = !this.current;
     $("news-view").hidden = !this.newsOpen;
     $("wf-view").hidden = !this.wfOpen;
+    $("lp-view").hidden = !this.lpOpen;
     if (this.newsOpen) this.refreshNews();
     else if (this.wfOpen) this.refreshWorkflows();
+    else if (this.lpOpen) this.refreshLoops();
     else if (this.current) {
       this.fitNext = true; this.ivInit = true;
       this.bars = []; this.markers = []; this.oldestDay = null; this.newestDay = null;
@@ -5466,6 +5690,8 @@ const App = {
       if (this.chips) this.renderChipsVerdict();
     } else if (this.wfOpen) {
       if (this.wf) this.renderWorkflows();
+    } else if (this.lpOpen) {
+      if (this.lp) this.renderLoops();
     } else if (this.current && this.detail) {
       this.renderDetail();
       if (this.chart) this.drawCharts(true);
@@ -5485,6 +5711,7 @@ const App = {
       this.refreshChipsTrend(false);
     }
     if (this.wfOpen) this.refreshWorkflows();
+    if (this.lpOpen) this.refreshLoops();
   },
 
   init() {
@@ -5570,6 +5797,7 @@ const App = {
     setInterval(() => { this.refreshPnl(); this.refreshFleetPnl(); }, 60000);
     setInterval(() => this.refreshNews(), 60000);
     setInterval(() => this.refreshWorkflows(), 30000);
+    setInterval(() => this.refreshLoops(), 30000);
     setInterval(() => this.renderUpdated(), 1000);
     setInterval(() => this.renderBalance(), 1000);
   },
