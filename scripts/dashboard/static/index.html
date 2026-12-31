@@ -474,6 +474,9 @@ details.pnl[open] > summary::before { content: "▾"; }
 #rb-orders td.why { white-space: normal; min-width: 160px; max-width: 320px; }
 .rb-foot { padding: 6px 14px 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .rb-note { padding: 6px 14px 0; font-size: 12px; color: var(--muted); }
+.rb-hold { padding: 8px 14px 0; font-size: 13px; }
+.rb-hold .rb-hold-title { font-weight: 700; margin-bottom: 4px; }
+.rb-hold .rb-hold-line { padding: 1px 0 1px 12px; }
 .rb-sum { padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
 .rb-range { padding: 6px 14px 0; font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rb-range select { margin-left: 4px; }
@@ -604,6 +607,7 @@ details.pnl[open] > summary::before { content: "▾"; }
     <details class="panel pnl" id="rb-box" hidden>
       <summary class="section-title"><span data-i18n="rb.title"></span>
         <span class="rb-head" id="rb-head"></span></summary>
+      <div class="rb-hold" id="rb-hold"></div>
       <div class="rb-range">
         <label><span data-i18n="rb.range"></span>
           <select id="rb-range">
@@ -942,6 +946,17 @@ const I18N = {
     "rb.unattributed": "未歸屬",
     "rb.bridge": "橋接 {p0}（帳戶淨額 {p1} − 策略列 {p2}）",
     "rb.bridge_day": "當日橋接 {p0}（帳戶淨額 {p1} − 策略列 {p2}）",
+    "rb.hold_now": "目前持有 Holdings now",
+    "rb.hold_none": "無 none",
+    "rb.hold_none_flat": "無 none · 帳戶 Account: 空手 flat",
+    "rb.side_long": "多 long",
+    "rb.side_short": "空 short",
+    "rb.hold_line": "{p0}  {p1} {p2}  自己進場 own entry {p3} @{p4}",
+    "rb.hold_line_bare": "{p0}  {p1} {p2}",
+    "rb.hold_account": "帳戶 Account: {p0} · 券商成本 broker cost @{p1}",
+    "rb.hold_account_flat": "帳戶 Account: 空手 flat",
+    "rb.bridge_gap": "時間差：帳戶在 {p0} 以 {p1} 重新開倉，{p2} 自己的進場是 {p3}。{p2} 出場後歸零。",
+    "rb.bridge_gap_flat": "時間差：帳戶空手，{p0} 仍持有自己的部位。出場後歸零。",
     "rb.day": "時段",
     "rb.trades": "筆數",
     "rb.wins": "勝",
@@ -1626,6 +1641,17 @@ const I18N = {
     "rb.unattributed": "Unattributed",
     "rb.bridge": "Bridge {p0} (account net {p1} − strategy rows {p2})",
     "rb.bridge_day": "Trading-day bridge {p0} (account net {p1} − strategy rows {p2})",
+    "rb.hold_now": "目前持有 Holdings now",
+    "rb.hold_none": "無 none",
+    "rb.hold_none_flat": "無 none · 帳戶 Account: 空手 flat",
+    "rb.side_long": "多 long",
+    "rb.side_short": "空 short",
+    "rb.hold_line": "{p0}  {p1} {p2}  自己進場 own entry {p3} @{p4}",
+    "rb.hold_line_bare": "{p0}  {p1} {p2}",
+    "rb.hold_account": "帳戶 Account: {p0} · 券商成本 broker cost @{p1}",
+    "rb.hold_account_flat": "帳戶 Account: 空手 flat",
+    "rb.bridge_gap": "Timing gap: the account reopened at {p0} at {p1} while {p2}'s own entry is {p3}; it returns to 0 when {p2} exits.",
+    "rb.bridge_gap_flat": "Timing gap: the account is flat while {p0} still holds its own position; it returns to 0 after that exit.",
     "rb.day": "Sessions",
     "rb.trades": "Trades",
     "rb.wins": "Wins",
@@ -3062,6 +3088,58 @@ function summarizeBookTrips(trips) {
     trips: rows.length,
   };
 }
+function bookSideLabel(side) {
+  return side === "SHORT" ? t("rb.side_short") : t("rb.side_long");
+}
+function bookHoldClock(stamp) {
+  const text = String(stamp || "");
+  return text.length >= 16 ? text.slice(11, 16) : text;
+}
+function bookHoldingsLines(book) {
+  const held = Array.isArray(book && book.open_sleeves) ? book.open_sleeves : [];
+  const net = Number(book && book.net_qty) || 0;
+  const avg = book && book.avg_entry;
+  const lines = [t("rb.hold_now")];
+  if (!held.length && !net) {
+    lines.push(t("rb.hold_none_flat"));
+    return lines;
+  }
+  if (!held.length) lines.push(t("rb.hold_none"));
+  for (const row of held) {
+    const name = row.strategy || row.sleeve || "";
+    const side = bookSideLabel(row.side);
+    const lots = String(row.lots || 0);
+    if (row.stale || row.entry_price == null || !row.entry_dt) {
+      lines.push(t("rb.hold_line_bare", {p0: name, p1: side, p2: lots}));
+    } else {
+      lines.push(t("rb.hold_line", {p0: name, p1: side, p2: lots,
+        p3: bookHoldClock(row.entry_dt), p4: fmtInt(row.entry_price)}));
+    }
+  }
+  if (!net) lines.push(t("rb.hold_account_flat"));
+  else lines.push(t("rb.hold_account", {
+    p0: bookSideLabel(net > 0 ? "LONG" : "SHORT") + " " + Math.abs(net),
+    p1: avg ? fmtInt(avg) : "—"}));
+  return lines;
+}
+function bookBridgeNote(book) {
+  const held = Array.isArray(book && book.open_sleeves) ? book.open_sleeves : [];
+  const bridge = book && book.bridge && book.bridge.session;
+  const gap = bridge ? Number(bridge.bridge_net) : 0;
+  if (!gap || !held.length) return "";
+  const names = held.map((row) => row.strategy || row.sleeve || "").filter(Boolean).join(" · ");
+  const own = held.map((row) => row.entry_price).filter((px) => px != null);
+  const net = Number(book.net_qty) || 0;
+  if (!net) return t("rb.bridge_gap_flat", {p0: names});
+  const orders = Array.isArray(book.orders) ? book.orders : [];
+  const reopen = orders.find((o) => Number(o.net_to) === net
+    && Math.abs(Number(o.net_to) || 0) > Math.abs(Number(o.net_from) || 0));
+  const when = bookHoldClock((reopen && reopen.time) || "");
+  const px = (reopen && reopen.price) || book.avg_entry;
+  if (!when || !px || !own.length) return "";
+  return t("rb.bridge_gap", {p0: when, p1: fmtInt(px), p2: names,
+    p3: own.map((n) => fmtInt(n)).join(" / ")});
+}
 
 const App = {
   fleet: null, lastOk: 0, current: null, detail: null, chart: null, candles: null,
@@ -3627,7 +3705,12 @@ const App = {
       tripsBody.replaceChildren();
       daysBody.replaceChildren();
       $("rb-more").hidden = true;
+      if ($("rb-hold")) $("rb-hold").replaceChildren();
       return;
+    }
+    if ($("rb-hold")) {
+      $("rb-hold").replaceChildren(...bookHoldingsLines(b).map((line, i) =>
+        el("div", { class: i ? "rb-hold-line" : "rb-hold-title" }, line)));
     }
     const all = b.period || {};
     head.replaceChildren(...[
@@ -3690,6 +3773,8 @@ const App = {
         p1: signedText(bridge.trading_day.account_net),
         p2: signedText(bridge.trading_day.strategy_net)})));
     }
+    const gapNote = bookBridgeNote(b);
+    if (gapNote) sumBits.push(el("span", { class: "sub" }, gapNote));
     $("rb-sum").replaceChildren(...sumBits.filter(Boolean));
     $("rb-legend").textContent = t("rb.legend");
     if (!allLedger.length) {

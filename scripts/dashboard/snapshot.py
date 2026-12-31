@@ -31,7 +31,7 @@ from scripts.monitor.common import (
 )
 from scripts.dashboard import fileio, real_pnl
 from scripts.dashboard.i18n import T
-from src.scorecard.book import trading_day_start
+from src.scorecard.book import sleeve_holding, trading_day_start
 from src.live.headless import (
     headless_marker_path, parse_headless_marker, process_create_time,
     stop_requested,
@@ -263,34 +263,19 @@ def read_decisions(bot_dir: str, n: int) -> list[dict]:
 
 def _position(broker: dict, point_value: int, last_close: int | None,
               view: SleeveView | None = None) -> dict | None:
-    size = _to_int(broker.get("position_size"))
-    side = str(broker.get("position_side") or "")
-    sim = _to_int(broker.get("entry_price"))
-    real = _to_int(broker.get("real_entry_price"))
-    entry_dt = broker.get("_entry_dt") or ""
-    source = "session"
-    if view is not None and "position" in view.stale:
-        # A coordinator sleeve whose session.json missed a fill or an
-        # exit (#432): side and size come from the book. The session's
-        # prices belong to another position, so the sim entry is unknown.
-        size = abs(view.position)
-        side = "LONG" if view.position > 0 else "SHORT"
-        sim, real, entry_dt, source = 0, 0, "", "book"
-    if size <= 0:
+    held = sleeve_holding(broker, view)
+    if held is None:
         return None
-    # A sleeve's session price is the fill attributed to it (#432). After
-    # netting, the book average can be another order's price, so it is
-    # used only when the session has no real price.
-    if real <= 0 and view is not None and view.real_entry:
-        real = view.real_entry
+    size, side = held["size"], held["side"]
+    sim, real = held["entry_price"], held["real_entry_price"]
     entry = real or sim
     unrealized = None
     if last_close and entry:
         sign = 1 if side.upper() == "LONG" else -1
         unrealized = (last_close - entry) * sign * size * point_value
     return {"side": side, "size": size, "entry_price": sim,
-            "real_entry_price": real, "entry_dt": entry_dt,
-            "unrealized": unrealized, "source": source}
+            "real_entry_price": real, "entry_dt": held["entry_dt"],
+            "unrealized": unrealized, "source": held["source"]}
 
 
 def _sleeve_detail(view: SleeveView | None, broker: dict, trades: list,

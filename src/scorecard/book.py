@@ -19,7 +19,7 @@ from src.market_data.kline_config import SYMBOL_CONFIG
 from src.portfolio.models import PortfolioRiskConfig
 from src.utils import fileio
 from src.utils.log_redact import scrub_ids
-from src.utils.sleeve_book import BookCache, _qty, _shown_avg
+from src.utils.sleeve_book import BookCache, _qty, _shown_avg, sleeve_view
 
 # Same fixed offset as the rest of the live stack (not zoneinfo).
 TZ_TPE = timezone(timedelta(hours=8))
@@ -1890,6 +1890,85 @@ def _sleeve_dirs(base_dir: str, state: dict, *, hooks=None) -> list[tuple[str, s
     return out
 
 
+def sleeve_holding(broker: dict, view=None) -> dict | None:
+    """Side, lots and entry fields using the dashboard ``_position`` rule.
+
+    Session ``real_entry_price``, else the book sleeve ``real_entry``,
+    else the sim ``entry_price``. A sleeve stale on position (#432,
+    ``"position" in view.stale``) takes side and lots from the book and
+    clears prices and time. Returns None when the sleeve is flat.
+    ``_position`` calls this and then adds unrealized P&L, so the two
+    readers cannot drift.
+    """
+    if not isinstance(broker, dict):
+        broker = {}
+    size = _to_int(broker.get("position_size"))
+    side = str(broker.get("position_side") or "")
+    sim = _to_int(broker.get("entry_price"))
+    real = _to_int(broker.get("real_entry_price"))
+    entry_dt = broker.get("_entry_dt") or ""
+    source = "session"
+    if view is not None and "position" in view.stale:
+        # A coordinator sleeve whose session.json missed a fill or an
+        # exit (#432): side and size come from the book. The session's
+        # prices belong to another position, so the sim entry is unknown.
+        size = abs(view.position)
+        side = "LONG" if view.position > 0 else "SHORT"
+        sim, real, entry_dt, source = 0, 0, "", "book"
+    if size <= 0:
+        return None
+    # A sleeve's session price is the fill attributed to it (#432). After
+    # netting, the book average can be another order's price, so it is
+    # used only when the session has no real price.
+    if real <= 0 and view is not None and view.real_entry:
+        real = view.real_entry
+    return {"side": side, "size": size, "entry_price": sim,
+            "real_entry_price": real, "entry_dt": entry_dt, "source": source}
+
+
+def open_sleeves(base_dir: str, state: dict, *, hooks=None, book=None) -> list[dict]:
+    """Real sleeves still holding, from the sessions ``leg_index`` reads.
+
+    Own entry time is the session broker ``_entry_dt`` (the bar stamp
+    stored when the sleeve filled), never the wall clock. A stale
+    position shows side and lots with no price and no time.
+    """
+    cache = book if isinstance(book, BookCache) else BookCache()
+    out: list[dict] = []
+    for path, sid, strategy in _sleeve_dirs(base_dir, state, hooks=hooks):
+        sess = _hook_read_session(hooks)(path)
+        if not strategy:
+            strategy = _hook_redact(hooks)(
+                _hook_strategy_label(hooks)(sess).strip())[:60]
+        broker = sess.get("broker") if isinstance(sess.get("broker"), dict) else {}
+        trades = broker.get("trades") if isinstance(broker.get("trades"), list) else []
+        view = sleeve_view(
+            path, book=cache,
+            session_side=broker.get("position_side"),
+            session_size=broker.get("position_size"),
+            session_saved_at=sess.get("saved_at"),
+            session_trades=len([t for t in trades if isinstance(t, dict)]),
+        )
+        if view is not None and view.mode != "auto":
+            continue
+        held = sleeve_holding(broker, view)
+        if held is None:
+            continue
+        stale = held["source"] == "book"
+        own = held["real_entry_price"] or held["entry_price"]
+        out.append({
+            "sleeve": sid,
+            "strategy": strategy,
+            "side": str(held["side"] or "").upper(),
+            "lots": held["size"],
+            "entry_price": None if stale or not own else own,
+            "entry_dt": "" if stale else str(held["entry_dt"] or ""),
+            "stale": stale,
+            "source": held["source"],
+        })
+    return out
+
+
 def _leg(bot_id, sid, strategy, action, side, real, sim, dt, *,
          estimated=False, open_=False) -> dict:
     real_i = _book_int(real)
@@ -2188,7 +2267,7 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None,
     if cached is None:
         cached = _build_full_book(
             now, base_dir, status, path, state, orders_path, day_start, sessions,
-            hooks=hooks)
+            hooks=hooks, book=book)
         if len(_full_book_cache) >= _FULL_BOOK_CACHE_CAP:
             _full_book_cache.clear()
         _full_book_cache[cache_key] = cached
@@ -2221,7 +2300,7 @@ def real_book(now: datetime, base_dir: str, *, book: BookCache | None = None,
 
 
 def _build_full_book(now, base_dir, status, path, state, orders_path, day_start,
-                     sessions, *, hooks=None) -> dict:
+                     sessions, *, hooks=None, book=None) -> dict:
     has_log = os.path.isfile(orders_path)
     orders = group_orders(read_orders(orders_path, hooks=hooks), hooks=hooks) if has_log else []
     skipped = skipped_order_lines(orders_path) if has_log else 0
@@ -2279,4 +2358,6 @@ def _build_full_book(now, base_dir, status, path, state, orders_path, day_start,
             "current_night": built["current_night"],
             "history": history,
             "revision": revision,
-            "mtime_ns": mtime_ns}
+            "mtime_ns": mtime_ns,
+            "open_sleeves": open_sleeves(
+                base_dir, state, hooks=hooks, book=book)}
