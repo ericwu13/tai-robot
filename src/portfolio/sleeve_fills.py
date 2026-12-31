@@ -243,6 +243,39 @@ def plan_order_legs(
     return legs, after_book
 
 
+def moves_between(brokers: dict[str, Any], before: LegBook, now: LegBook) -> list[dict[str, Any]]:
+    """Sleeve exits, then entries, between two leg books. Reads only.
+
+    Keyed by entry id, so an exit and a re-entry between two books are two
+    rows. ``price`` is the sleeve's simulated fill, 0 when not found.
+    ``booked`` is the ledger price of a same-side handoff (#555), else 0.
+    """
+    was, holds, _ = _leg_values(before, now)
+    exits: list[dict[str, Any]] = []
+    entries: list[dict[str, Any]] = []
+    for sid, broker in brokers.items():
+        old, new = before.entries.get(sid), now.entries.get(sid)
+        if old == new:
+            continue
+        l0, l1 = int(was.get(sid, 0)), int(holds.get(sid, 0))
+        if old is not None and l0:
+            trade = _closed_trade(broker, old)
+            exits.append({
+                "sleeve": sid, "action": "exit",
+                "side": "SELL" if l0 > 0 else "BUY", "qty": abs(l0),
+                "price": int(getattr(trade, "exit_price", 0) or 0),
+                "booked": int(getattr(trade, "exit_handoff_price", 0) or 0),
+            })
+        if new is not None and l1:
+            entries.append({
+                "sleeve": sid, "action": "entry",
+                "side": "BUY" if l1 > 0 else "SELL", "qty": abs(l1),
+                "price": int(getattr(broker, "entry_price", 0) or 0),
+                "booked": int(getattr(broker, "entry_handoff_price", 0) or 0),
+            })
+    return exits + entries
+
+
 def _open_matches(broker: Any, leg: SleeveLeg) -> bool:
     return open_entry_id(broker) == (leg.entry_bar_index, leg.entry_dt)
 
