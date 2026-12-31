@@ -348,17 +348,41 @@ def handoff_charge_flags(trade: dict) -> tuple[bool, bool]:
 
 
 def _classify_side_price(trade: dict, real_key: str, seq_key: str,
-                         marker_key: str, handoff_key: str) -> int:
-    """Master's recorded real price, or the ledger handoff price when marked.
+                         marker_key: str, handoff_key: str) -> tuple[int, str]:
+    """``(price, source)`` for one sleeve side.
 
-    Without a matching handoff marker this is exactly master's
-    ``real_*`` price, including a seq-tracked side whose seq is empty.
+    ``source`` is ``"handoff"`` only when the side has no order seq, the
+    persisted marker is ``handoff``, and the handoff price is > 0. Every
+    other side returns master's recorded ``real_*`` price with source
+    ``"real"``, including a seq-tracked side whose seq is empty. A
+    marker with a missing or 0 handoff price returns ``(0, "real")``,
+    matching master's classify price of 0 on that side.
     """
     seq = str(trade.get(seq_key) or "").strip()
     if not seq and _handoff_marked(trade.get(marker_key)):
         price = _int(trade.get(handoff_key))
-        return price if price > 0 else 0
-    return _int(trade.get(real_key))
+        if price > 0:
+            return price, "handoff"
+        return 0, "real"
+    return _int(trade.get(real_key)), "real"
+
+
+def side_price(trade: dict, action: str) -> tuple[int, str]:
+    """Public ``(price, source)`` for one closed sleeve side.
+
+    Shared by ``classify`` and scorecard reconcile so the handoff rule
+    exists once. ``action`` is ``"entry"`` or ``"exit"``.
+    """
+    act = str(action or "").strip().lower()
+    if act == "entry":
+        return _classify_side_price(
+            trade, "real_entry_price", "entry_order_seq",
+            "entry_handoff", "entry_handoff_price")
+    if act == "exit":
+        return _classify_side_price(
+            trade, "real_exit_price", "exit_order_seq",
+            "exit_handoff", "exit_handoff_price")
+    return 0, "real"
 
 
 def classify(trade: dict, point_value: int) -> dict:
@@ -367,12 +391,8 @@ def classify(trade: dict, point_value: int) -> dict:
     if not is_real_order(trade):
         return out
     sim_entry, sim_exit = _int(trade.get("entry_price")), _int(trade.get("exit_price"))
-    real_entry = _classify_side_price(
-        trade, "real_entry_price", "entry_order_seq",
-        "entry_handoff", "entry_handoff_price")
-    real_exit = _classify_side_price(
-        trade, "real_exit_price", "exit_order_seq",
-        "exit_handoff", "exit_handoff_price")
+    real_entry, _entry_source = side_price(trade, "entry")
+    real_exit, _exit_source = side_price(trade, "exit")
     if not real_entry and not real_exit:
         out.update(status="missing", reason="no recorded fill price")
         return out
