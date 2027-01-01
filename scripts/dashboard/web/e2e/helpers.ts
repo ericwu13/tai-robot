@@ -39,6 +39,21 @@ export const tooSmallToTap = (page: Page) =>
       .map((t) => `${t.textContent} ${t.getBoundingClientRect().height}`),
   );
 
+/** Every piece of text and of every tooltip, without spaces, case and signs
+    that only decorate. */
+export const pieces = (page: Page, root: string) =>
+  page.locator(root).evaluate((view) => {
+    const clean = (text: string) =>
+      text.replace(/[▶▼▲●■→⚠✕⏻◐✓❚・·,，、;；:：。.\s\ufe0f()（）|]/gu, "").toLowerCase();
+    const found: string[] = [];
+    for (const e of [view, ...view.querySelectorAll<HTMLElement>("*")] as HTMLElement[]) {
+      if (!e.checkVisibility() || e.closest(".plot, .chart, .cchart")) continue;
+      found.push(...(e.title ?? "").split(/\n|・| · /));
+      found.push([...e.childNodes].map((n) => (n.nodeType === 3 ? n.textContent : "")).join(""));
+    }
+    return { found: [...new Set(found.map(clean))].filter(Boolean), whole: clean(view.textContent!) };
+  });
+
 /** Whether anything in these canvases is drawn in exactly this `#rrggbb`. */
 export const hasColour = (page: Page, canvases: string, colour: string) =>
   page.locator(canvases).evaluateAll((all, colour) => {

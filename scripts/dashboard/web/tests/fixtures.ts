@@ -2,6 +2,8 @@ import { vi } from "vitest";
 import type {
   BarsWindow, Book, Bot, BotDetail, Candle, Fleet, PnlPoint, RealBook, RegimeDetail, Sum, Trade, Trip,
 } from "../src/api";
+import type { Edge, LoopNode, LoopsReply, StepState } from "../src/views/loops/api";
+import type { Workflow, WorkflowsReply } from "../src/views/workflows/api";
 import type { Article, Articles, Flows, FlowDay, NewsTrend, Pulse, Vote } from "../src/views/news/api";
 
 const sum = (over: Partial<Sum> = {}): Sum => ({
@@ -136,7 +138,80 @@ export const flows = (over: Partial<Extract<Flows, { available: true }>> = {}): 
   price: [], symbol: "TMF00", symbols: ["TMF00"], summary: null, sources: {}, ...over,
 });
 
+/** Four loops over one line of steps: broken, switched off where the setting
+    cannot be read, waiting for a person, and closed. */
+export function loops(over: Partial<LoopsReply> = {}): LoopsReply {
+  const node = (id: string, label: string, col: number, row: number, more: Partial<LoopNode> = {}): LoopNode => ({
+    id, label, col, row, kind: "data", age_s: null, ...more,
+  });
+  const edge = (from: string, to: string, state: StepState, more: Partial<Edge> = {}): Edge => ({
+    from, to, state, state_label: state, code: [], note: "", switch: null, route: [], ...more,
+  });
+  return {
+    nodes: [
+      node("articles", "Articles", 0, 0, { kind: "input" }),
+      node("score", "Score", 1, 0, { age_s: 12 }),
+      node("votes", "Votes", 2, 0),
+      node("guard", "Guard", 2, 1, { age_s: 3600 }),
+      node("halt", "Halt", 1, 1, { kind: "human" }),
+      node("check", "Check", 0, 1, { kind: "missing" }),
+    ],
+    edges: [
+      edge("articles", "score", "ok"),
+      edge("score", "votes", "ok", { code: ["src/news/vote.py::write"] }),
+      edge("votes", "guard", "ok", { route: [[2, 0], [2.5, 0], [2.5, 1], [2, 1]] }),
+      edge("guard", "votes", "ok"),
+      edge("guard", "halt", "human", { note: "A person clears it." }),
+      edge("halt", "score", "partial"),
+      edge("halt", "guard", "off", { switch: { key: "risk.throttle", value: null } }),
+      edge("guard", "check", "missing", { route: [[2, 1], [2, 1.6], [0, 1.6], [0, 1]] }),
+      edge("check", "score", "missing"),
+    ],
+    loops: [
+      {
+        id: "score", name: "News score", desc: "Scores become votes.", gap: "Nobody checks them.",
+        ring: ["score", "votes", "guard", "check"], status: "broken", status_label: "Broken",
+        switch_unread: false, blocks: [2, 3],
+      },
+      {
+        id: "throttle", name: "Throttle", desc: "Losses shrink the position.", gap: "",
+        ring: ["guard", "halt"], status: "off", status_label: "Switched off", switch_unread: true, blocks: [1],
+      },
+      {
+        id: "halt", name: "Trading halt", desc: "Orders stop until cleared.", gap: "Cleared by hand.",
+        ring: ["score", "votes", "guard", "halt"], status: "partial", status_label: "Partly closed",
+        switch_unread: false, blocks: [],
+      },
+      {
+        id: "position", name: "Position", desc: "Fills set the next order.", gap: "",
+        ring: ["votes", "guard"], status: "closed", status_label: "Closed", switch_unread: false, blocks: [],
+      },
+    ],
+    critical: [
+      { node: "score", loop: "score", status: "broken", status_label: "Broken", gap: "Never checked." },
+      { node: "halt", loop: "halt", status: "partial", status_label: "Partly closed", gap: "One alert only." },
+      { node: "guard", loop: "position", status: "closed", status_label: "Closed", gap: "" },
+    ],
+    records: [{ name: "AI usage", desc: "Model calls and their cost" }],
+    ...over,
+  };
+}
+
+export const workflow = (over: Partial<Workflow> = {}): Workflow => ({
+  id: "W3", name: "News scoring", schedule: "Every 30 minutes", desc: "Scores articles",
+  last_run: "2026-10-23T21:50:00+08:00", age_s: 600, next_due: "2026-10-23T22:30:00+08:00",
+  result: "3 articles", error: "", warning: "", note: "", host: "TRADER", runs_24h: 48, fails_24h: 0,
+  source: "runs", status: "ok", status_label: "OK", ...over,
+});
+
+export const workflows = (over: Partial<Extract<WorkflowsReply, { available: true }>> = {}): WorkflowsReply => ({
+  available: true, now: "2026-10-23T22:00:00+08:00", host: "TRADER", data_hosts: ["TRADER"],
+  foreign_host: false, all_stale: false, rows: [workflow()], ...over,
+});
+
 export interface Replies {
+  loops: LoopsReply;
+  workflows: WorkflowsReply;
   pulse: Pulse;
   articles: Articles | ((query: URLSearchParams) => Articles);
   trend: NewsTrend | ((query: URLSearchParams) => NewsTrend | Promise<NewsTrend>);
@@ -161,7 +236,7 @@ export function serve(over: Partial<Replies> = {}) {
   const calls: string[] = [];
   const replies: Replies = {
     fleet: fleet(), book: { available: false }, points: [], account: { status: "unavailable" },
-    pulse: pulse(), articles: articles(), trend: trend(), flows: { available: false },
+    loops: loops(), workflows: workflows(), pulse: pulse(), articles: articles(), trend: trend(), flows: { available: false },
     detail: null, bars: bars(), control: { ok: true, message: "done" }, down: [], ...over,
   };
   const sent: RequestInit[] = [];
@@ -177,6 +252,8 @@ export function serve(over: Partial<Replies> = {}) {
       : url.startsWith("/pnl-history/") ? replies.points
       : url.startsWith("/api/bot?") ? replies.detail
       : url.startsWith("/api/bars") ? (typeof replies.bars === "function" ? await replies.bars(query) : replies.bars)
+      : url.startsWith("/api/loops") ? replies.loops
+      : url.startsWith("/api/workflows") ? replies.workflows
       : url.startsWith("/api/news/pulse") ? replies.pulse
       : url.startsWith("/api/news/trend") ? await given(replies.trend, query)
       : url.startsWith("/api/news") ? given(replies.articles, query)

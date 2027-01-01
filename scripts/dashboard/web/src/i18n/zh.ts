@@ -264,8 +264,4 @@ export const zh: Strings = {
     body: "這個畫面載入失敗，dashboard 可能剛更新過。",
     reload: "重新整理",
   },
-  notYet: {
-    body: "這個畫面還沒搬過來。",
-    open: (name) => `到現有的 dashboard 看${name}`,
-  },
 };

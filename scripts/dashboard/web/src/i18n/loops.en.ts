@@ -1,0 +1,40 @@
+export const en = {
+  stale: "The latest reply failed. This is the one before.",
+  failed: "The loops could not be read. Trying again every 30 seconds.",
+  outputs: (n: number) => `${n} critical outputs, `,
+  failing: (n: number) => `${n} without a working loop`,
+  working: "all with a working loop",
+  rule: "Critical: if it is wrong, late or ignored, the bot sends a wrong order, misses a protective one, or keeps losing with nothing to stop it.",
+  stops: (steps: string[]) => `Stops at ${steps.join(", ")}`,
+  map: "Map of all loops",
+  hint: "Click a box or a line to see its loop",
+  critical: "critical output",
+  line: (step: string, state: string, loops: number) =>
+    `${step}: ${state}${loops > 1 ? ` (${loops})` : ""}`,
+  shared: (n: number) => `${n} loops share this step. Pick one to see its full path`,
+  nowhere: "An input only. It is not part of any loop",
+  also: (step: string) => `${step}: Also in`,
+  flow: {
+    ok: (steps: number) => `${steps} steps, and it returns to the start`,
+    waits: (steps: number, waits: number) =>
+      `${steps} steps, ${waits} of them by hand or only partly connected`,
+    stops: (step: number) => `Stops at step ${step} and never returns to the start`,
+  },
+  pause: "Pause animation",
+  play: "Play animation",
+  close: "Clear selection",
+  gap: "Where it breaks:",
+  note: "Note:",
+  unread: "portfolio.yaml cannot be read on this machine, so this counts as off",
+  step: "Step",
+  status: "Status",
+  code: "Code that writes and reads it",
+  age: "Data updated",
+  setting: (key: string, on: boolean) => `Setting ${key}: ${on ? "on" : "off"}`,
+  all: "All loops",
+  records: "Records with no loop, on purpose",
+  recordsNote: "Kept to be looked at. They do not affect trading, so they are not faults",
+  foot: "This map is kept by hand; tests check that the code it cites still exists. Data ages are file modification times.",
+};
+
+export type LoopsStrings = typeof en;

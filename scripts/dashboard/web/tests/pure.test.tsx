@@ -19,6 +19,11 @@ describe("parseRoute reads the hashes the current page uses", () => {
     ["#bot=", "bots"],
   ])("%s is %s", (hash, view) => expect(parseRoute(hash)).toEqual({ view }));
 
+  test("a link to a loop names it", () => {
+    expect(parseRoute("#loops=news_score")).toEqual({ view: "loops", loop: "news_score" });
+    expect(parseRoute("#loops=<b>")).toEqual({ view: "bots" });
+  });
+
   test("a bot id is decoded, and a broken escape does not throw", () => {
     expect(parseRoute("#bot=TMF00_%E6%B8%AC%E8%A9%A6")).toEqual({ view: "bot", id: "TMF00_測試" });
     expect(parseRoute("#bot=100%")).toEqual({ view: "bot", id: "100%" });
