@@ -1,4 +1,4 @@
-import type { MarketDay, PnlHistory, PnlPoint } from "../../api";
+import type { MarketDay, PnlHistory, PnlPoint } from "../api";
 
 /** One trading day on the chart. */
 export interface Day {
@@ -9,6 +9,8 @@ export interface Day {
   current: boolean;
   pnl: number;
   total: number;
+  /** Trades behind it; an account's day counts round trips instead. */
+  trades: number;
   /** Trips left out for want of a price. */
   missing: number;
   /** Trips with an estimated price: counted in the account's own net, left out
@@ -30,11 +32,19 @@ export const hasAccount = (points: PnlPoint[]) => points.some((p) => p.acct_pnl 
 
 function figures(p: PnlPoint, money: Money, account: boolean) {
   if (money === "sim")
-    return { pnl: p.sim_pnl, total: p.sim_cumulative, missing: 0, estimated: 0, known: true };
+    return {
+      pnl: p.sim_pnl,
+      total: p.sim_cumulative,
+      trades: p.trades,
+      missing: 0,
+      estimated: 0,
+      known: true,
+    };
   if (!account)
     return {
       pnl: p.real_pnl,
       total: p.real_cumulative,
+      trades: p.real,
       missing: p.missing,
       estimated: p.estimated,
       known: true,
@@ -43,6 +53,7 @@ function figures(p: PnlPoint, money: Money, account: boolean) {
   return {
     pnl: p.acct_pnl ?? 0,
     total: p.acct_cumulative ?? 0,
+    trades: p.acct_trips ?? 0,
     missing,
     estimated: p.acct_estimated ?? 0,
     known: !missing || !!p.acct_trips,
@@ -74,6 +85,7 @@ export function toDays({ points, market }: PnlHistory, money: Money): Day[] {
         current: m.is_current,
         pnl: 0,
         total: Number.NaN,
+        trades: 0,
         missing: 0,
         estimated: 0,
         known: true,

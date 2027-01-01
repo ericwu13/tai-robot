@@ -87,12 +87,11 @@ describe("App", () => {
   });
 
   test("a bot link keeps its bot", async () => {
-    serve();
+    const { calls } = serve();
     location.hash = "#bot=TMF00_%E6%B8%AC";
     render(<App />);
-    expect(screen.getByRole("link", { name: "See TMF00_測 on the current dashboard" }).getAttribute("href")).toBe(
-      "/legacy#bot=TMF00_%E6%B8%AC",
-    );
+    await vi.waitFor(() => expect(calls).toContain("/api/bot?id=TMF00_%E6%B8%AC&lang=en"));
+    expect(document.title).toBe("TMF00_測 | Bot monitor");
     expect(screen.getByRole("link", { current: "page" }).textContent).toBe("Bots");
   });
 

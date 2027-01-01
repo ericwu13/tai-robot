@@ -2,13 +2,12 @@ import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { Fleet, PnlHistory, RealBook } from "../../api";
 import { int, sessionName, shownSession, signed } from "../../app/format";
-import { useSetting } from "../../app/useSetting";
 import type { Poll } from "../../app/usePoll";
+import { useSetting } from "../../app/useSetting";
 import { Level } from "../../components/Level";
 import { Money, RollingMoney } from "../../components/Money";
+import { PnlChart } from "../../components/PnlChart";
 import { Seg } from "../../components/Seg";
-import { type Strings, useText } from "../../i18n";
-import { PnlChart } from "./PnlChart";
 import {
   clampView,
   fromPeak,
@@ -19,7 +18,8 @@ import {
   rangeView,
   toDays,
   type View,
-} from "./series";
+} from "../../components/series";
+import { type Strings, useText } from "../../i18n";
 
 interface Props {
   fleet: Fleet;

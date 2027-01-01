@@ -132,7 +132,7 @@ select:hover {
   color: var(--down);
 }
 
-.overview {
+.view {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
@@ -142,7 +142,8 @@ select:hover {
 .lead,
 .strip,
 .bots,
-.ledger {
+.ledger,
+.panel {
   background: var(--layer);
   border: 1px solid var(--edge);
   border-radius: var(--radius);
@@ -690,32 +691,32 @@ summary {
     padding: 4px 16px;
   }
 
-  .overview table,
-  .overview tbody {
+  .view table,
+  .view tbody {
     display: block;
   }
 
-  .overview thead {
+  .view thead {
     display: none;
   }
 
-  .overview tr {
+  .view tr {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px 12px;
     padding: 10px 16px 12px;
   }
 
-  .overview tr > * {
+  .view tr > * {
     padding: 0;
     text-align: left;
   }
 
-  .overview tr > :empty {
+  .view tr > :empty {
     display: none;
   }
 
-  .overview tr > .wide {
+  .view tr > .wide {
     grid-column: 1 / -1;
   }
 
@@ -725,24 +726,24 @@ summary {
   }
 
   /* A flat bot needs no position line. */
-  .overview tr > .flat {
+  .view tr > .flat {
     display: none;
   }
 
   /* Times need more room than prices do. */
-  .overview .trips tr {
+  .view .trips tr {
     grid-template-columns: 5fr 4fr 5fr 4fr;
   }
 
-  .overview .strategy {
+  .view .strategy {
     grid-column: span 3;
   }
 
-  .overview .days tr {
+  .view .days tr {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
-  .overview .move {
+  .view .move {
     grid-column: span 3;
   }
 

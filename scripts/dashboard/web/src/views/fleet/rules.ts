@@ -1,18 +1,10 @@
 import type { Book, Bot, Fleet, RealBook } from "../../api";
-import { lots, shortTime } from "../../app/format";
+import { isHealthy, isReal, maybeReal, staleReason } from "../../app/bots";
+import { shortTime } from "../../app/format";
 import type { Strings } from "../../i18n";
-
-/** Places broker orders: any mode except paper. */
-export const isReal = (mode: string) => !!mode && mode !== "paper";
-/** Not known to be paper. A bot that cannot be read may be a real one, so it
-    is never hidden with the paper bots. */
-export const maybeReal = (mode: string) => mode !== "paper";
 
 /** Worst first. */
 const STATES = ["HUNG", "CRASHED", "NO_HEARTBEAT", "LAGGING", "UNKNOWN", "RUNNING", "STOPPED"];
-export const isHealthy = (state: string) => state === "RUNNING" || state === "STOPPED";
-export const isAlive = (state: string) => state === "RUNNING" || state === "LAGGING";
-
 /** The table's rows: real money first, then whatever needs a look. */
 export function visibleBots(bots: Bot[], retired: boolean, realOnly: boolean) {
   const kept = bots.filter((b) => retired || b.active);
@@ -39,19 +31,6 @@ export function total<T>(rows: T[], of: (row: T) => number | null): number | nul
     sum += value;
   }
   return sum;
-}
-
-/** Why a sleeve's saved session is not trusted. */
-export function staleReason(text: Strings, { sleeve }: Bot): string {
-  if (!sleeve) return "";
-  const { stale } = text;
-  return [
-    sleeve.stale.includes("position") &&
-      stale.position(lots(text, sleeve.session_position), lots(text, sleeve.book_position)),
-    sleeve.stale.includes("trades") && stale.trades(sleeve.session_trades, sleeve.book_trades),
-  ]
-    .filter(Boolean)
-    .join("; ");
 }
 
 export interface Issue {

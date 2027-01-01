@@ -1,14 +1,15 @@
 import { useCallback } from "preact/hooks";
 import { type Book, type BookRange, type Fleet, getPnlHistory } from "../../api";
+import { isReal } from "../../app/bots";
 import { hashOf } from "../../app/route";
 import { type Poll, usePoll } from "../../app/usePoll";
 import { useSwitch } from "../../app/useSetting";
+import { hasReal } from "../../components/series";
 import { useText } from "../../i18n";
 import { Bots } from "./Bots";
 import { Lead } from "./Lead";
 import { Ledger } from "./Ledger";
-import { findIssues, type Issue, isReal } from "./rules";
-import { hasReal } from "./series";
+import { findIssues, type Issue } from "./rules";
 import { Strip } from "./Strip";
 
 interface Props {
@@ -44,7 +45,7 @@ export function Overview({ fleet, book, range, onRange, paper, onPaper }: Props)
   const money = paper || !anyReal ? "sim" : "real";
   const issues = findIssues(text, fleet, book.data, book.failed);
   return (
-    <div class="overview">
+    <div class="view">
       {issues.length > 0 && <Issues issues={issues} />}
       <Lead
         fleet={fleet}

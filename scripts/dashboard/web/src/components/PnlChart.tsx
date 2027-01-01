@@ -1,14 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { MarketDay } from "../../api";
-import { dayName, dayOpened, int, monthDay, signed } from "../../app/format";
-import { Money } from "../../components/Money";
-import { useText } from "../../i18n";
+import type { MarketDay } from "../api";
+import { dayName, dayOpened, int, monthDay, signed } from "../app/format";
+import { useText } from "../i18n";
+import { Money } from "./Money";
 import { clampView, type Day, ticks, type View, zoomView } from "./series";
 
 interface Props {
   days: Day[];
   view: View;
-  onView: (view: View) => void;
+  /** Left out where the chart neither zooms nor pans. */
+  onView?: (view: View) => void;
+  /** The same days in the other money, as a second total. */
+  other?: { label: string; days: Day[] };
+  /** A day was clicked, or chosen with Enter. */
+  onPick?: (day: Day) => void;
+  /** The day chosen, by its `night`. */
+  picked?: string | null;
   /** Paper money, which has no costs taken off. */
   sim: boolean;
   /** The real figures are the account's own net. */
@@ -47,9 +54,10 @@ function candle(x: number, half: number, m: MarketDay, y: (price: number) => num
  * One column per trading day over the running total, on one time axis.
  * The crosshair sticks to the nearest day; the headings read that day out.
  * Mouse: wheel zooms, drag pans. Touch: one finger reads, two zoom and pan.
- * Keyboard: arrows, Home, End.
+ * Keyboard: arrows, Home, End; Enter picks a day where days can be picked.
  */
-export function PnlChart({ days, view, onView, sim, account, symbol, now }: Props) {
+export function PnlChart(props: Props) {
+  const { days, view, onView, other, onPick, picked, sim, account, symbol, now } = props;
   const text = useText();
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -72,7 +80,8 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
   const last = Math.min(days.length - 1, Math.floor(view.to));
   const shown = days.slice(first, last + 1);
   const perDay = scale([0, ...shown.map((d) => d.pnl)], HEAD, dayHeight);
-  const total = scale(shown.map((d) => d.total), totalTop, totalHeight);
+  const totals = [...shown, ...(other?.days.slice(first, last + 1) ?? [])];
+  const total = scale(totals.map((d) => d.total), totalTop, totalHeight);
   const candles = symbol ? shown.flatMap((d) => d.market ?? []) : [];
   const price = candles.length
     ? scale(candles.flatMap((m) => [m.low, m.high]), totalTop, totalHeight)
@@ -95,7 +104,7 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
   live.current = view;
   const move = (next: View) => {
     const { from, to } = clampView(next, days.length);
-    if (from === live.current.from && to === live.current.to) return;
+    if (!onView || (from === live.current.from && to === live.current.to)) return;
     live.current = { from, to };
     onView(live.current);
   };
@@ -141,6 +150,10 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
   const release = (e: PointerEvent) => held.current.delete(e.pointerId);
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (onPick && hovered >= 0 && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      return onPick(day);
+    }
     const at = hovered < 0 ? days.length : hovered;
     const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: days.length - 1 }[e.key];
     if (to === undefined) return;
@@ -161,6 +174,9 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
   const leftOut = day.missing + day.estimated - guessed;
   const name = (d: Day) => dayName(text, d.night, d.day, now);
   const every = Math.ceil((phone ? 52 : 64) / step);
+  const line = (of: Day[]) => of.map((d, i) => `${x(i)},${total.y(d.total)}`).join(" ");
+  const chosen = picked ? days.findIndex((d) => d.night === picked) : -1;
+  const beside = other?.days[hovered < 0 ? days.length - 1 : hovered];
   return (
     <div
       class="pnl-chart"
@@ -182,6 +198,7 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
       }}
       onPointerMove={onPointerMove}
       onPointerUp={release}
+      onClick={() => cursor !== null && onPick?.(day)}
       onPointerCancel={release}
       onPointerLeave={(e) => e.pointerType === "mouse" && setRead(null)}
     >
@@ -192,6 +209,7 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
           <>
             <b>{name(day)}</b>
             <Money value={day.known ? day.pnl : null} />
+            {onPick && day.trades > 0 && <span>({day.trades})</span>}
             {leftOut > 0 && <span class="warn">{text.excluded(leftOut)}</span>}
             {guessed > 0 && <span class="warn">{text.estimates(guessed)}</span>}
           </>
@@ -200,6 +218,11 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
       <p class="chart-head" style={{ top: `${HEAD + dayHeight}px` }}>
         <span>{text.pnl.total}</span>
         <Money value={day.total} />
+        {beside && (
+          <span class="other">
+            {other!.label} <Money value={beside.total} />
+          </span>
+        )}
         {symbol && day.market && (
           <span class="market-read">
             {symbol} {int(day.market.close)}{" "}
@@ -215,6 +238,15 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
           <clipPath id="running-total">
             <rect x={left} y={totalTop} width={right - left} height={totalHeight} />
           </clipPath>
+          {chosen >= 0 && (
+            <rect
+              class="picked"
+              x={x(chosen) - Math.max(bar, 8) / 2 - 2}
+              y={HEAD}
+              width={Math.max(bar, 8) + 4}
+              height={bottom - HEAD}
+            />
+          )}
           {[...perDay.marks, ...total.marks].map((mark) => (
             <g key={mark.y}>
               <line class={mark.v ? "grid" : "zero"} x1={left} x2={right} y1={mark.y} y2={mark.y} />
@@ -252,10 +284,8 @@ export function PnlChart({ days, view, onView, sim, account, symbol, now }: Prop
                     />
                   ),
               )}
-            <polyline
-              class="total"
-              points={days.map((d, i) => `${x(i)},${total.y(d.total)}`).join(" ")}
-            />
+            {other && <polyline class="total other" points={line(other.days)} />}
+            <polyline class="total" points={line(days)} />
           </g>
           {shown.map((d, i) => {
             const at = x(first + i);

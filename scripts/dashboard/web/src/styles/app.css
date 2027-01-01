@@ -254,12 +254,17 @@ footer {
   border-radius: var(--radius);
 }
 
+.toast[data-bad] {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
 .toast:empty {
   visibility: hidden;
 }
 
 /* Not wide enough for one line: the state and the switches get their own. */
-@media (max-width: 1080px) {
+@media (max-width: 1120px) {
   header {
     flex-wrap: wrap;
     gap: 4px 20px;

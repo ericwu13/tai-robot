@@ -1,11 +1,13 @@
 import type { Bot, Fleet, RealBook } from "../../api";
+import { maybeReal } from "../../app/bots";
 import { ago, int, shownSession, signed } from "../../app/format";
 import { hashOf } from "../../app/route";
+import { LossChip, RegimeName, StaleChip, StateChip } from "../../components/chips";
 import { Level } from "../../components/Level";
 import { Money } from "../../components/Money";
+import type { Money as MoneyKind } from "../../components/series";
 import { useText } from "../../i18n";
-import { isAlive, maybeReal, staleReason, total, visibleBots } from "./rules";
-import type { Money as MoneyKind } from "./series";
+import { total, visibleBots } from "./rules";
 
 interface Props {
   fleet: Fleet;
@@ -228,7 +230,7 @@ function RealTotal({ real }: Pick<Bot, "real">) {
 function Name({ bot, open }: { bot: Bot; open: string }) {
   const text = useText();
   const { bots: say } = text;
-  const { loss, sleeve, pending, regime } = bot;
+  const { loss, pending, regime } = bot;
   const state = text.states[bot.state] ?? bot.state;
   const seen =
     bot.heartbeat_age_s !== null
@@ -237,7 +239,6 @@ function Name({ bot, open }: { bot: Bot; open: string }) {
         ? say.lastActivity(ago(text, bot.last_activity_age_s))
         : "—";
   const running = bot.state === "RUNNING";
-  const tone = bot.state === "STOPPED" ? "off" : isAlive(bot.state) ? "warn" : "bad";
   return (
     <>
       <div class="name">
@@ -249,32 +250,13 @@ function Name({ bot, open }: { bot: Bot; open: string }) {
         </a>
         {!running && (
           <>
-            <span class="chip" data-tone={tone}>
-              {state}
-            </span>
+            <StateChip state={bot.state} />
             <small>{seen}</small>
           </>
         )}
         {bot.trading_mode === "semi_auto" && <span class="chip">{text.modes.semi_auto}</span>}
-        {bot.session_stale && sleeve && (
-          <span
-            class="chip"
-            data-tone="warn"
-            title={
-              text.stale.tip(staleReason(text, bot), sleeve.book_updated_at || "—") +
-              (sleeve.added_trades && !sleeve.added_session
-                ? text.stale.missing(sleeve.added_trades)
-                : "")
-            }
-          >
-            {text.stale.label}
-          </span>
-        )}
-        {loss?.paused && (
-          <span class="chip" data-tone="bad" title={loss.title}>
-            {loss.badge}
-          </span>
-        )}
+        <StaleChip bot={bot} />
+        <LossChip loss={loss} />
         {pending?.stop ? (
           <span class="warn">{say.stopping}</span>
         ) : (
@@ -293,15 +275,7 @@ function Name({ bot, open }: { bot: Bot; open: string }) {
       {regime && (
         <small class="regime">
           {text.regime.label}
-          <span
-            class={
-              { "trending-up": "up", "trending-down": "down", transitional: "warn" }[
-                regime.effective
-              ]
-            }
-          >
-            {text.regime.names[regime.effective] ?? (regime.effective || text.regime.unknown)}
-          </span>
+          <RegimeName regime={regime.effective} />
           <span>{text.regime.legs[regime.active_leg] ?? (regime.active_leg || text.flat)}</span>
           {regime.pause && (
             <span
