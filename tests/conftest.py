@@ -1,6 +1,8 @@
 """Shared test fixtures."""
 
+import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,81 @@ import pytest
 project_root = Path(__file__).resolve().parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
+
+# Asia/Taipei, no DST. Used when TAI_TEST_NOW has no offset.
+_TZ_TPE = timezone(timedelta(hours=8))
+_REAL_CLOCK_MARKER = "real_clock"
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_clock: this test needs the real wall clock; "
+        "the TAI_TEST_NOW travel fixture leaves it unfrozen",
+    )
+
+
+def _parse_tai_test_now(raw: str) -> datetime:
+    """Parse TAI_TEST_NOW as an aware Asia/Taipei instant.
+
+    Accepts ISO-8601 with offset (``2026-12-31T14:59:00+08:00``) or a
+    naive stamp (``2026-12-31 14:59:00`` / ``2026-12-31T14:59:00``),
+    which is read as Taipei wall time.
+    """
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise pytest.UsageError(
+            f"TAI_TEST_NOW={raw!r} is not an ISO-8601 datetime"
+        ) from exc
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=_TZ_TPE)
+    return stamp.astimezone(_TZ_TPE)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _tai_test_now_clock():
+    """Session clock destination from ``TAI_TEST_NOW``.
+
+    Unset or empty: yield None and leave the real clock alone (today's
+    unfrozen run). Set: yield the aware Taipei instant. Travel itself is
+    applied per test so ``tick=True`` still starts every test at that
+    instant; a suite-long tick from 14:59 would otherwise cross 15:00.
+    """
+    raw = os.environ.get("TAI_TEST_NOW", "").strip()
+    if not raw:
+        yield None
+        return
+    yield _parse_tai_test_now(raw)
+
+
+@pytest.fixture(autouse=True)
+def _tai_test_now_travel(_tai_test_now_clock, request):
+    """Start the clock at the session instant and let it tick.
+
+    Tests marked ``real_clock`` keep the real wall clock. Existing tests
+    that patch ``datetime`` on a module still win: they replace the name
+    the production code looks up, independent of time-machine.
+    """
+    dest = _tai_test_now_clock
+    if dest is None or request.node.get_closest_marker(_REAL_CLOCK_MARKER):
+        yield
+        return
+    try:
+        import time_machine
+    except ImportError as exc:
+        raise pytest.UsageError(
+            "TAI_TEST_NOW is set but the time-machine package is not installed"
+        ) from exc
+    traveller = time_machine.travel(dest, tick=True)
+    traveller.start()
+    try:
+        yield
+    finally:
+        traveller.stop()
 
 
 @pytest.fixture(autouse=True)
