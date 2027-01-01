@@ -11,7 +11,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-import time_machine
+
+try:
+    import time_machine
+except ImportError:  # master's CI image does not install it yet (#596).
+    time_machine = None
 
 from scripts.run_portfolio import (
     bind_portfolio_order_notices,
@@ -253,6 +257,8 @@ def frozen_clock(request):
     if instant is None:
         yield "unfrozen"
         return
+    if time_machine is None:
+        pytest.skip("time_machine is not installed")
     with time_machine.travel(instant, tick=True):
         yield instant.strftime("%H:%M")
 
