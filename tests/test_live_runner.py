@@ -874,6 +874,26 @@ class TestCheckTickExit:
         assert len(csv_closes) == 1
         assert csv_closes[0]["bar_dt"] == "2026-12-31 13:20"
 
+    def test_tick_exit_aware_utc_tick_stamps_naive_taipei(self, tmp_path):
+        """An aware non-TPE tick_dt converts to naive Taipei, not UTC.
+
+        ``2026-12-31T16:00:01+00:00`` is ``2027-01-01 00:00:01`` in Taipei.
+        Dropping tzinfo, or converting to UTC, would stamp the wrong clock.
+        """
+        runner = self._make_runner_with_position(
+            tmp_path, tp_price=22600, sl_price=22450)
+        rows = []
+        runner.on("on_decision", lambda d: rows.append(d))
+
+        result = runner.check_tick_exit(22440, "2026-12-31T16:00:01+00:00")
+
+        assert result is not None
+        closes = [d for d in rows if d["action"] == "TRADE_CLOSE"]
+        assert len(closes) == 1
+        stamped = closes[0]["bar_dt"]
+        assert stamped == datetime(2027, 1, 1, 0, 0, 1)
+        assert stamped.tzinfo is None
+
     @pytest.mark.parametrize("side", ["LONG", "SHORT"])
     @pytest.mark.parametrize("tick_dt,call", [
         ("omitted", "omitted"),
