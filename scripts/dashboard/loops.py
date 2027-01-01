@@ -262,12 +262,11 @@ EDGES: dict[tuple[str, str], Edge] = {
 
 EDGES.update({
     ("orders", "sizing"): Edge(
-        "partial",
         code=("scripts/run_portfolio.py::bind_portfolio_rejection",
               f"{_COORD}.note_order_rejected"),
-        note=("進場單送出後完全沒成交就被退回時，不會發通知；下一根 K 棒會再送一次，沒有次數上限。",
-              "When an accepted entry is later rejected with nothing filled, no notice goes out. The next "
-              "bar sends it again, with no limit."),
+        note=("進場單被退回且一口都沒成交時，通知一次，並把該策略的模擬倉平掉；策略自己回到空手、再出現新的進場訊號之前，不會再送。",
+              "An entry rejected with nothing filled posts one notice and flattens that sleeve's sim. "
+              "It sends again only after the strategy itself goes flat and then gives a new entry signal."),
         route=((4, 2), (4, 1.62), (2.2, 1.62), (2.2, 2))),
     ("guard", "halt"): Edge(
         code=(f"{_GUARD}.on_position_unknown", f"{_COORD}._flush_halt_alert"),
@@ -371,9 +370,7 @@ LOOPS: tuple[Loop, ...] = (
     Loop("order_result", ("委託結果", "Order result"),
          ("成交、退單或逾時的結果，決定下一張單。",
           "A fill, a reject or a timeout decides the next order."),
-         ("orders", "sizing", "guard"),
-         gap=("成交和出場退單都有處理；進場退單沒有通知，也沒有重送上限。",
-              "Fills and rejected exits are handled. A rejected entry sends no notice and has no resend limit.")),
+         ("orders", "sizing", "guard")),
     Loop("halt", ("停止交易", "Trading halt"),
          ("部位無法確認時停止送單，等人檢查後解除。",
           "Orders stop when the position cannot be confirmed, until a person clears it."),
@@ -409,8 +406,7 @@ CRITICAL: dict[str, Critical] = {
     "dd": Critical("dd_throttle", (
         "虧損再深也不會縮小部位，頁面和通知也看不到。",
         "A deeper loss does not shrink the position, and no page or alert shows it.")),
-    "orders": Critical("order_result", (
-        "進場單送出後被退回，沒有通知，也會一直重送。", "An entry rejected after it was accepted sends no notice and is sent again.")),
+    "orders": Critical("order_result"),
     "halt": Critical("halt", (
         "只提醒一次；停止期間部位沒有停損。", "One alert only; an open position has no stop while halted.")),
     "liveness": Critical("liveness", (

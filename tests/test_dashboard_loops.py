@@ -127,7 +127,7 @@ def test_status_without_a_portfolio_file(install):
         "inv_vol": "off", "dd_throttle": "off",
         "news_score": "broken", "scorecard": "broken", "regime_params": "broken",
         "broker_check": "broken", "risk_off": "broken",
-        "order_result": "partial", "halt": "partial", "liveness": "partial",
+        "order_result": "closed", "halt": "partial", "liveness": "partial",
     }
     assert rows["inv_vol"]["switch_unread"] is True
 
