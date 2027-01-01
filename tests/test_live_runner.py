@@ -3,7 +3,7 @@
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from src.market_data.models import Bar
 from src.market_data.data_store import DataStore
@@ -796,6 +796,38 @@ class TestCheckTickExit:
         assert actions.count("TRADE_CLOSE") == 1, f"Ghost TRADE_CLOSE: {actions}"
         assert "ENTRY_FILL" in actions, f"Strategy didn't re-enter: {actions}"
         assert runner.broker.position_size == 1
+
+    def test_tick_exit_trade_close_stamps_tick_time_not_wall_clock(self, tmp_path):
+        """#597: TRADE_CLOSE bar_dt is the tick time, not the wall clock.
+
+        Clock frozen at 15:01 TPE; the tick that hits the stop is 13:20.
+        On master the decision row carried 15:01.
+        """
+        import time_machine
+
+        runner = self._make_runner_with_position(
+            tmp_path, tp_price=22600, sl_price=22450)
+        rows = []
+        runner.on("on_decision", lambda d: rows.append(d))
+
+        clock = datetime(2026, 12, 31, 15, 1, tzinfo=timezone(timedelta(hours=8)))
+        tick_dt = "2026-12-31 13:20:00"
+        with time_machine.travel(clock, tick=False):
+            result = runner.check_tick_exit(22440, tick_dt)
+
+        assert result is not None
+        closes = [d for d in rows if d["action"] == "TRADE_CLOSE"]
+        assert len(closes) == 1
+        stamped = closes[0]["bar_dt"]
+        assert stamped == datetime(2026, 12, 31, 13, 20, 0)
+        assert stamped.tzinfo is None
+        # decisions.csv bar_dt is minute precision of the same stamp.
+        import csv
+        with open(tmp_path / "decisions.csv", encoding="utf-8") as fh:
+            csv_rows = list(csv.DictReader(fh))
+        csv_closes = [r for r in csv_rows if r["action"] == "TRADE_CLOSE"]
+        assert len(csv_closes) == 1
+        assert csv_closes[0]["bar_dt"] == "2026-12-31 13:20"
 
 
 # ── Regression: issue #44 — 1-min strategy and chart lag ──

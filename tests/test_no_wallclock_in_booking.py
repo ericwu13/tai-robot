@@ -7,10 +7,9 @@ and ``date.today``, including import aliases.
 
 Allowlist keys are ``(relative path, enclosing function qualname, call
 text)`` so an unrelated line shift does not break the list. A new call
-fails with the file:line and how to allowlist it. Sites that stamp trade
-or fill times stay listed with status ``pending-fix (unfiled)`` and
-are printed rather than failed. A second test rejects stale allowlist
-entries.
+fails with the file:line and how to allowlist it. A site listed with
+status ``pending-fix (unfiled)`` is printed rather than failed. A
+second test rejects stale allowlist entries.
 """
 
 from __future__ import annotations
@@ -35,20 +34,9 @@ ALLOWLIST: dict[tuple[str, str, str], dict[str, str]] = {
     ): {"reason": "heartbeat: process started_at stamp"},
     (
         "src/live/live_runner.py",
-        "LiveRunner.check_tick_exit",
-        "datetime.now(_TZ_TAIPEI)",
-    ): {
-        "reason": "TRADE_CLOSE log_bar dt stamps the wall clock",
-        "status": "pending-fix (unfiled)",
-    },
-    (
-        "src/live/live_runner.py",
         "LiveRunner._process_aggregated_bar",
         "datetime.now(_TZ_TAIPEI)",
-    ): {
-        "reason": "GUI fill_dt stamps entry/exit from the wall clock when now is omitted",
-        "status": "pending-fix (unfiled)",
-    },
+    ): {"reason": "GUI live only; headless passes now"},
     (
         "src/live/live_runner.py",
         "LiveRunner._entry_fill_price",

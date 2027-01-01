@@ -1488,9 +1488,17 @@ class LiveRunner:
                 # _check_for_trade_close cannot log this close again.
                 last_trade = self.broker.trades[-1]
                 self._claim_trade_close_log(last_trade)
-                # Create a minimal bar for logging (use TWT time)
+                # Create a minimal bar for logging. Stamp it with the tick
+                # that triggered the exit (naive Taipei, as other decision
+                # rows). Convert when tick_dt is tz-aware. No wall clock.
+                if isinstance(tick_dt, datetime):
+                    log_dt = tick_dt
+                else:
+                    log_dt = datetime.fromisoformat(str(tick_dt))
+                if log_dt.tzinfo is not None:
+                    log_dt = log_dt.astimezone(_TZ_TAIPEI).replace(tzinfo=None)
                 log_bar = Bar(symbol=self.symbol,
-                              dt=datetime.now(_TZ_TAIPEI).replace(tzinfo=None),
+                              dt=log_dt,
                               open=price, high=price, low=price, close=price,
                               volume=0, interval=0)
                 self._log_decision(
