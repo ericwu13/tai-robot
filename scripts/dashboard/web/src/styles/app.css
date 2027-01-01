@@ -6,64 +6,345 @@
 
 body {
   margin: 0;
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-  padding: 16px;
   background: var(--ground);
   color: var(--ink);
-  font: 400 1rem / 1.6 var(--font);
-}
-
-.num {
+  font: 400 0.9375rem / 1.55 var(--font);
   font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.notice {
-  width: min(30rem, 100vw - 32px);
-  padding: 32px;
-  background: var(--layer);
-  border: 1px solid var(--edge);
-  border-radius: 10px;
-}
-
-.notice h1 {
-  margin: 0 0 24px;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--ink-soft);
-}
-
-.notice p {
+h1,
+h2,
+p {
   margin: 0;
-  color: var(--ink-soft);
 }
 
-.notice .lead {
-  margin-bottom: 8px;
-  font-size: 1.375rem;
-  line-height: 1.35;
-  color: var(--ink);
-  text-wrap: balance;
+/* Read out, not shown. */
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.action {
-  display: block;
-  margin: 28px 0 20px;
-  padding: 12px 16px;
-  border-radius: 6px;
-  background: var(--action);
-  color: var(--on-action);
+:focus-visible,
+.seg label:has(:focus-visible) {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+#app {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+
+/* Header */
+
+header {
+  --gutter: max(24px, (100vw - var(--page)) / 2);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-height: 56px;
+  padding: 0 var(--gutter);
+  background: var(--layer);
+  border-bottom: 1px solid var(--edge);
+}
+
+h1 {
+  font-size: 1rem;
   font-weight: 600;
-  text-align: center;
+  white-space: nowrap;
+}
+
+nav {
+  display: flex;
+  margin-right: auto;
+}
+
+nav a,
+.seg label {
+  position: relative;
+  z-index: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+nav a {
+  padding: 5px 14px;
+  border-radius: var(--radius);
   text-decoration: none;
 }
 
-.action:focus-visible {
-  outline: 2px solid var(--action);
-  outline-offset: 3px;
+nav a:hover,
+.seg label:hover,
+[data-on] {
+  color: var(--ink);
 }
 
-.notice .server {
-  font-size: 0.875rem;
+nav [data-on]::before,
+.seg [data-on]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: inherit;
+}
+
+.market,
+.updated,
+.differ {
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.market::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--ink-soft);
+}
+
+.market[data-tone="ok"]::before {
+  background: var(--action);
+}
+
+.market[data-tone="warn"],
+.differ,
+.updated[data-stale],
+[data-differ] {
+  color: var(--warn);
+}
+
+.market[data-tone="warn"]::before {
+  background: var(--warn);
+}
+
+.updated {
+  min-width: 4.5em;
+  color: var(--ink-soft);
+  text-align: right;
+}
+
+.settings {
+  display: flex;
+  gap: 8px;
+}
+
+.seg {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  font-size: var(--small);
+}
+
+.seg label {
+  min-width: 34px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+
+.seg svg {
+  width: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* How far the open session has run, along the header's lower edge. */
+.session {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--action);
+  transform-origin: 0 50%;
+}
+
+/* Content */
+
+main {
+  width: 100%;
+  max-width: calc(var(--page) + 48px);
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.banner {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  background: var(--layer);
+  border: 1px solid var(--bad);
+  border-radius: var(--radius);
+  color: var(--bad);
+}
+
+.not-yet {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 8px;
+  min-height: 320px;
+  padding: 32px;
+  background: var(--layer);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+}
+
+.not-yet h2 {
+  font-size: var(--large);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.not-yet p {
+  color: var(--ink-soft);
+}
+
+.action {
+  margin-top: 16px;
+  padding: 11px 16px;
+  border-radius: var(--radius);
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 12px;
+  width: 100%;
+  max-width: calc(var(--page) + 48px);
+  margin: 0 auto;
+  padding: 0 24px 20px;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.toast {
+  position: fixed;
+  inset: auto 24px 24px auto;
+  padding: 10px 16px;
+  background: var(--raised);
+  border: 1px solid var(--edge-strong);
+  border-radius: var(--radius);
+}
+
+.toast:empty {
+  visibility: hidden;
+}
+
+/* Phone: the views move to the thumb, the header keeps the state. */
+@media (max-width: 760px) {
+  #app {
+    padding-bottom: calc(57px + env(safe-area-inset-bottom));
+  }
+
+  header {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 0 12px;
+    padding: 6px 16px 10px;
+  }
+
+  .settings {
+    grid-area: 1 / 2 / auto / -1;
+    justify-self: end;
+    gap: 0;
+  }
+
+  .seg label {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .seg {
+    padding: 0;
+    border: 0;
+  }
+
+  /* The mark is smaller than the area that takes the tap. */
+  .seg [data-on]::before {
+    inset: 6px 2px;
+  }
+
+  .market {
+    grid-area: 2 / 1 / auto / 3;
+    white-space: normal;
+  }
+
+  .updated {
+    grid-area: 2 / 3;
+  }
+
+  .differ {
+    grid-area: 3 / 1 / auto / -1;
+  }
+
+  nav {
+    position: fixed;
+    inset: auto 0 0;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    margin: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--layer);
+    border-top: 1px solid var(--edge);
+  }
+
+  nav a {
+    height: 56px;
+    padding: 0 4px;
+    border-radius: 0;
+    font-size: var(--small);
+  }
+
+  /* The same sliding mark, as a line on the bar's upper edge. */
+  nav [data-on]::before {
+    inset: -1px 0 auto;
+    height: 2px;
+    background: var(--action);
+    border: 0;
+  }
+
+  main {
+    padding: 16px;
+  }
+
+  .not-yet {
+    padding: 24px 20px;
+  }
+
+  footer {
+    justify-content: flex-start;
+    padding: 0 16px 16px;
+  }
+
+  .toast {
+    inset: auto 16px calc(72px + env(safe-area-inset-bottom));
+  }
 }
