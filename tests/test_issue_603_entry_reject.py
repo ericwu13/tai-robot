@@ -9,6 +9,7 @@ rebalance with the existing fakes.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +57,70 @@ class _AlwaysLong1m(BacktestStrategy):
     def on_bar(self, bar, data_store, broker: BrokerContext):
         if broker.position_size == 0:
             broker.entry("Long", OrderSide.LONG, qty=1)
+
+
+class _AlwaysLongH1(BacktestStrategy):
+    display_name = "AlwaysLongH1"
+    kline_type = 0
+    kline_minute = 60
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0:
+            broker.entry("LongH1", OrderSide.LONG, qty=1)
+
+
+class _WantLongH1(BacktestStrategy):
+    """H1 sleeve that holds long while ``want`` is set."""
+
+    display_name = "WantLongH1"
+    kline_type = 0
+    kline_minute = 60
+
+    def __init__(self) -> None:
+        self.want = True
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if self.want and broker.position_size == 0:
+            broker.entry("LongH1", OrderSide.LONG, qty=1)
+        elif not self.want and broker.position_size > 0:
+            broker.close("LongH1", "SignalExit")
+
+
+class _AlwaysShort1m(BacktestStrategy):
+    display_name = "AlwaysShort1m"
+    kline_type = 0
+    kline_minute = 1
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0:
+            broker.entry("Short", OrderSide.SHORT, qty=1)
+
+
+class _WantShort(BacktestStrategy):
+    display_name = "WantShort"
+    kline_type = 0
+    kline_minute = 1
+
+    def __init__(self) -> None:
+        self.want = True
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if self.want and broker.position_size == 0:
+            broker.entry("Short", OrderSide.SHORT, qty=1)
+        elif not self.want and broker.position_size > 0:
+            broker.close("Short", "SignalExit")
 
 
 class _AlwaysLong15m(BacktestStrategy):
@@ -167,6 +232,26 @@ def _deal_row(seq: str, price: str = "41005.000000", *, qty: str = "1",
     fields[38] = deal
     fields[47] = seq
     return ",".join(fields)
+
+
+def _drive(book, start: datetime, minutes: int, *, reject: bool = True) -> None:
+    for i in range(minutes):
+        book.feed(start + timedelta(minutes=i))
+        if reject and book.coord._pending_order is not None:
+            book.reject_pending()
+
+
+def _decisions(runner) -> list[str]:
+    path = Path(runner._session_path).parent / "decisions.csv"
+    if not path.is_file():
+        return []
+    rows = path.read_text(encoding="utf-8").splitlines()
+    actions = []
+    for line in rows[1:]:
+        parts = line.split(",")
+        if len(parts) > 3:
+            actions.append(parts[3])
+    return actions
 
 
 def _signed(runner) -> int:
@@ -293,15 +378,82 @@ def test_twenty_bar_entry_reject_sends_once_and_notifies(tmp_path, frozen_clock)
     assert runner.broker.trades == []
 
 
-def test_new_entry_after_signal_reset_sends_once(tmp_path, frozen_clock):
-    strategy = _WantLong()
+@pytest.mark.parametrize("timeframe", ["1m", "H1"])
+def test_new_entry_after_signal_reset_sends_once(tmp_path, frozen_clock, timeframe):
+    if timeframe == "1m":
+        strategy = _WantLong()
+        book = _Book(tmp_path, {"sleeve": strategy})
+        book.feed(_at(0))
+        assert len(book.sent) == 1
+        book.reject_pending()
+        assert _signed(book.coord.sleeves["sleeve"]) == 0
+
+        # Signal still on: flattening the sim is not a reset, so no re-send.
+        book.feed(_at(1))
+        assert len(book.sent) == 1
+        assert _signed(book.coord.sleeves["sleeve"]) == 0
+
+        strategy.want = False
+        book.feed(_at(2))
+        assert len(book.sent) == 1
+
+        strategy.want = True
+        book.feed(_at(3))
+    else:
+        strategy = _WantLongH1()
+        book = _Book(tmp_path, {"sleeve": strategy})
+        start = datetime(2026, 12, 1, 8, 45)
+        _drive(book, start, 61)
+        assert len(book.sent) == 1
+        assert _signed(book.coord.sleeves["sleeve"]) == 0
+
+        # Next H1 bar, signal still on: re-open is discarded, no second send.
+        _drive(book, start + timedelta(minutes=61), 60)
+        assert len(book.sent) == 1
+
+        strategy.want = False
+        _drive(book, start + timedelta(minutes=121), 60, reject=False)
+        assert len(book.sent) == 1
+        assert _signed(book.coord.sleeves["sleeve"]) == 0
+
+        strategy.want = True
+        _drive(book, start + timedelta(minutes=181), 60, reject=False)
+
+    assert len(book.sent) == 2
+    assert book.sent[-1].buy_sell == "BUY" and book.sent[-1].qty == 1
+    assert book.order_failed() == 1
+
+
+def test_h1_always_long_holds_across_strategy_bars_until_signal_reset(
+        tmp_path, frozen_clock):
+    strategy = _WantLongH1()
+    book = _Book(tmp_path, {"sleeve": strategy})
+    start = datetime(2026, 12, 1, 8, 45)
+    # 08:45 through 11:44 covers the 09:45 and 10:45 H1 closes.
+    _drive(book, start, 180)
+    assert len(book.sent) == 1
+    assert book.order_failed() == 1
+    assert _signed(book.coord.sleeves["sleeve"]) == 0
+    assert book.coord.guard.halted is False
+
+    strategy.want = False
+    _drive(book, start + timedelta(minutes=180), 60, reject=False)
+    assert len(book.sent) == 1
+
+    strategy.want = True
+    _drive(book, start + timedelta(minutes=240), 60, reject=False)
+    assert len(book.sent) == 2
+    assert book.sent[-1].buy_sell == "BUY" and book.sent[-1].qty == 1
+
+
+def test_always_short_reject_does_not_resend_until_release(tmp_path, frozen_clock):
+    strategy = _WantShort()
     book = _Book(tmp_path, {"sleeve": strategy})
     book.feed(_at(0))
-    assert len(book.sent) == 1
+    assert len(book.sent) == 1 and book.sent[0].buy_sell == "SELL"
     book.reject_pending()
     assert _signed(book.coord.sleeves["sleeve"]) == 0
 
-    # Signal still on: flattening the sim is not a reset, so no re-send.
     book.feed(_at(1))
     assert len(book.sent) == 1
     assert _signed(book.coord.sleeves["sleeve"]) == 0
@@ -309,13 +461,31 @@ def test_new_entry_after_signal_reset_sends_once(tmp_path, frozen_clock):
     strategy.want = False
     book.feed(_at(2))
     assert len(book.sent) == 1
-    assert _signed(book.coord.sleeves["sleeve"]) == 0
+    assert book.coord._entry_reject_hold == {}
 
     strategy.want = True
     book.feed(_at(3))
     assert len(book.sent) == 2
-    assert book.sent[-1].buy_sell == "BUY" and book.sent[-1].qty == 1
-    assert book.order_failed() == 1
+    assert book.sent[-1].buy_sell == "SELL" and book.sent[-1].qty == 1
+
+
+def test_held_reopen_writes_no_trade_notice_or_order(tmp_path, frozen_clock):
+    book = _Book(tmp_path, {"sleeve": _AlwaysLong1m()})
+    book.feed(_at(0))
+    book.reject_pending()
+    runner = book.coord.sleeves["sleeve"]
+    sent_after_reject = len(book.sent)
+    notices_after_reject = len(book.posted)
+    decisions_after_reject = _decisions(runner)
+
+    book.feed(_at(1))
+    assert len(book.sent) == sent_after_reject
+    assert book.order_sent() == 1
+    assert len(book.posted) == notices_after_reject
+    assert runner.broker.trades == []
+    assert _signed(runner) == 0
+    # The strategy still logs its own sim entry before the hold discards it.
+    assert _decisions(runner)[len(decisions_after_reject):] == ["ENTRY", "ENTRY_FILL"]
 
 
 def test_fifteen_min_sleeve_does_not_resend_before_its_next_strategy_bar(
