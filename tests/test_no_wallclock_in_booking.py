@@ -36,7 +36,7 @@ ALLOWLIST: dict[tuple[str, str, str], dict[str, str]] = {
         "src/live/live_runner.py",
         "LiveRunner._process_aggregated_bar",
         "datetime.now(_TZ_TAIPEI)",
-    ): {"reason": "GUI live only; headless passes now"},
+    ): {"reason": "wall clock when now is omitted: _on_com_tick feed_1m_bar and LiveRunner.stop partial bar; not yet filed"},
     (
         "src/live/live_runner.py",
         "LiveRunner._entry_fill_price",

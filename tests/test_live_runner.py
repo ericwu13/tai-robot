@@ -5,6 +5,8 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from src.market_data.models import Bar
 from src.market_data.data_store import DataStore
 from src.backtest.broker import SimulatedBroker, BrokerContext, OrderSide
@@ -68,6 +70,21 @@ class LongWithExitStrategy(BacktestStrategy):
             broker.entry("Long", OrderSide.LONG)
         else:
             broker.exit("Exit", "Long", limit=bar.close + 100, stop=bar.close - 50)
+
+    def required_bars(self) -> int:
+        return 2
+
+
+class ShortWithExitStrategy(BacktestStrategy):
+    """Enter short and set TP/SL exit (for testing tick-level exits)."""
+    kline_type = 0
+    kline_minute = 15
+
+    def on_bar(self, bar: Bar, data_store: DataStore, broker: BrokerContext) -> None:
+        if broker.position_size == 0:
+            broker.entry("Short", OrderSide.SHORT)
+        else:
+            broker.exit("Exit", "Short", limit=bar.close - 100, stop=bar.close + 50)
 
     def required_bars(self) -> int:
         return 2
@@ -669,6 +686,34 @@ class TestCheckTickExit:
 
         return runner
 
+    def _make_short_runner_with_position(self, tmp_path, entry_price=22500,
+                                         tp_price=22400, sl_price=22550):
+        """Short counterpart of ``_make_runner_with_position``."""
+        strategy = ShortWithExitStrategy()
+        runner = LiveRunner(strategy, "TX00", point_value=200, log_dir=str(tmp_path))
+        warmup = [
+            _kline("2026-02-25 08:45", 22400, 22500, 22400, 22490, 100),
+            _kline("2026-02-25 09:00", 22490, 22510, 22480, 22500, 100),
+        ]
+        runner.feed_warmup_bars(warmup)
+        assert runner.state == LiveState.RUNNING
+        bar1 = Bar(symbol="TX00", dt=datetime(2026, 2, 25, 9, 15),
+                   open=entry_price, high=entry_price+10,
+                   low=entry_price-10, close=entry_price,
+                   volume=100, interval=900)
+        runner._process_aggregated_bar(bar1)
+        assert runner.broker.position_size == 1
+        assert runner.broker.position_side == OrderSide.SHORT
+        bar2 = Bar(symbol="TX00", dt=datetime(2026, 2, 25, 9, 30),
+                   open=entry_price-5, high=entry_price+5,
+                   low=entry_price-10, close=entry_price-5,
+                   volume=100, interval=900)
+        runner._process_aggregated_bar(bar2)
+        assert len(runner.broker._pending_exits) > 0
+        runner.broker._pending_exits[0].limit = tp_price
+        runner.broker._pending_exits[0].stop = sl_price
+        return runner
+
     def test_tp_fills_at_tick_price(self, tmp_path):
         """Tick price >= TP limit should trigger immediate exit at TP price."""
         runner = self._make_runner_with_position(tmp_path, tp_price=22600, sl_price=22450)
@@ -828,6 +873,52 @@ class TestCheckTickExit:
         csv_closes = [r for r in csv_rows if r["action"] == "TRADE_CLOSE"]
         assert len(csv_closes) == 1
         assert csv_closes[0]["bar_dt"] == "2026-12-31 13:20"
+
+    @pytest.mark.parametrize("side", ["LONG", "SHORT"])
+    @pytest.mark.parametrize("tick_dt,call", [
+        ("omitted", "omitted"),
+        ("", "empty"),
+        (None, "none"),
+        ("garbage", "garbage"),
+    ])
+    def test_tick_exit_bad_stamp_still_closes_and_uses_bar_clock(
+            self, tmp_path, side, tick_dt, call):
+        """A missing or unparseable tick_dt must still emit, save and notify.
+
+        The decision stamp falls back to the last processed bar (09:30),
+        never the wall clock, and check_tick_exit does not raise.
+        """
+        from src.live.session_store import load_session
+
+        if side == "LONG":
+            runner = self._make_runner_with_position(tmp_path)
+            hit = 22440
+        else:
+            runner = self._make_short_runner_with_position(tmp_path)
+            hit = 22560
+        bar_clock = runner._aggregated_bars[-1].dt
+        assert bar_clock == datetime(2026, 2, 25, 9, 30)
+
+        rows = []
+        exits = []
+        runner.on("on_decision", lambda d: rows.append(d))
+        runner.on("on_tick_exit", lambda t: exits.append(t))
+
+        if call == "omitted":
+            result = runner.check_tick_exit(hit)
+        else:
+            result = runner.check_tick_exit(hit, tick_dt)
+
+        assert result is not None
+        assert runner.broker.position_size == 0
+        closes = [d for d in rows if d["action"] == "TRADE_CLOSE"]
+        assert len(closes) == 1
+        assert closes[0]["bar_dt"] == bar_clock
+        assert closes[0]["bar_dt"].tzinfo is None
+        assert len(exits) == 1
+        saved = load_session(runner.session_path)
+        assert saved["broker"]["position_size"] == 0
+        assert len(saved["broker"]["trades"]) == 1
 
 
 # ── Regression: issue #44 — 1-min strategy and chart lag ──

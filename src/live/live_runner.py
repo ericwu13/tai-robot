@@ -132,6 +132,25 @@ def _as_taipei(dt: datetime | None) -> datetime:
     return dt.astimezone(_TZ_TAIPEI)
 
 
+def _naive_taipei_stamp(value) -> datetime | None:
+    """Parse a tick or bar stamp to naive Taipei. Never raises."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, datetime):
+            stamp = value
+        else:
+            text = str(value).strip()
+            if not text:
+                return None
+            stamp = datetime.fromisoformat(text)
+        if stamp.tzinfo is not None:
+            return stamp.astimezone(_TZ_TAIPEI).replace(tzinfo=None)
+        return stamp
+    except Exception:
+        return None
+
+
 def _session_open_date(dt: datetime) -> date:
     """OPEN date of the clock session containing a Taipei ``dt``.
 
@@ -1477,6 +1496,9 @@ class LiveRunner:
                     fill_price = price  # SL: fill at actual tick (market price)
 
             if fill_price is not None:
+                # Resolve the decision stamp before the close. A missing or
+                # unparseable tick_dt must not raise after the sim is flat.
+                log_dt = self._tick_exit_log_dt(tick_dt)
                 self.broker._current_bar_dt = tick_dt
                 # Use _bar_index - 1 (last processed bar's idx).
                 # _bar_index was already incremented past current bar;
@@ -1491,12 +1513,6 @@ class LiveRunner:
                 # Create a minimal bar for logging. Stamp it with the tick
                 # that triggered the exit (naive Taipei, as other decision
                 # rows). Convert when tick_dt is tz-aware. No wall clock.
-                if isinstance(tick_dt, datetime):
-                    log_dt = tick_dt
-                else:
-                    log_dt = datetime.fromisoformat(str(tick_dt))
-                if log_dt.tzinfo is not None:
-                    log_dt = log_dt.astimezone(_TZ_TAIPEI).replace(tzinfo=None)
                 log_bar = Bar(symbol=self.symbol,
                               dt=log_dt,
                               open=price, high=price, low=price, close=price,
@@ -1516,6 +1532,42 @@ class LiveRunner:
                 }
 
         return None
+
+    def _tick_exit_log_dt(self, tick_dt) -> datetime:
+        """TRADE_CLOSE stamp for a tick exit. Never raises, never wall clock.
+
+        Use ``tick_dt`` when it parses (naive Taipei; tz-aware converts).
+        Otherwise the last processed bar time, then the broker's entry or
+        current bar stamp. A fallback is logged.
+        """
+        parsed = _naive_taipei_stamp(tick_dt)
+        if parsed is not None:
+            return parsed
+        fallback = None
+        source = ""
+        if self._aggregated_bars:
+            fallback = _naive_taipei_stamp(self._aggregated_bars[-1].dt)
+            source = "last aggregated bar"
+        if fallback is None and self._1m_bars:
+            fallback = _naive_taipei_stamp(self._1m_bars[-1].dt)
+            source = "last 1m bar"
+        if fallback is None:
+            fallback = _naive_taipei_stamp(getattr(self.broker, "_entry_dt", ""))
+            source = "broker entry dt"
+        if fallback is None:
+            fallback = _naive_taipei_stamp(
+                getattr(self.broker, "_current_bar_dt", ""))
+            source = "broker bar dt"
+        if fallback is None:
+            # No bar or trade clock is present. Stay off the wall clock
+            # and still return a datetime so the close path can finish.
+            fallback = datetime(1970, 1, 1)
+            source = "no bar or trade clock"
+        logger.warning(
+            "tick-exit TRADE_CLOSE stamp fallback (%s): tick_dt=%r -> %s",
+            source, tick_dt, fallback.strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        return fallback
 
     def feed_1m_bar(self, bar: Bar, *, now: datetime | None = None) -> Bar | None:
         """Process a single 1-min Bar object: dedup → log → aggregate → strategy.
