@@ -13,6 +13,7 @@ The abort sites now call ``_abort_deploy(reason)``. The user's own stop
 calls ``_stop_live()`` and still flattens.
 """
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -20,6 +21,7 @@ import pytest
 
 import run_backtest as rb
 from src.backtest.broker import OrderSide, Trade
+from src.live import live_runner
 from src.live.fill_poller import FillPoller
 from src.live.live_runner import LiveRunner
 from src.live.session_store import load_session
@@ -175,6 +177,12 @@ SUBSCRIBE_ABORTS = [
 @pytest.mark.parametrize("mode", ["auto", "semi_auto"])
 def test_subscribe_abort_sends_no_order_and_keeps_position(
         tmp_path, monkeypatch, arrange, mode):
+    # Mid-session. On the real clock the session-end flatten closes the lot
+    # when the test runs in the last 2 minutes before a close.
+    monkeypatch.setattr(
+        live_runner, "_taipei_now",
+        lambda: datetime(2026, 12, 3, 9, 1, tzinfo=live_runner._TZ_TAIPEI),
+    )
     runner = _runner(tmp_path, mode)
     app, discord = _app(monkeypatch, runner, mode)
     arrange(app, monkeypatch)

@@ -45,7 +45,7 @@ from .models import (
     SleeveSpec,
     SleeveStateSnapshot,
 )
-from .notices import OrderFailedNoticeGate
+from .notices import ORDER_FAILED_REMINDER_S, OrderFailedNoticeGate
 from .overlay import (
     compute_causal_inv_vol_multipliers,
     compute_net_target,
@@ -454,6 +454,10 @@ class PortfolioCoordinator:
         self._halt_episode_open = False
         self._halt_episode_sent = False
         self._halt_episode_kind = ""
+        # Reminder cadence and the skipped session-end alert. Memory only:
+        # a restart may send the session-end skip once more.
+        self._halt_open_pos_alert_at: datetime | None = None
+        self._halt_session_end_skip_key: str = ""
         # A fill-timeout halt its own order may lift (#421): seq, the halt
         # reason the timeout wrote, and whether the order has since settled
         # by its own rows. Memory only, like the pending order.
@@ -725,6 +729,7 @@ class PortfolioCoordinator:
         self._halt_episode_kind = "still"
         self._halt_episode_open = True
         self._halt_episode_sent = False
+        self._halt_open_pos_alert_at = None
 
     def _install_guard_watch(self) -> None:
         """One alert when halted or paused flips false to true. Reset on clear."""
@@ -775,12 +780,14 @@ class PortfolioCoordinator:
         self._halt_episode_kind = kind
         self._halt_episode_open = True
         self._halt_episode_sent = False
+        self._halt_open_pos_alert_at = None
         self._flush_halt_alert()
 
     def _reset_halt_episode(self) -> None:
         self._halt_episode_open = False
         self._halt_episode_sent = False
         self._halt_episode_kind = ""
+        self._halt_open_pos_alert_at = None
         self._late_fill_recovery = None
 
     def _flush_halt_alert(self, moment: datetime | None = None) -> None:
@@ -813,9 +820,120 @@ class PortfolioCoordinator:
         if not self._notify_priority(msg):
             return
         self._halt_episode_sent = True
+        if moment is not None:
+            self._halt_open_pos_alert_at = (
+                moment.replace(tzinfo=_TZ_TPE) if moment.tzinfo is None else moment
+            )
         self.alerts.append(msg)
         self._emit("on_status", msg)
         self.persist_state(now=moment)
+
+    def _stamp_moment(self, moment: datetime) -> datetime:
+        return moment.replace(tzinfo=_TZ_TPE) if moment.tzinfo is None else moment
+
+    def _known_open_stop_prices(self) -> list[int]:
+        """Stop prices already sitting on open sleeve exits. Memory only."""
+        prices: list[int] = []
+        for sid, runner in self.sleeves.items():
+            spec = self._spec_by_id.get(sid)
+            if spec is not None and not spec.enabled:
+                continue
+            broker = getattr(runner, "broker", None)
+            if broker is None:
+                continue
+            try:
+                pos = int(getattr(broker, "position_size", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if pos == 0:
+                continue
+            for order in list(getattr(broker, "_pending_exits", None) or []):
+                stop = getattr(order, "stop", None)
+                if stop is None:
+                    continue
+                try:
+                    prices.append(int(stop))
+                except (TypeError, ValueError):
+                    continue
+        return prices
+
+    def _halted_open_position_reminder_text(self) -> str:
+        net = int(self.current_real_net_qty)
+        reason = str(self.guard.halt_reason or "")
+        stops = self._known_open_stop_prices()
+        stop_txt = ""
+        if stops:
+            stop_txt = " Stop: " + ", ".join(str(price) for price in stops) + "."
+        return (
+            "[PORTFOLIO] HALT reminder: real position still open "
+            f"(book {net:+d}).{stop_txt} {reason}. "
+            "Close the position by hand. | "
+            f"🛑 停止交易提醒：實單部位仍開著（book {net:+d}），請手動平倉。"
+        )
+
+    def _send_halted_open_position_reminder(self, moment: datetime) -> None:
+        """Repeat the halt alert. The cadence sticks only after a successful send."""
+        msg = self._halted_open_position_reminder_text()
+        if not self._notify_priority(msg):
+            return
+        self._halt_open_pos_alert_at = self._stamp_moment(moment)
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+
+    def _maybe_remind_halted_open_book(self, moment: datetime) -> None:
+        """Hot path: halted flag, book net, last-post moment. No I/O until due."""
+        if not self.guard.halted:
+            return
+        if int(self.current_real_net_qty) == 0:
+            return
+        last = self._halt_open_pos_alert_at
+        stamped = self._stamp_moment(moment)
+        if last is None:
+            if self._halt_episode_sent:
+                self._halt_open_pos_alert_at = stamped
+            return
+        if (stamped - last).total_seconds() < ORDER_FAILED_REMINDER_S:
+            return
+        self._guarded(
+            "halted open-position reminder",
+            self._send_halted_open_position_reminder,
+            stamped,
+        )
+
+    def _halted_session_end_skip_text(self) -> str:
+        net = int(self.current_real_net_qty)
+        reason = str(self.guard.halt_reason or "")
+        return (
+            "[PORTFOLIO] SESSION-END CLOSE DID NOT RUN: flatten skipped because "
+            f"the portfolio is halted. Position still open (book {net:+d}). {reason}. "
+            "Close the position by hand. | "
+            "收盤平倉未執行：停止交易中，部位仍開著，請手動平倉。"
+        )
+
+    def _send_halted_session_end_skip(self, moment: datetime) -> None:
+        key = self._session_end_marker(moment)
+        if self._halt_session_end_skip_key == key:
+            return
+        msg = self._halted_session_end_skip_text()
+        if not self._notify_priority(msg):
+            return
+        self._halt_session_end_skip_key = key
+        self.alerts.append(msg)
+        self._emit("on_status", msg)
+
+    def _maybe_alert_halted_session_end_skip(self, moment: datetime) -> None:
+        """One loud alert per session when a halt skips the flatten. Memory only."""
+        if not self.guard.halted:
+            return
+        if int(self.current_real_net_qty) == 0:
+            return
+        if self._halt_session_end_skip_key == self._session_end_marker(moment):
+            return
+        self._guarded(
+            "halted session-end skip alert",
+            self._send_halted_session_end_skip,
+            moment,
+        )
 
     def _notify_priority(self, msg: str) -> bool:
         notify = self._discord_notify
@@ -1469,6 +1587,7 @@ class PortfolioCoordinator:
             pass
         if self._halt_episode_open and not self._halt_episode_sent:
             self._flush_halt_alert(moment)
+        self._maybe_remind_halted_open_book(moment)
 
         if self._suppress_orders:
             return None
@@ -2547,8 +2666,6 @@ class PortfolioCoordinator:
 
     def flatten_session_end_after_resume(self, *, now: datetime | None = None) -> NetOrderIntent | None:
         """Session-end flatten right after resume. Halted books send nothing."""
-        if self.guard.halted:
-            return None
         return self.maybe_session_end_flatten(now=now)
 
     def maybe_session_end_flatten(self, *, now: datetime | None = None) -> NetOrderIntent | None:
@@ -2562,6 +2679,7 @@ class PortfolioCoordinator:
         if session_end_flatten_due(moment, self.risk_cfg.symbol) is None:
             return None
         if self.guard.halted:
+            self._maybe_alert_halted_session_end_skip(moment)
             return None
         marker = self._session_end_marker(moment)
         if self._session_end_flattened_key == marker:
