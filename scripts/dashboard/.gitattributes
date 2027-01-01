@@ -1,0 +1,4 @@
+# The app is built once and served as committed: no line-ending conversion on
+# any checkout, or the drift check and the chart library's hash would not match.
+static/app/** binary linguist-generated=true
+web/** text eol=lf

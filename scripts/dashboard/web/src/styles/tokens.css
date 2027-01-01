@@ -1,0 +1,26 @@
+/* Matte layers parted by tone and a 1px translucent edge, not by shadow.
+   Strong colour is kept for up, down and the current action. */
+:root {
+  color-scheme: dark;
+  --ground: #10141a;
+  --layer: #171c24;
+  --edge: rgb(255 255 255 / 0.09);
+  --ink: #e7ebf1;
+  --ink-soft: #9ba6b5;
+  --action: #8fb4e8;
+  --on-action: #10141a;
+  --font: system-ui, "Microsoft JhengHei UI", "PingFang TC", sans-serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --ground: #eceff3;
+    --layer: #f8f9fb;
+    --edge: rgb(16 24 38 / 0.12);
+    --ink: #18202b;
+    --ink-soft: #526072;
+    --action: #245a9e;
+    --on-action: #ffffff;
+  }
+}
