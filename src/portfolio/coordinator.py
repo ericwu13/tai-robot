@@ -506,6 +506,9 @@ class PortfolioCoordinator:
         # Key of the last order-failed notice; "" after an accepted order.
         self._decline_notified: str = ""
         self._order_failed_gate = OrderFailedNoticeGate()
+        # Sleeves whose unfilled entry was rejected. Memory only: a restart
+        # restores the flattened sim from session.json and does not keep this.
+        self._entry_reject_hold: dict[str, int] = {}
         # Per seq: the sleeve legs and account action of a sent order, for
         # its sent / fill / late-price notices. Memory only, bounded.
         self._order_notices: dict[str, dict[str, Any]] = {}
@@ -2074,6 +2077,7 @@ class PortfolioCoordinator:
         if session_from_dt(moment) == "":
             self.persist_state(now=moment)
             return None
+        self._enforce_entry_reject_hold()
         pos_map, strat_map = self._collect_sleeve_positions()
         plan = compute_net_target(
             pos_map,
@@ -2434,6 +2438,114 @@ class PortfolioCoordinator:
         if callable(save):
             save()
 
+    def _discard_unfilled_sleeve_entry(self, runner) -> bool:
+        """Drop a sleeve's placeholder sim entry. No trade and no P&L.
+
+        Same flatten as the per-bot ``_discard_unfilled_sim_entry``: the
+        sim filled before the broker reported, and a reject with nothing
+        filled means that lot never opened. A confirmed real lot is left
+        alone.
+        """
+        broker = getattr(runner, "broker", None)
+        if broker is None:
+            return False
+        size = getattr(broker, "position_size", 0)
+        open_pos = (
+            not isinstance(size, bool)
+            and isinstance(size, (int, float))
+            and size > 0
+        )
+        if not open_pos:
+            return False
+        real_lots = getattr(broker, "real_lots", None)
+        if int(getattr(broker, "real_entry_price", 0) or 0) > 0:
+            return False
+        if isinstance(real_lots, (int, float)) and not isinstance(real_lots, bool) and real_lots > 0:
+            return False
+        for name, value in (
+            ("position_size", 0),
+            ("position_side", None),
+            ("entry_price", 0),
+            ("entry_tag", ""),
+            ("entry_strategy", ""),
+            ("real_entry_price", 0),
+            ("real_entry_dt", ""),
+            ("net_fill_price", 0),
+            ("real_lots", None),
+            ("entry_order_seq", ""),
+            ("entry_seq_tracked", False),
+            ("entry_handoff", ""),
+            ("entry_handoff_price", 0),
+            ("pending_exit_order_seq", ""),
+            ("pending_real_exit_price", None),
+            ("pending_real_exit_dt", ""),
+        ):
+            if hasattr(broker, name):
+                setattr(broker, name, value)
+        for name in ("_pending_exits", "_pending_entries", "_pending_market_closes"):
+            pending = getattr(broker, name, None)
+            if hasattr(pending, "clear"):
+                pending.clear()
+        return True
+
+    def _entry_reject_sleeve_ids(self, seq: str) -> list[str]:
+        rec = self._order_legs.get(str(seq or "").strip())
+        if rec is None:
+            return []
+        ids: list[str] = []
+        for leg in rec.legs:
+            if leg.action == "entry" and leg.sleeve_id not in ids:
+                ids.append(leg.sleeve_id)
+        return ids
+
+    def _hold_rejected_entry_sleeves(self, sleeve_ids: list[str]) -> None:
+        for sid in sleeve_ids:
+            runner = self.sleeves.get(sid)
+            if runner is None:
+                continue
+            flattened = self._discard_unfilled_sleeve_entry(runner)
+            self._save_sleeve(runner)
+            size = int(getattr(runner.broker, "position_size", 0) or 0)
+            if flattened or size <= 0:
+                # The sleeve's own strategy-bar counter. A 1-min feed bar
+                # that does not finish this sleeve's timeframe must not
+                # count as the strategy going flat.
+                self._entry_reject_hold[sid] = int(
+                    getattr(runner, "_bar_index", 0) or 0)
+
+    def _enforce_entry_reject_hold(self) -> None:
+        """Keep a rejected sleeve flat until its strategy stays flat for a bar.
+
+        Flattening the sim is not enough: a strategy that enters whenever
+        it is flat opens the same sim again on the next strategy bar, and
+        the rebalance would send again. The hold drops that re-entry. The
+        first later strategy bar on which the sleeve stays flat is the
+        signal reset, and a still later entry signal may send. A 1-min
+        coordinator bar that does not advance the sleeve's ``_bar_index``
+        is not that reset: H1 and 15-min strategies do not run on it.
+        """
+        if not self._entry_reject_hold:
+            return
+        for sid, latched_bar in list(self._entry_reject_hold.items()):
+            runner = self.sleeves.get(sid)
+            if runner is None:
+                self._entry_reject_hold.pop(sid, None)
+                continue
+            size = int(getattr(runner.broker, "position_size", 0) or 0)
+            bar_index = int(getattr(runner, "_bar_index", 0) or 0)
+            if size > 0:
+                if self._discard_unfilled_sleeve_entry(runner):
+                    self._save_sleeve(runner)
+                # This strategy bar re-entered, so it is not the reset.
+                # The next 1-min bar is still flat only because we
+                # flattened again; keep the hold until a later strategy
+                # bar stays flat on its own.
+                if bar_index > latched_bar:
+                    self._entry_reject_hold[sid] = bar_index
+                continue
+            if bar_index > latched_bar:
+                self._entry_reject_hold.pop(sid, None)
+
     def _flatten_sleeve_sims(self, reason: str, *,
                              now: datetime | None = None) -> None:
         """Force-close every sleeve's simulated position. The real net is separate.
@@ -2748,21 +2860,46 @@ class PortfolioCoordinator:
         self.persist_state(now=moment)
         return True
 
-    def note_order_rejected(self, seq_no: str, *, now: datetime | None = None) -> bool:
+    def note_order_rejected(
+        self, seq_no: str, *, now: datetime | None = None, reason: str = "",
+    ) -> bool:
         """C/Y reject: net stays, pending clears. Does not assume a fill.
 
         After a partial fill (an IOC market order cancels what it could not
         fill) the lots already booked stay, and the order is done: the
         current net is now its end state.
+
+        A tracked entry that filled nothing posts one order-failed notice
+        and flattens that sleeve's unconfirmed sim entry (#603). Exit
+        rejects and untracked rejects stay on the master halt path.
         """
         pending = self._pending_order
         seq = str(seq_no or "").strip()
         if pending is None or seq != pending["seq"]:
             return False
+        intent = pending.get("intent")
+        action = str(pending.get("action") or "")
+        if not action and intent is not None:
+            action = "exit" if intent.is_risk_reducing else "entry"
         self._pending_order = None
         filled_qty = int(pending.get("filled") or 0)
+        entry_sleeves: list[str] = []
         if filled_qty <= 0:
+            if action == "entry":
+                entry_sleeves = self._entry_reject_sleeve_ids(seq)
             self._guarded("sleeve seq unwind", self._unwind_order_legs, seq)
+        if filled_qty == 0 and action == "entry":
+            detail = str(reason or "").strip() or (
+                f"entry rejected seq={seq or '?'} nothing filled")
+            if intent is not None:
+                self._guarded(
+                    "order failed notice", self._notify_order_failed, intent,
+                    ("entry_rejected", detail),
+                )
+            self._guarded(
+                "unfilled entry flatten",
+                self._hold_rejected_entry_sleeves, entry_sleeves,
+            )
         if filled_qty > 0:
             self._pending_target_net = None
             self._finish_fill_guard(pending["action"])
