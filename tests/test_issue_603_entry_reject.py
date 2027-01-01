@@ -14,7 +14,7 @@ import pytest
 
 try:
     import time_machine
-except ImportError:  # master's CI image does not install it yet (#596).
+except ImportError:  # skip a frozen leg only when the package is absent
     time_machine = None
 
 from scripts.run_portfolio import (
@@ -56,6 +56,19 @@ class _AlwaysLong1m(BacktestStrategy):
     def on_bar(self, bar, data_store, broker: BrokerContext):
         if broker.position_size == 0:
             broker.entry("Long", OrderSide.LONG, qty=1)
+
+
+class _AlwaysLong15m(BacktestStrategy):
+    display_name = "AlwaysLong15m"
+    kline_type = 0
+    kline_minute = 15
+
+    def required_bars(self) -> int:
+        return 1
+
+    def on_bar(self, bar, data_store, broker: BrokerContext):
+        if broker.position_size == 0:
+            broker.entry("Long15", OrderSide.LONG, qty=1)
 
 
 class _WantLong(BacktestStrategy):
@@ -303,6 +316,22 @@ def test_new_entry_after_signal_reset_sends_once(tmp_path, frozen_clock):
     assert len(book.sent) == 2
     assert book.sent[-1].buy_sell == "BUY" and book.sent[-1].qty == 1
     assert book.order_failed() == 1
+
+
+def test_fifteen_min_sleeve_does_not_resend_before_its_next_strategy_bar(
+        tmp_path, frozen_clock):
+    """A 1-min bar that does not finish the sleeve's timeframe is not a reset."""
+    strategy = _AlwaysLong15m()
+    book = _Book(tmp_path, {"sleeve": strategy})
+    start = datetime(2026, 12, 1, 9, 0)
+    for i in range(46):
+        book.feed(start + timedelta(minutes=i))
+        if book.coord._pending_order is not None:
+            book.reject_pending()
+    assert len(book.sent) == 1
+    assert book.order_failed() == 1
+    assert _signed(book.coord.sleeves["sleeve"]) == 0
+    assert book.coord.guard.halted is False
 
 
 def test_rejected_sleeve_does_not_hide_the_other_sleeve(tmp_path, frozen_clock):

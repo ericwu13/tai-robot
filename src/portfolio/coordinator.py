@@ -508,7 +508,7 @@ class PortfolioCoordinator:
         self._order_failed_gate = OrderFailedNoticeGate()
         # Sleeves whose unfilled entry was rejected. Memory only: a restart
         # restores the flattened sim from session.json and does not keep this.
-        self._entry_reject_hold: dict[str, datetime] = {}
+        self._entry_reject_hold: dict[str, int] = {}
         # Per seq: the sleeve legs and account action of a sent order, for
         # its sent / fill / late-price notices. Memory only, bounded.
         self._order_notices: dict[str, dict[str, Any]] = {}
@@ -2499,7 +2499,6 @@ class PortfolioCoordinator:
         return ids
 
     def _hold_rejected_entry_sleeves(self, sleeve_ids: list[str]) -> None:
-        latched_at = self._bars_1m[-1].dt if self._bars_1m else datetime.min
         for sid in sleeve_ids:
             runner = self.sleeves.get(sid)
             if runner is None:
@@ -2508,31 +2507,43 @@ class PortfolioCoordinator:
             self._save_sleeve(runner)
             size = int(getattr(runner.broker, "position_size", 0) or 0)
             if flattened or size <= 0:
-                self._entry_reject_hold[sid] = latched_at
+                # The sleeve's own strategy-bar counter. A 1-min feed bar
+                # that does not finish this sleeve's timeframe must not
+                # count as the strategy going flat.
+                self._entry_reject_hold[sid] = int(
+                    getattr(runner, "_bar_index", 0) or 0)
 
     def _enforce_entry_reject_hold(self) -> None:
         """Keep a rejected sleeve flat until its strategy stays flat for a bar.
 
         Flattening the sim is not enough: a strategy that enters whenever
-        it is flat opens the same sim again on the next bar, and the
-        rebalance would send again. The hold drops that re-entry. The
-        first later bar on which the strategy itself stays flat is the
-        signal reset, and a still later entry signal may send.
+        it is flat opens the same sim again on the next strategy bar, and
+        the rebalance would send again. The hold drops that re-entry. The
+        first later strategy bar on which the sleeve stays flat is the
+        signal reset, and a still later entry signal may send. A 1-min
+        coordinator bar that does not advance the sleeve's ``_bar_index``
+        is not that reset: H1 and 15-min strategies do not run on it.
         """
         if not self._entry_reject_hold:
             return
-        last_dt = self._bars_1m[-1].dt if self._bars_1m else None
-        for sid, latched_at in list(self._entry_reject_hold.items()):
+        for sid, latched_bar in list(self._entry_reject_hold.items()):
             runner = self.sleeves.get(sid)
             if runner is None:
                 self._entry_reject_hold.pop(sid, None)
                 continue
             size = int(getattr(runner.broker, "position_size", 0) or 0)
+            bar_index = int(getattr(runner, "_bar_index", 0) or 0)
             if size > 0:
                 if self._discard_unfilled_sleeve_entry(runner):
                     self._save_sleeve(runner)
+                # This strategy bar re-entered, so it is not the reset.
+                # The next 1-min bar is still flat only because we
+                # flattened again; keep the hold until a later strategy
+                # bar stays flat on its own.
+                if bar_index > latched_bar:
+                    self._entry_reject_hold[sid] = bar_index
                 continue
-            if last_dt is not None and last_dt > latched_at:
+            if bar_index > latched_bar:
                 self._entry_reject_hold.pop(sid, None)
 
     def _flatten_sleeve_sims(self, reason: str, *,
