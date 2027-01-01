@@ -2,23 +2,8 @@ import { act, fireEvent, render, renderHook, screen } from "@testing-library/pre
 import { describe, expect, test, vi } from "vitest";
 import { App } from "../src/app/App";
 import { usePoll } from "../src/app/usePoll";
+import { book, serve } from "./fixtures";
 
-const fleet = {
-  host: "TRADER", now: "2026-12-29 22:00:00", bots: [],
-  market: { session: "NIGHT", closes_at: "05:00", next_open: "", degraded: false },
-  dashboard: { version: "2.19.59", commit: "", started_at: "" },
-};
-let online = true;
-function serve(book: unknown = { available: false }) {
-  online = true;
-  const calls: string[] = [];
-  vi.stubGlobal("fetch", async (url: string) => {
-    calls.push(url);
-    if (!online) throw new TypeError("offline");
-    return new Response(JSON.stringify(url.startsWith("/api/fleet") ? fleet : book));
-  });
-  return calls;
-}
 function hide(hidden: boolean) {
   vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
   document.dispatchEvent(new Event("visibilitychange"));
@@ -138,16 +123,16 @@ describe("App", () => {
 
   test("warns while the server is unreachable, and says when it is back", async () => {
     vi.useFakeTimers();
-    serve();
+    const { replies } = serve();
     render(<App />);
     await tick(0);
     expect(screen.queryByRole("alert")).toBeNull();
-    online = false;
+    replies.down = ["/"];
     await tick(5000);
     expect(screen.getByRole("alert").textContent).toMatch(/may be stale/);
     await tick(30_000);
     expect(screen.getByText("Updated 22:00:00 (35s ago)")).toBeTruthy();
-    online = true;
+    replies.down = [];
     await tick(5000);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("Connected again");
@@ -156,7 +141,7 @@ describe("App", () => {
   });
 
   test("flags a portfolio that runs another version", async () => {
-    serve({ available: true, app_version: "2.19.58" });
+    serve({ book: book({ app_version: "2.19.58" }) });
     render(<App />);
     expect(await screen.findByText("Versions differ")).toBeTruthy();
     expect(screen.getByText(/Portfolio v2\.19\.58/)).toBeTruthy();

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import type { Book, Fleet, Market } from "../src/api";
+import type { Fleet, Market } from "../src/api";
 import { parseRoute } from "../src/app/route";
 import { marketStatus, sessionProgress } from "../src/app/market";
 import { runtimeText, versionsDiffer } from "../src/app/runtime";
 import { en } from "../src/i18n/en";
 import { zh } from "../src/i18n/zh";
+import { book as realBook } from "./fixtures";
 
 describe("parseRoute reads the hashes the current page uses", () => {
   test.each([
@@ -25,7 +26,7 @@ describe("parseRoute reads the hashes the current page uses", () => {
 });
 
 const market = (over: Partial<Market>): Market => ({
-  session: null, closes_at: "", next_open: "", degraded: false, ...over,
+  session: null, closes_at: "", next_open: "", degraded: false, shown: null, ...over,
 });
 
 describe("the session clock", () => {
@@ -57,9 +58,9 @@ describe("running versions", () => {
   const fleet = {
     dashboard: { version: "2.19.59", commit: "e7103ed", started_at: "2026-12-31T15:26:00+08:00" },
   } as Fleet;
-  const book: Book = {
-    available: true, app_version: "v2.19.58", git_commit: "abc1234", capital_api_version: "2.13.57_x64",
-  };
+  const book = realBook({
+    app_version: "v2.19.58", git_commit: "abc1234", capital_api_version: "2.13.57_x64",
+  });
 
   test("the footer line matches the current page's wording", () => {
     expect(runtimeText(en, fleet, book)).toBe(

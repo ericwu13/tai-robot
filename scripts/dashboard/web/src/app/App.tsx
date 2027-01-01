@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
-import { getBook, getFleet } from "../api";
+import { useCallback, useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { type BookRange, getBook, getFleet } from "../api";
 import { Text, texts } from "../i18n";
+import { Overview } from "../views/fleet/Overview";
 import { NotYet } from "../views/NotYet";
 import { Header, LANGS, THEMES } from "./Header";
 import { useRoute } from "./route";
@@ -17,7 +18,13 @@ export function App() {
   const route = useRoute();
   const fleet = usePoll(getFleet, POLL_MS);
   // Optional: a failed book never raises the offline banner.
-  const book = usePoll(getBook, POLL_MS).data;
+  const [range, setRange] = useState<BookRange>("7d");
+  const book = usePoll(
+    useCallback((signal: AbortSignal) => getBook(range, signal), [range]),
+    POLL_MS,
+  );
+  // Kept here so a look at a bot does not lose it. Every visit opens on real.
+  const [paper, setPaper] = useState(false);
   const reconnected = useReconnected(fleet.failed);
 
   const text = texts[lang];
@@ -35,7 +42,7 @@ export function App() {
       <Header
         view={route.view === "bot" ? "bots" : route.view}
         fleet={fleet}
-        book={book}
+        book={book.data}
         lang={lang}
         theme={theme}
         onLang={setLang}
@@ -47,14 +54,29 @@ export function App() {
             {text.offline}
           </p>
         )}
-        <NotYet route={route} />
+        {route.view !== "bots" ? (
+          <NotYet route={route} />
+        ) : fleet.data && (book.data || book.failed) ? (
+          // Not before the book has answered: without one the figures come from
+          // the bots, and the page would open on a number it then corrects.
+          <Overview
+            fleet={fleet.data}
+            book={book}
+            range={range}
+            onRange={setRange}
+            paper={paper}
+            onPaper={setPaper}
+          />
+        ) : (
+          !fleet.failed && <p class="empty">{text.market.loading}</p>
+        )}
       </main>
       <footer>
         {fleet.data && (
           <>
             <span>{fleet.data.host}</span>
-            <span data-differ={versionsDiffer(fleet.data, book) || undefined}>
-              {runtimeText(text, fleet.data, book)}
+            <span data-differ={versionsDiffer(fleet.data, book.data) || undefined}>
+              {runtimeText(text, fleet.data, book.data)}
             </span>
           </>
         )}

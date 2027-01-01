@@ -5,8 +5,14 @@ interface Props<T extends string> {
   name: string;
   legend: string;
   value: T;
-  /** With an icon, the label is only read out and shown as a tooltip. */
-  options: { value: T; label: string; icon?: ComponentChildren }[];
+  options: {
+    value: T;
+    label: string;
+    /** With an icon, the label is only read out and shown as a tooltip. */
+    icon?: ComponentChildren;
+    /** Why this one cannot be chosen now. */
+    unavailable?: string;
+  }[];
   onChange: (value: T) => void;
 }
 
@@ -20,13 +26,14 @@ export function Seg<T extends string>({ name, legend, value, options, onChange }
         <label
           key={option.value}
           data-on={option.value === value || undefined}
-          title={option.icon ? option.label : undefined}
+          title={option.unavailable || (option.icon ? option.label : undefined)}
         >
           <input
             type="radio"
             class="sr"
             name={name}
             checked={option.value === value}
+            disabled={!!option.unavailable}
             onChange={() => onChange(option.value)}
           />
           {option.icon}

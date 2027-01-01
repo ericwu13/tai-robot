@@ -1,7 +1,8 @@
 import type { Book, Fleet } from "../api";
 import { Seg } from "../components/Seg";
 import { useSlide } from "../components/useSlide";
-import { type Strings, useText } from "../i18n";
+import { useText } from "../i18n";
+import { ago } from "./format";
 import { marketStatus, sessionProgress } from "./market";
 import { type View, VIEWS, viewHash } from "./route";
 import { versionsDiffer } from "./runtime";
@@ -107,11 +108,4 @@ function Updated({ fleet: { data, at } }: { fleet: Poll<Fleet> }) {
       {stale ? text.updated(data.now.slice(11), ago(text, seconds)) : ago(text, seconds)}
     </p>
   );
-}
-
-function ago({ ago: say }: Strings, seconds: number): string {
-  if (seconds < 60) return say.seconds(seconds);
-  if (seconds < 3600) return say.minutes(Math.floor(seconds / 60));
-  if (seconds < 86_400) return say.hours(Math.floor(seconds / 3600));
-  return say.days(Math.floor(seconds / 86_400));
 }

@@ -1,27 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-
-/** Cuts every request that leaves the dashboard, and lists the attempts. */
-async function cutOff(page: Page): Promise<string[]> {
-  const outside: string[] = [];
-  await page.route(
-    (url) => url.host !== "127.0.0.1:8799",
-    (route) => {
-      outside.push(route.request().url());
-      return route.abort();
-    },
-  );
-  return outside;
-}
-
-const choose = (page: Page, lang: string, theme: string) =>
-  page.addInitScript(
-    ([lang, theme]) => {
-      localStorage.setItem("dashboardLang", lang!);
-      localStorage.setItem("dashboardTheme", theme!);
-    },
-    [lang, theme],
-  );
+import { choose, cutOff, problems, tooSmallToTap } from "./helpers";
 
 const market = (page: Page) => page.locator(".market:not(:text-is('Loading…'), :text-is('讀取中…'))");
 
@@ -43,17 +21,14 @@ for (const lang of ["en", "zh"])
       await expect(market(page)).toBeVisible();
       await expect(page.locator(".differ")).toBeVisible();
 
-      for (const [i, hash] of ["#", "#news", "#workflows", "#loops"].entries()) {
-        const link = page.locator("nav a").nth(i);
+      for (const [i, hash] of ["#news", "#workflows", "#loops"].entries()) {
+        const link = page.locator("nav a").nth(i + 1);
         await link.click();
         await expect(link).toHaveAttribute("aria-current", "page");
         await expect(page.locator("h2")).toHaveText((await link.textContent())!);
         await expect(page.locator(".action")).toHaveAttribute("href", `/legacy${hash}`);
       }
-      const wide = await page.evaluate("document.documentElement.scrollWidth - innerWidth");
-      expect(wide).toBeLessThanOrEqual(0);
-      const { violations } = await new AxeBuilder({ page }).analyze();
-      expect(violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
+      expect(await problems(page)).toEqual([]);
       expect(outside).toEqual([]);
       await page.screenshot({ path: info.outputPath(`app-${lang}-${theme}.png`) });
     });
@@ -105,9 +80,9 @@ test("an outage is announced, then cleared", async ({ page }, info) => {
 
 test("everything to tap on a phone is at least 44 px high", async ({ page }, info) => {
   test.skip(info.project.name !== "phone");
-  await page.goto("/app");
-  for (const target of await page.locator("a, .seg label").all())
-    expect((await target.boundingBox())!.height, await target.innerText()).toBeGreaterThanOrEqual(44);
+  await page.goto("/app#news");
+  await expect(page.locator(".action")).toBeVisible();
+  expect(await tooSmallToTap(page)).toEqual([]);
 });
 
 test("the chosen mark slides over, unless motion is reduced", async ({ page }) => {
