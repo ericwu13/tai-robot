@@ -57,6 +57,7 @@ export const zh: Strings = {
     both: (night, day) => `${night}＋${day}`,
     latest: "最近一盤",
     nightTick: (date) => `${date} 夜`,
+    slots: { NIGHT: "夜盤", DAY: "日盤" },
   },
   money: { label: "資金", real: "實單", sim: "模擬", noReal: "無可確認成交價的實單" },
   lead: {
@@ -257,6 +258,8 @@ export const zh: Strings = {
         "主表每列是一筆已平倉的 sleeve 實單，策略只標該 sleeve。價格來自該筆自己的進出場委託成交；對不到成交的一邊標未歸屬，不估價。帳戶來回合計維持不變；橋接＝該時段或當日的帳戶淨額減策略列淨額合計。毛額＝（出場−進場）×方向×口數×點值；淨額再扣手續費與期交稅。",
     },
   },
+  more: (n) => `再顯示 ${n} 筆`,
+  noLibrary: "圖表程式載入失敗，請重新整理頁面。",
   outdated: {
     body: "這個畫面載入失敗，dashboard 可能剛更新過。",
     reload: "重新整理",

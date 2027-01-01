@@ -1,5 +1,5 @@
 import type * as Library from "lightweight-charts";
-import type { DeepPartial, ChartOptions } from "lightweight-charts";
+import type { ChartOptions, DeepPartial, IChartApi } from "lightweight-charts";
 import { useEffect, useState } from "preact/hooks";
 import { int } from "../app/format";
 
@@ -57,6 +57,20 @@ export function useCharts(): { charts: Charts | null; failed: boolean } {
 /** A design token's current value: canvas cannot read CSS variables. */
 export const token = (name: string) =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/** The same, see-through. */
+export const faded = (name: string, opacity: number) =>
+  token(name) + Math.round(opacity * 255).toString(16).padStart(2, "0");
+
+/** The arrow keys move through time; End goes back to now. */
+export function scrollWithKeys(e: KeyboardEvent, chart: IChartApi) {
+  const scale = chart.timeScale();
+  if (e.key === "End") scale.scrollToRealTime();
+  else if (e.key === "ArrowLeft") scale.scrollToPosition(scale.scrollPosition() - 12, false);
+  else if (e.key === "ArrowRight") scale.scrollToPosition(scale.scrollPosition() + 12, false);
+  else return;
+  e.preventDefault();
+}
 
 /** What every chart shares, in the current theme. */
 export function look(lang: string): DeepPartial<ChartOptions> {

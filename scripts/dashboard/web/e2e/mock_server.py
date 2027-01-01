@@ -7,6 +7,7 @@ Its clock starts at START every time, so a page looks the same on any day.
 """
 
 import csv
+import functools
 import json
 import os
 import random
@@ -19,10 +20,18 @@ from math import sin
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 4)))
 
+from mock_news import quotes, write_news  # noqa: E402
 from scripts.dashboard import server  # noqa: E402
 from scripts.monitor.common import TZ_TPE  # noqa: E402
 from src.live.headless import write_headless_marker  # noqa: E402
+from src.market_data import holidays  # noqa: E402
 from src.regime.switch_logic import current_session  # noqa: E402
+
+# Asked ten thousand times below, and it looks at the disk every time.
+holidays.closures_override_path = functools.cache(holidays.closures_override_path)
+# The tests open eight browsers at the same moment; one viewer never needs more
+# than the default five waiting connections.
+server.ThreadingHTTPServer.request_queue_size = 64
 
 PORT = 8799
 START = datetime(2026, 12, 29, 22, 40, tzinfo=TZ_TPE)      # a Tuesday night session
@@ -96,7 +105,18 @@ def session_days(count: int, hour: int) -> list[datetime]:
     return out[::-1]
 
 
-def write_decisions(folder: str, trades: list[dict]) -> None:
+def news_checks() -> list[list]:
+    """A news bot's look at the market after each release, whether it traded or not."""
+    rows = []
+    for i, day in enumerate(session_days(4, 22)):
+        for slot, hour, minute, move in (("08:30", 21, 32, 29 - 17 * i), ("10:00", 23, 2, 41 * i - 48)):
+            at, need = text(day.replace(hour=hour, minute=minute)), 48 + 7 * i
+            result = "enter" if abs(move) >= need else "move_too_small"
+            rows.append([at, at, "Demo", "CHECK", "", slot, 0, f"move={move:+d} need={need} {result}"])
+    return rows
+
+
+def write_decisions(folder: str, trades: list[dict], extra: list[list] = ()) -> None:
     """What the bot decided: every entry, fill and exit, then a few it held back."""
     rows = []
     for t in trades[-18:]:
@@ -113,7 +133,7 @@ def write_decisions(folder: str, trades: list[dict]) -> None:
         rows.append([at, at, "Demo", action, "LONG", "", price, reason])
     with open(os.path.join(folder, "decisions.csv"), "w", encoding="utf-8", newline="") as f:
         csv.writer(f).writerows([["datetime", "bar_dt", "strategy", "action", "side", "tag",
-                                  "price", "reason"], *rows])
+                                  "price", "reason"], *rows, *extra])
 
 
 def write_log(folder: str) -> None:
@@ -152,28 +172,27 @@ def write_regime(root: str, folder: str) -> None:
                          "executed": True, "executed_at": "2026-12-29 05:02:11"}})
     bridge = os.path.join(root, "bridge")
     os.makedirs(bridge)
+    net = write_news(bridge, START, [*session_days(69, 10), START], price_at, dump)
     for source, direction, night, fired in (
             ("w2", "trending-down", "2026-12-29", "2026-12-29T19:30:00+08:00"),
-            ("w3", "trending-down", "2026-12-29", "2026-12-29T22:10:00+08:00"),
+            ("w3", "trending-up" if net > 0 else "trending-down", "2026-12-29", "2026-12-29T22:10:00+08:00"),
             ("w4", "trending-up", "2026-12-28", "2026-12-28T16:05:00+08:00")):
         dump(os.path.join(bridge, f"regime_vote_{source}.json"), {
             "direction": direction, "source": source.upper(), "fired_at": fired,
             "expires_after_session": f"{night}|NIGHT"})
     dump(os.path.join(bridge, "monitor_state.json"),
          {"last_check": "2026-12-29T22:15:00+08:00", "last_result": "NQ -1.4%, SOX -2.2%"})
-    dump(os.path.join(bridge, "rss.json"),
-         {"last_check": "2026-12-29T18:00:00+08:00", "session_net": -2.35, "session_peak": -2.6})
-    dump(os.path.join(bridge, ".chips_state.json"),
-         {"last_check": "2026-12-29T15:20:00+08:00", "last_result": "foreign net OI -1,204"})
     # JSON is YAML; only the paths of these made-up votes are in it.
     dump(os.path.join(bridge, "paths.yaml"), {"news": {
         "regime_vote_path": os.path.join(bridge, "regime_vote.json"),
         "signal_path": os.path.join(bridge, "signal.json"),
-        "rss_state_file": os.path.join(bridge, "rss.json")}})
+        "rss_state_file": os.path.join(bridge, "rss.json"),
+        "events_path": os.path.join(bridge, "events.json")}})
 
 
 def make_bot(base: str, name: str, trades: list[dict], *, broker=None, heartbeat=None,
-             lock: bool = True, headless: bool = True, idle_days: int = 0, **session) -> None:
+             lock: bool = True, headless: bool = True, idle_days: int = 0, decisions: list = (),
+             **session) -> None:
     folder = os.path.join(base, name)
     os.makedirs(folder)
     total = sum(t["pnl"] for t in trades)
@@ -190,7 +209,7 @@ def make_bot(base: str, name: str, trades: list[dict], *, broker=None, heartbeat
               **(heartbeat or {})})
         if headless:
             write_headless_marker(folder, mode_request=True)
-    write_decisions(folder, trades)
+    write_decisions(folder, trades, decisions)
     write_log(folder)
     days: dict[str, list[str]] = {}
     step = timedelta(minutes=30)
@@ -248,7 +267,8 @@ def make_fleet(root: str) -> str:
     paper = [trade(side_of(i, at, at + 2 * hour), at, at + 2 * hour)
              for i, at in enumerate(session_days(40, 20))]
     # Started from the program's window, so the page cannot control it.
-    make_bot(base, "TMF00_carol", paper[:25], headless=False)
+    make_bot(base, "TMF00_carol", paper[:25], headless=False, decisions=news_checks(),
+             strategy_state_class="NewsSignalStrategy")
     make_bot(base, "TMF00_delta", [*paper, trade("LONG", t1, t2)], regime_mode=True,
              active_leg="short", long_strategy="Pullback", short_strategy="BbandShort",
              news_enabled=True,
@@ -288,8 +308,10 @@ def make_fleet(root: str) -> str:
 
 
 def keep_alive(base: str) -> None:
-    """Heartbeats and the account balance stay fresh while the server runs."""
+    """Heartbeats, quotes and the account balance stay fresh while the server runs."""
+    bridge = os.path.abspath(os.path.join(base, *[".."] * 2, "bridge"))
     while True:
+        dump(os.path.join(bridge, "crossmarket_quotes.json"), quotes(clock()))
         # The page checks the balance's age against the browser's own clock.
         dump(os.path.join(base, "account_balance.json"),
              {"equity": 512_340, "available": 388_120,

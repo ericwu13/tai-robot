@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /** Cuts every request that leaves the dashboard, and lists the attempts. */
 export async function cutOff(page: Page): Promise<string[]> {
@@ -38,3 +38,36 @@ export const tooSmallToTap = (page: Page) =>
       .filter((t) => t.getBoundingClientRect().height < 44)
       .map((t) => `${t.textContent} ${t.getBoundingClientRect().height}`),
   );
+
+/** Whether anything in these canvases is drawn in exactly this `#rrggbb`. */
+export const hasColour = (page: Page, canvases: string, colour: string) =>
+  page.locator(canvases).evaluateAll((all, colour) => {
+    const rgb = [1, 3, 5].map((i) => Number.parseInt(colour.slice(i, i + 2), 16));
+    return (all as HTMLCanvasElement[]).some((canvas) => {
+      const { data } = canvas
+        .getContext("2d")!
+        .getImageData(0, 0, canvas.width || 1, canvas.height || 1);
+      for (let i = 0; i < data.length; i += 4)
+        if (rgb.every((value, c) => data[i + c] === value)) return true;
+      return false;
+    });
+  }, colour);
+
+/** A finger that starts on a chart and moves up still scrolls the page. */
+export async function swipeUp(page: Page, chart: string) {
+  const plot = page.locator(chart).first();
+  await plot.evaluate((e) => e.scrollIntoView({ block: "center" }));
+  const from = await page.evaluate<number>("scrollY");
+  const box = (await plot.boundingBox())!;
+  const touch = await page.context().newCDPSession(page);
+  const finger = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) =>
+    touch.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: y === undefined ? [] : [{ x: box.x + 100, y }],
+    });
+  const y = box.y + box.height / 2;
+  await finger("touchStart", y);
+  for (let moved = 12; moved <= 144; moved += 12) await finger("touchMove", y - moved);
+  await finger("touchEnd");
+  await expect.poll(() => page.evaluate<number>("scrollY")).toBeGreaterThan(from + 50);
+}

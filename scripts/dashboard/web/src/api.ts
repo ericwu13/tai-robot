@@ -414,7 +414,7 @@ export interface BarsWindow {
   complete: boolean;
 }
 
-async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
+export async function getJson<T>(url: string, signal: AbortSignal): Promise<T> {
   const reply = await fetch(url, { signal, cache: "no-store" });
   if (!reply.ok) throw new Error(`${url} answered ${reply.status}`);
   return reply.json();

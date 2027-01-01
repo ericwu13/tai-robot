@@ -21,6 +21,12 @@ export const monthDay = (date: string) => date.slice(5, 10).replace("-", "/");
 export const sessionName = ({ session: say }: Strings, date: string, slot: Slot) =>
   (slot === "DAY" ? say.day : say.night)(monthDay(date));
 
+/** `2026-10-23|NIGHT` as a session's name. */
+export function keyName({ session: { slots } }: Strings, key: string): string {
+  const [date, slot = ""] = key.split("|");
+  return date ? `${date} ${slots[slot] ?? slot}`.trim() : "—";
+}
+
 /** A position in lots, negative when short. */
 export function lots(text: Strings, net: number | null): string {
   if (net === null) return "—";

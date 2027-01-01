@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { choose, cutOff, problems, tooSmallToTap } from "./helpers";
+import { choose, cutOff, hasColour, problems, swipeUp, tooSmallToTap } from "./helpers";
 
 const candles = (page: Page) => page.locator(".candles canvas").first();
 
@@ -184,39 +184,13 @@ test("dragging brings older days, and the view stays where it was", async ({ pag
 test("a finger moving over the candles scrolls the page", async ({ page }, info) => {
   test.skip(info.project.name !== "phone");
   await open(page, "TMF00_alpha");
-  const plot = page.locator(".candles .plot");
-  await plot.evaluate((e) => e.scrollIntoView({ block: "center" }));
-  const from = await page.evaluate<number>("scrollY");
-  const box = (await plot.boundingBox())!;
-  const touch = await page.context().newCDPSession(page);
-  const finger = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) =>
-    touch.send("Input.dispatchTouchEvent", {
-      type,
-      touchPoints: y === undefined ? [] : [{ x: box.x + 100, y }],
-    });
-  const y = box.y + box.height / 2;
-  await finger("touchStart", y);
-  for (let moved = 12; moved <= 144; moved += 12) await finger("touchMove", y - moved);
-  await finger("touchEnd");
-  await expect.poll(() => page.evaluate<number>("scrollY")).toBeGreaterThan(from + 50);
+  await swipeUp(page, ".candles .plot");
 });
 
 test("the charts follow the theme", async ({ page }, info) => {
   test.skip(info.project.name === "phone");
   await open(page, "TMF00_alpha");
-  /** Whether a candle is drawn in this theme's up colour. */
-  const drawnIn = (up: string) =>
-    page.locator(".candles canvas").evaluateAll((all, up) => {
-      const rgb = [1, 3, 5].map((i) => Number.parseInt(up.slice(i, i + 2), 16));
-      return (all as HTMLCanvasElement[]).some((canvas) => {
-        const { data } = canvas
-          .getContext("2d")!
-          .getImageData(0, 0, canvas.width || 1, canvas.height || 1);
-        for (let i = 0; i < data.length; i += 4)
-          if (rgb.every((value, c) => data[i + c] === value)) return true;
-        return false;
-      });
-    }, up);
+  const drawnIn = (colour: string) => hasColour(page, ".candles canvas", colour);
   const [dark, light] = ["#f7808a", "#b3262f"];
   await expect.poll(() => drawnIn(dark)).toBe(true);
   await page.getByText("Light", { exact: true }).locator("..").click();

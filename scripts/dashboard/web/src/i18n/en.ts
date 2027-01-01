@@ -59,6 +59,7 @@ export const en = {
     both: (night: string, day: string) => `${night} + ${day}`,
     latest: "Latest session",
     nightTick: (date: string) => `${date} N`,
+    slots: { NIGHT: "Night", DAY: "Day" } as Record<string, string>,
   },
   money: {
     label: "Money",
@@ -275,6 +276,8 @@ export const en = {
         "Each main row is one closed real sleeve trade, labelled with that sleeve only. Prices come from the broker fills on that trade's own entry and exit orders; a side with no matched fill is unattributed and is not guessed. Account episode totals stay as they are; the bridge is that session or trading day's account net minus the sum of strategy-row nets. Gross = (exit − entry) × side × lots × point value. Net also subtracts the fee and the transaction tax.",
     },
   },
+  more: (n: number) => `Show ${n} more`,
+  noLibrary: "The chart program could not be loaded. Reload the page to try again.",
   outdated: {
     body: "This page could not be loaded. The dashboard may have been updated.",
     reload: "Reload",

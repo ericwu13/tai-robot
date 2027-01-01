@@ -1,0 +1,543 @@
+.news small {
+  overflow-wrap: anywhere;
+}
+
+/* The direction, and the votes beside it */
+
+.news .lead-figure h2 {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.word {
+  font-size: 2.25rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.because {
+  margin: 4px 0 0;
+  padding: 0;
+  color: var(--ink-soft);
+  font-size: var(--small);
+  list-style: none;
+}
+
+.backdrop {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--edge);
+}
+
+.backdrop .seg {
+  width: fit-content;
+  margin: 8px 0;
+}
+
+.news .lead-plot {
+  padding: 16px 0 12px;
+}
+
+.news .lead-plot h2 {
+  margin: 0;
+  padding: 0 20px 2px;
+  font-weight: 600;
+}
+
+.tonight th[scope="row"] {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tonight p {
+  margin: 0;
+}
+
+/* Short phrases, each kept whole. */
+.but {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.tonight .vote {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tonight .vote.soft {
+  font-weight: 400;
+}
+
+.gauge {
+  position: relative;
+  display: inline-block;
+  width: 140px;
+  height: 12px;
+  vertical-align: middle;
+}
+
+.gauge::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0;
+  background: var(--edge-strong);
+}
+
+.gauge > * {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.gauge i {
+  top: 4px;
+  bottom: 4px;
+  background: currentColor;
+}
+
+.gauge b {
+  width: 1px;
+  background: var(--ink-soft);
+}
+
+.gauge .alert {
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+
+.gauge .vote {
+  background: none;
+  border-left: 1px dotted var(--ink);
+}
+
+.events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  padding: 10px 20px 0;
+  border-top: 1px solid var(--edge);
+  font-size: var(--small);
+}
+
+.events ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Charts that share a time axis */
+
+.mood .toolbar .symbols,
+.flows .toolbar .symbols {
+  margin-left: auto;
+}
+
+.mood-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.news .plot {
+  height: 200px;
+  margin-bottom: 4px;
+}
+
+.mood .plot:last-child {
+  height: 236px;
+}
+
+.drivers {
+  padding: 0 20px 16px;
+  border-left: 1px solid var(--edge);
+}
+
+.drivers > div + div {
+  margin-top: 16px;
+}
+
+.drivers ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.drivers li {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: baseline;
+  padding: 7px 0;
+  font-size: var(--small);
+}
+
+.drivers b {
+  text-align: right;
+}
+
+.drivers small {
+  display: block;
+}
+
+.drivers a,
+.headline a {
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.drivers a:hover,
+.headline a:hover {
+  text-decoration: underline;
+}
+
+.drivers .level {
+  width: 72px;
+  margin-top: 5px;
+}
+
+/* The articles */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 4px 20px 12px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.articles [aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.articles .section > * {
+  font-size: var(--small);
+}
+
+.articles td:first-child {
+  white-space: nowrap;
+}
+
+.articles .source {
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.headline {
+  width: 70%;
+}
+
+.headline small {
+  display: block;
+  max-width: 88ch;
+}
+
+.headline .chip {
+  margin-right: 8px;
+  color: var(--action);
+}
+
+.articles [data-size="strong"] .score {
+  font-weight: 600;
+}
+
+/* Scores near zero step back; the headline stays readable. */
+.articles [data-size="faint"] .headline a,
+.articles [data-size="faint"] .headline > span:not(.chip) {
+  color: var(--ink-soft);
+}
+
+.articles .notes {
+  padding-top: 12px;
+}
+
+/* Markets abroad */
+
+.toolbar .aside {
+  margin-left: auto;
+}
+
+.quotes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+}
+
+.quotes li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5em 140px;
+  gap: 2px 16px;
+  align-items: center;
+  margin: -1px 0 0 -1px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--edge);
+  border-left: 1px solid var(--edge);
+}
+
+.quotes .prices,
+.quotes .old {
+  display: block;
+}
+
+.quotes .old {
+  grid-column: 1 / -1;
+  color: var(--warn);
+}
+
+.shut .old {
+  color: var(--ink-soft);
+}
+
+.pct {
+  text-align: right;
+}
+
+.shut > summary,
+.by-date > summary {
+  padding: 10px 20px;
+  border-top: 1px solid var(--edge);
+  font-size: var(--small);
+}
+
+.quotes .chip.up {
+  color: var(--up);
+}
+
+.quotes .chip.down {
+  color: var(--down);
+}
+
+/* Foreign investors */
+
+.verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  padding: 0 20px 12px;
+}
+
+.verdict > b {
+  font-size: 1.0625rem;
+}
+
+.flow-days .plot {
+  height: 180px;
+}
+
+.flow-days .plot:first-of-type {
+  height: 200px;
+}
+
+.news .read b.up {
+  color: var(--up);
+}
+
+.news .read b.down {
+  color: var(--down);
+}
+
+.news .read b.warn {
+  color: var(--warn);
+}
+
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  padding: 0 20px 12px;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.key i {
+  margin-right: 4px;
+  font-style: normal;
+}
+
+.key .zone,
+.key .line {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  background: color-mix(in srgb, var(--ink-soft) 24%, transparent);
+}
+
+.key .line {
+  height: 2px;
+  background: var(--ink);
+  vertical-align: middle;
+}
+
+.key .dashed {
+  height: 0;
+  background: none;
+  border-top: 1px dashed var(--ink-soft);
+}
+
+.decided {
+  padding: 8px 20px 12px;
+  border-top: 1px solid var(--edge);
+}
+
+.by-date .date {
+  white-space: nowrap;
+}
+
+/* Nine columns fit from a tablet on when their names may wrap. */
+.by-date thead th {
+  white-space: normal;
+}
+
+/* The news bot */
+
+.news-bot .strip {
+  border: 0;
+  border-block: 1px solid var(--edge);
+  border-radius: 0;
+}
+
+.news-bot .strip .value {
+  font-size: 1.0625rem;
+}
+
+.news-bot .strip a {
+  color: var(--ink);
+}
+
+.halves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 0 20px;
+  padding-bottom: 12px;
+}
+
+@media (max-width: 1120px) {
+  .mood-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .drivers {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 16px 32px;
+    padding-top: 12px;
+    border-top: 1px solid var(--edge);
+    border-left: 0;
+  }
+
+  .drivers > div + div {
+    margin-top: 0;
+  }
+
+  .quotes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tonight th[scope="row"] {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 760px) {
+  .news .lead-plot h2,
+  .events,
+  .drivers,
+  .filters,
+  .verdict,
+  .key,
+  .decided,
+  .quotes li,
+  .shut > summary,
+  .by-date > summary {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .shut > summary,
+  .by-date > summary {
+    min-height: 44px;
+  }
+
+  .toolbar .aside,
+  .mood .toolbar .symbols,
+  .flows .toolbar .symbols {
+    margin-left: 0;
+  }
+
+  .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filters select {
+    width: 100%;
+  }
+
+  .filters .check {
+    align-self: end;
+  }
+
+  .quotes li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .quotes .gauge {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  /* Source, vote and time over what the vote is based on. */
+  .view .tonight tr {
+    grid-template-columns: 2fr 1fr 1fr;
+  }
+
+  .tonight .wide {
+    order: 1;
+  }
+
+  .view .checks tr {
+    grid-template-columns: 3fr 3fr 4fr;
+  }
+
+  /* The headline is a link, tall enough to tap as it is. */
+  .view .articles tr:not(.section) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0 12px;
+  }
+
+  .articles .headline {
+    width: auto;
+  }
+
+  /* The day and what W4 made of it, over the figures. */
+  .view .by-date tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .by-date .date {
+    font-weight: 600;
+  }
+
+  .by-date .verdict-of {
+    grid-area: 1 / 2 / auto / -1;
+  }
+
+  .by-date .verdict-of::before {
+    display: inline;
+    margin-right: 6px;
+    font-size: var(--small);
+  }
+}

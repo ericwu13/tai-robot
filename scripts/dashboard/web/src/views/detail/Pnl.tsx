@@ -113,8 +113,9 @@ function RealNotes({ points }: { points: PnlPoint[] }) {
 
 /** The running total at every exit. */
 function Curve({ equity, theme }: Pick<Props, "equity" | "theme">) {
-  const { lang } = useText();
-  const { pnl: say, candles } = useDetailText();
+  const text = useText();
+  const { lang } = text;
+  const { pnl: say } = useDetailText();
   const { charts, failed } = useCharts();
   const box = useRef<HTMLDivElement>(null);
   const draw = useRef(() => {});
@@ -151,7 +152,7 @@ function Curve({ equity, theme }: Pick<Props, "equity" | "theme">) {
     };
   }, [charts, theme, lang]);
   useEffect(() => draw.current(), [equity.length, equity.at(-1)?.value]);
-  if (failed) return <p class="empty">{candles.noLibrary}</p>;
+  if (failed) return <p class="empty">{text.noLibrary}</p>;
   return (
     <div
       ref={box}

@@ -1,17 +1,11 @@
 import type { ComponentChildren } from "preact";
 import type { RegimeDetail } from "../../api";
-import { monthDay } from "../../app/format";
+import { keyName, monthDay } from "../../app/format";
 import { RegimeName } from "../../components/chips";
 import { Money } from "../../components/Money";
+import { useFirst } from "../../components/useFirst";
 import { useText } from "../../i18n";
-import { type DetailStrings, useDetailText } from "../../i18n/detail";
-import { useFirst } from "./useFirst";
-
-/** `2026-10-23|NIGHT` as a session's name. */
-function keyName({ regime: { slots } }: DetailStrings, key: string): string {
-  const [date, slot = ""] = key.split("|");
-  return date ? `${date} ${slots[slot] ?? slot}`.trim() : "—";
-}
+import { useDetailText } from "../../i18n/detail";
 
 /** Where the switching stands: beside the chart its band is drawn on. */
 export function RegimeNow({ regime: r }: { regime: RegimeDetail }) {
@@ -71,7 +65,7 @@ export function RegimeNow({ regime: r }: { regime: RegimeDetail }) {
             [say.lockLeft(left!, pause.until_session, pause.session_count), say.keeps],
             text.regime.lockTip(left!),
           )}
-        {row(say.latest, keyName(detail, r.last_assessed).replace(/^\d{4}-/, ""), [
+        {row(say.latest, keyName(text, r.last_assessed).replace(/^\d{4}-/, ""), [
           !!r.manual_override && r.manual_override !== "auto" && say.manual(r.manual_override),
         ])}
       </dl>
@@ -130,7 +124,7 @@ export function RegimeEvidence({ regime: r }: { regime: RegimeDetail }) {
             {nights.map((h) => (
               <tr key={`${h.date}|${h.session}`}>
                 <td>{h.date}</td>
-                <td data-label={say.session}>{say.slots[h.session] ?? h.session}</td>
+                <td data-label={say.session}>{text.session.slots[h.session] ?? h.session}</td>
                 <td data-label={say.effective}>
                   {h.effective_regime ? <RegimeName regime={h.effective_regime} /> : "—"}
                 </td>
@@ -175,7 +169,7 @@ function Votes({ regime: r }: { regime: RegimeDetail }) {
   const status = r.vote_status;
   if (!status) return <p class="notes pad">{say.unreadable}</p>;
   const { breaker } = status;
-  const session = (key: string) => keyName(detail, key);
+  const session = (key: string) => keyName(text, key);
   return (
     <div class="votes">
       {!status.consumes_votes ? (

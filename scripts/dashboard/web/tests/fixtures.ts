@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type {
   BarsWindow, Book, Bot, BotDetail, Candle, Fleet, PnlPoint, RealBook, RegimeDetail, Sum, Trade, Trip,
 } from "../src/api";
+import type { Article, Articles, Flows, FlowDay, NewsTrend, Pulse, Vote } from "../src/views/news/api";
 
 const sum = (over: Partial<Sum> = {}): Sum => ({
   gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0, missing: 0, estimated: 0, ...over,
@@ -88,7 +89,58 @@ export const bars = (over: Partial<BarsWindow> = {}): BarsWindow => ({
   complete: true, ...over,
 });
 
+/** A news signal with nothing wrong and nothing to report. */
+export const pulse = (over: Partial<Pulse> = {}): Pulse => ({
+  available: true, threshold: 1.5, tonight: "2026-12-29|NIGHT", vote_hold: false, votes: [],
+  w3: { known: false }, w2: { configured: true, known: false }, w4: { configured: true, known: false },
+  events: { configured: true, error: "", items: [] }, drivers: { up: [], down: [] },
+  bias: { available: false }, bot: { bots: [] }, ...over,
+});
+
+export const vote = (source: string, over: Partial<Vote> = {}): Vote => ({
+  source, vote: "", vote_expired: false, known: true, stale: false, failing: false, error: "",
+  last_check: "2026-12-29 21:50", fetch_failing: false, fetch_error_streak: 0, degraded: false,
+  feeds_failed: 0, will_count: true, why_not: "", ...over,
+});
+
+export const article = (over: Partial<Article> = {}): Article => ({
+  published_at: "2026-12-29T21:50:00+08:00", scored_at: "2026-12-29T21:55:00+08:00",
+  session: "2026-12-29|NIGHT", source: "Wire", title: "Chips rise", link: "https://example.com/a",
+  summary: "", direction: "bullish", confidence: 0.8, score: 0.5, reason: "", run_net: 0.5,
+  session_net: 1.25, ...over,
+});
+
+/** The news list, counted from its articles. */
+export const articles = (items: Article[] = [], over: Partial<Articles> = {}): Articles => {
+  const count = (direction: string) => items.filter((i) => i.direction === direction).length;
+  return {
+    available: true, items, sessions: ["2026-12-29|NIGHT", "2026-12-29|DAY"],
+    sources: [{ name: "Wire", count: items.length }], total: items.length, matched: items.length,
+    summary: { bullish: count("bullish"), bearish: count("bearish"), neutral: count("neutral") },
+    latest: items[0] ? { scored_at: items[0].scored_at } : null, ...over,
+  };
+};
+
+export const trend = (over: Partial<NewsTrend> = {}): NewsTrend => ({
+  symbol: "TMF00", symbols: ["TMF00", "MXF00"], runs: [], candles: [], ...over,
+});
+
+export const flowDay = (date: string, over: Partial<FlowDay> = {}): FlowDay => ({
+  time: Date.parse(date) / 1000, date, net_oi: -45000, delta_oi: 500, equity_net: 1e9, flow_avg: 300,
+  equity_avg: 2e9, decision: "", decision_label: "No vote", kind: "none", final: true,
+  settlement: false, reason_zh: "too small", ...over,
+});
+
+export const flows = (over: Partial<Extract<Flows, { available: true }>> = {}): Flows => ({
+  available: true, thresholds: { hysteresis: 1000, strong: 5000, equity_ntd: 5e9 }, days: [],
+  price: [], symbol: "TMF00", symbols: ["TMF00"], summary: null, sources: {}, ...over,
+});
+
 export interface Replies {
+  pulse: Pulse;
+  articles: Articles | ((query: URLSearchParams) => Articles);
+  trend: NewsTrend | ((query: URLSearchParams) => NewsTrend | Promise<NewsTrend>);
+  flows: Flows;
   fleet: Fleet;
   book: Book;
   points: PnlPoint[];
@@ -101,11 +153,15 @@ export interface Replies {
   down: string[];
 }
 
+const given = <T,>(reply: T | ((query: URLSearchParams) => T), query: URLSearchParams) =>
+  typeof reply === "function" ? (reply as (query: URLSearchParams) => T)(query) : reply;
+
 /** Stands in for the server; change `replies` between polls. */
 export function serve(over: Partial<Replies> = {}) {
   const calls: string[] = [];
   const replies: Replies = {
     fleet: fleet(), book: { available: false }, points: [], account: { status: "unavailable" },
+    pulse: pulse(), articles: articles(), trend: trend(), flows: { available: false },
     detail: null, bars: bars(), control: { ok: true, message: "done" }, down: [], ...over,
   };
   const sent: RequestInit[] = [];
@@ -121,6 +177,10 @@ export function serve(over: Partial<Replies> = {}) {
       : url.startsWith("/pnl-history/") ? replies.points
       : url.startsWith("/api/bot?") ? replies.detail
       : url.startsWith("/api/bars") ? (typeof replies.bars === "function" ? await replies.bars(query) : replies.bars)
+      : url.startsWith("/api/news/pulse") ? replies.pulse
+      : url.startsWith("/api/news/trend") ? await given(replies.trend, query)
+      : url.startsWith("/api/news") ? given(replies.articles, query)
+      : url.startsWith("/api/chips/trend") ? replies.flows
       : url === "/api/control" ? replies.control
       : null;
     if (typeof reply === "string") return new Response(reply);
