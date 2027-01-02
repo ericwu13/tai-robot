@@ -772,20 +772,27 @@ class TestRealFillAttribution:
             assert _status(trade) == "real", sid
 
     def test_rejected_order_unstamps_and_the_resend_is_priced(self, tmp_path):
+        # #603: a 0-fill entry reject flattens the sim and does not re-send
+        # until the strategy goes flat and gives a new entry signal.
         sent: list[NetOrderIntent] = []
-        coord = _coord(tmp_path, {"short": _ShortOnce()}, real=("short",),
-                       executor=_recorder(sent))
+        coord = _coord(tmp_path, {"short": _Scripted({1: "short", 3: "short"})},
+                       real=("short",), executor=_recorder(sent))
         coord.start_all()
         runner = coord.sleeves["short"]
         coord.on_1m_bar(_bar(_at(9, 45)), now=_at(9, 45))
         first = coord._pending_order["seq"]
         assert coord.note_order_rejected(first, now=_at(9, 45))
         assert runner.broker.entry_order_seq == ""
+        assert runner.broker.position_size == 0
 
         coord.on_1m_bar(_bar(_at(9, 46)), now=_at(9, 46))
+        assert coord._pending_order is None
+        assert len(sent) == 1
+
+        coord.on_1m_bar(_bar(_at(9, 47)), now=_at(9, 47))
         second = coord._pending_order["seq"]
         assert second != first and sent[-1].buy_sell == "SELL"
-        assert coord.note_seq_fill(second, 39310, qty=1, now=_at(9, 47))
+        assert coord.note_seq_fill(second, 39310, qty=1, now=_at(9, 48))
         assert runner.broker.entry_order_seq == second
         assert runner.broker.real_entry_price == 39310
 

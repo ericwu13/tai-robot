@@ -424,43 +424,85 @@ table.mini td.why { white-space: normal; min-width: 160px; }
 /* 工作流程 view */
 .warnline { color: var(--warn); }
 /* 迴圈 */
-.lp-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
 #lp-view .panel { margin-bottom: 14px; }
+/* Importance is ink weight; health is a mark and a word, never colour alone. */
+.lp-head { padding: 14px 18px 10px; }
+.lp-head h3 { margin: 0; font-size: 19px; }
+.lp-head p { margin: 3px 0 0; color: var(--muted); font-size: 13px; max-width: 80ch; }
+.lp-ok { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 18px 0; }
+.lp-ok:last-child { padding-bottom: 14px; }
+.lp-ok .muted { font-size: 13px; min-width: 5.5em; }
+button.chip { border: 0; box-shadow: none; font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; }
+.chip.g::before { content: attr(data-g); width: auto; height: auto; border-radius: 0; background: none; font-weight: 700; }
 .lp-map { overflow-x: auto; padding: 6px; }
-.lp-map svg { display: block; width: 100%; min-width: 860px; height: auto; font-size: 13px; }
-.lp-n rect { fill: var(--solid); stroke: var(--line); }
+.lp-map > svg { display: block; width: 100%; min-width: 960px; height: auto; font-size: 13px; }
+.lp-n { cursor: pointer; outline: none; }
+.lp-n rect { fill: var(--solid); stroke: var(--line); transition: stroke .16s ease-out; }
 .lp-n text { fill: var(--text); text-anchor: middle; dominant-baseline: central; }
 .lp-n .age { fill: var(--muted); font-size: 11px; }
 .lp-n.input rect { fill: none; stroke: var(--off); }
 .lp-n.human rect { stroke: var(--warn); stroke-width: 1.5; }
 .lp-n.missing rect { fill: var(--bad-bg); stroke: var(--bad); stroke-dasharray: 5 4; }
 .lp-n.missing text { fill: var(--bad); }
+.lp-n.crit rect { stroke: var(--text); stroke-width: 2.5; }
+.lp-n.crit .name { font-weight: 700; }
+.lp-n .age.broken { fill: var(--bad); font-weight: 700; }
+.lp-n .age.partial { fill: var(--warn); font-weight: 700; }
+.lp-n .age.off { font-weight: 700; }
+.lp-n:hover rect { stroke: var(--ok); }
+.lp-n:focus-visible rect, .lp-n.sel rect { stroke: var(--ok); stroke-width: 3.5; }
+.lp-n .no { display: none; }
+.lp-n.lit .no { display: block; }
+.lp-n .no circle { fill: var(--ok); }
+.lp-n .no text { fill: var(--on-fill); font-size: 11px; font-weight: 700; }
+.lp-n.after .no circle { fill: var(--off); }
 .lp-e { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .lp-e.partial, .lp-e.human { stroke: var(--warn); }
 .lp-e.partial { stroke-dasharray: 12 4; }
 .lp-e.off { stroke: var(--off); stroke-dasharray: 2 4; }
 .lp-e.missing { stroke: var(--bad); stroke-dasharray: 7 5; stroke-width: 2; }
-.lp-e.lit { stroke-width: 3; }
-.lp-e.ok.lit { stroke: var(--ok); }
-#lp-filter { flex-wrap: wrap; border-radius: 22px; max-width: 100%; }
-.lp-map .dim { opacity: .16; }
-.lp-key { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 4px 14px 10px; color: var(--muted); font-size: 12px; }
+.lp-g.lit .lp-e, .lp-g.sel .lp-e, .lp-g.hot .lp-e { stroke-width: 3.5; }
+.lp-g.lit.after .lp-e { stroke-width: 1.5; }
+.lp-g.lit:not(.after) .lp-e.ok { stroke: var(--ok); marker-end: url(#lp-a-lit); }
+.lp-n, .lp-g { transition: opacity .16s ease-out; }
+.lp-n.dim { opacity: .62; }
+.lp-g.dim { opacity: .2; }
+.lp-hit { fill: none; stroke: transparent; stroke-width: 24; pointer-events: stroke; cursor: pointer; }
+.lp-mark circle { fill: var(--solid); stroke: var(--bad); stroke-width: 2; }
+.lp-mark text { fill: var(--bad); font-size: 12px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+.lp-mark.off circle { stroke: var(--off); } .lp-mark.off text { fill: var(--off); }
+.lp-mark > g { transform-box: fill-box; transform-origin: center; }
+.lp-dot { fill: var(--ok); stroke: var(--solid); stroke-width: 2; pointer-events: none; }
+.lp-key { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 4px 14px 10px; color: var(--muted); font-size: 12px; }
+#lp-key { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .lp-key svg { width: 30px; height: 8px; margin-right: 5px; vertical-align: middle; }
+/* Sticks to the bottom of the window, so the answer is beside the map on a phone. */
+.lp-sel { position: sticky; bottom: 10px; z-index: 4; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 14px;
+  padding: 10px 12px 10px 18px; border-radius: 22px; background: var(--solid); box-shadow: 0 0 0 1px var(--line), var(--lift); }
+.lp-sel[hidden] { display: none; }
+.lp-sel .say { flex: 1 1 260px; }
+.lp-sel .say b { font-size: 15px; margin-right: 8px; }
+.lp-sel .acts { display: flex; gap: 6px; }
+.lp-sel .acts button { min-width: 40px; min-height: 36px; padding: 4px 10px; }
+.lp-sel .also { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
 .lp-pad { padding: 14px 18px; }
 .lp-pad h3 { margin: 0; font-size: 16px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
-.lp-pad h3 button { margin-left: auto; font-size: 13px; }
 .lp-pad p { margin: 6px 0 0; max-width: 75ch; }
 .lp-gap.broken { color: var(--bad); }
 .lp-steps { width: 100%; margin-top: 12px; }
 .lp-steps td, .lp-steps th { white-space: normal; vertical-align: top; }
 .lp-steps td:first-child { min-width: 170px; }
+.lp-steps tr.on { background: var(--row-hover); }
 .lp-steps code { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .lp-item { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 11px 18px; border: 0; border-radius: 0;
   border-bottom: 1px solid var(--line); background: none; box-shadow: none; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
 .lp-item:last-child { border-bottom: 0; }
 .lp-item:hover, .lp-item[aria-pressed="true"] { background: var(--row-hover); }
-.lp-item:focus-visible, .lp-bar button:focus-visible { outline: 2px solid var(--ok); outline-offset: -2px; }
-.lp-item .chip { flex: 0 0 auto; min-width: 92px; justify-content: center; }
+.lp-item:focus-visible, .lp-sel button:focus-visible, .lp-ok button:focus-visible { outline: 2px solid var(--ok); outline-offset: -2px; }
+.lp-item .chip { flex: 0 0 auto; min-width: 104px; justify-content: center; }
+.lp-item .why { display: block; color: var(--muted); font-size: 13px; }
+.lp-bad { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); border: solid var(--line); border-width: 1px 0; }
+#lp-crit .lp-item { border: 0; }
 .lp-item b { display: block; }
 #lp-view h4 { margin: 18px 0 8px; font-size: 14px; }
 @media (max-width: 760px) {
@@ -792,8 +834,9 @@ details.pnl[open] > summary::before { content: "▾"; }
   </section>
 
   <section id="lp-view" hidden>
-    <div class="lp-bar"><span class="seg" id="lp-filter"></span><span class="legend" data-i18n="lp.hint"></span></div>
-    <div class="panel"><div class="lp-map" id="lp-map" tabindex="0" role="group"></div><div class="lp-key" id="lp-key"></div></div>
+    <div class="panel" id="lp-crit"></div>
+    <div class="panel"><div class="lp-map" id="lp-map"></div><div class="lp-key"><span id="lp-key"></span><span data-i18n="lp.hint"></span></div></div>
+    <div class="lp-sel" id="lp-sel" hidden></div>
     <div class="panel lp-pad" id="lp-detail" hidden></div>
     <h4 data-i18n="lp.list"></h4>
     <div class="panel" id="lp-list"></div>
@@ -1524,8 +1567,22 @@ const I18N = {
     "nav.news": "新聞訊號",
     "nav.workflows": "工作流程",
     "nav.loops": "迴圈",
-    "lp.all": "全部",
-    "lp.hint": "點一個迴圈，看它的完整路徑和斷在哪裡",
+    "lp.comma": "、",
+    "lp.head": "關鍵輸出 {p0} 個，{p1} 個的迴圈沒有正常運作",
+    "lp.head_ok": "關鍵輸出 {p0} 個，迴圈都正常運作",
+    "lp.rule": "關鍵輸出：如果它錯了、太慢或沒人理，就會下錯單、少下保護單，或持續虧損沒人擋。",
+    "lp.stops": "停在 {p0}",
+    "lp.hint": "點方塊或線，看它所屬的迴圈",
+    "lp.critical": "關鍵輸出",
+    "lp.shared": "{p0} 個迴圈共用這一步，選一個看完整路徑",
+    "lp.nowhere": "只是輸入，不屬於任何迴圈",
+    "lp.also": "也屬於",
+    "lp.flow_ok": "共 {p0} 步，走完會回到起點",
+    "lp.flow_wait": "共 {p0} 步，其中 {p1} 步要等人或只有部分接上",
+    "lp.flow_stop": "第 {p0} 步停住，回不到起點",
+    "lp.pause": "暫停動畫",
+    "lp.play": "播放動畫",
+    "lp.close": "取消選取",
     "lp.list": "所有迴圈",
     "lp.gap": "斷點",
     "lp.note": "說明",
@@ -1539,7 +1596,6 @@ const I18N = {
     "lp.records": "刻意不閉環的紀錄",
     "lp.records_note": "只供查看，不影響交易，所以不算斷掉",
     "lp.map_label": "迴圈總圖",
-    "lp.clear": "顯示全部",
     "lp.foot": "這張圖由人工整理，測試會檢查引用的程式是否還在。資料更新時間來自檔案的修改時間。",
     "lp.colon": "：",
     "header.loading": "讀取中…",
@@ -2239,8 +2295,22 @@ const I18N = {
     "nav.news": "News signals",
     "nav.workflows": "Workflows",
     "nav.loops": "Loops",
-    "lp.all": "All",
-    "lp.hint": "Pick a loop to see its full path and where it breaks",
+    "lp.comma": ", ",
+    "lp.head": "{p0} critical outputs, {p1} without a working loop",
+    "lp.head_ok": "{p0} critical outputs, all with a working loop",
+    "lp.rule": "Critical: if it is wrong, late or ignored, the bot sends a wrong order, misses a protective one, or keeps losing with nothing to stop it.",
+    "lp.stops": "Stops at {p0}",
+    "lp.hint": "Click a box or a line to see its loop",
+    "lp.critical": "critical output",
+    "lp.shared": "{p0} loops share this step. Pick one to see its full path",
+    "lp.nowhere": "An input only. It is not part of any loop",
+    "lp.also": "Also in",
+    "lp.flow_ok": "{p0} steps, and it returns to the start",
+    "lp.flow_wait": "{p0} steps, {p1} of them by hand or only partly connected",
+    "lp.flow_stop": "Stops at step {p0} and never returns to the start",
+    "lp.pause": "Pause animation",
+    "lp.play": "Play animation",
+    "lp.close": "Clear selection",
     "lp.list": "All loops",
     "lp.gap": "Where it breaks",
     "lp.note": "Note",
@@ -2254,7 +2324,6 @@ const I18N = {
     "lp.records": "Records with no loop, on purpose",
     "lp.records_note": "Kept to be looked at. They do not affect trading, so they are not faults",
     "lp.map_label": "Map of all loops",
-    "lp.clear": "Show all",
     "lp.foot": "This map is kept by hand; tests check that the code it cites still exists. Data ages are file modification times.",
     "lp.colon": ": ",
     "header.loading": "Loading…",
@@ -2535,6 +2604,19 @@ function el(tag, props, ...kids) {
   for (const c of kids) if (c !== null && c !== undefined) n.append(c instanceof Node ? c : String(c));
   return n;
 }
+// The point a share k of the way along a polyline, and whether corner q comes before it.
+function lpSpans(p) { return p.slice(1).map((q, i) => Math.hypot(q[0] - p[i][0], q[1] - p[i][1])); }
+function lpAlong(p, k) {
+  const spans = lpSpans(p);
+  let left = spans.reduce((a, b) => a + b, 0) * k, i = 0;
+  while (i < spans.length - 1 && left > spans[i]) left -= spans[i++];
+  const f = spans[i] ? left / spans[i] : 0;
+  return [p[i][0] + (p[i + 1][0] - p[i][0]) * f, p[i][1] + (p[i + 1][1] - p[i][1]) * f];
+}
+function lpBefore(p, q, k) {
+  const spans = lpSpans(p), total = spans.reduce((a, b) => a + b, 0);
+  return spans.slice(0, p.indexOf(q)).reduce((a, b) => a + b, 0) < total * k;
+}
 function svgEl(tag, attrs, ...kids) {
   const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
@@ -2810,6 +2892,7 @@ function isoAgo(iso) { const t = Date.parse(iso || ""); return Number.isNaN(t) ?
 
 const LP_CLS = { broken: "s-bad", off: "s-off", partial: "s-warn", closed: "s-ok" };
 const LP_STEP = { missing: "s-bad", off: "s-off", human: "s-warn", partial: "s-warn", ok: "s-ok" };
+const LP_GLYPH = { broken: "✕", off: "⏻", partial: "◐", closed: "✓" };
 const LP_EDGE = { ok: "--muted", partial: "--warn", human: "--warn", off: "--off", missing: "--bad" };
 const WF_CLS = { ok: "s-ok", warn: "s-warn", stale: "s-warn", bad: "s-bad", off: "s-off", unknown: "s-off", idle: "s-off" };
 function fmtSigned(v) { return v === null || v === undefined ? "—" : (v > 0 ? "+" : "") + fmtInt(Math.round(v)); }
@@ -4397,41 +4480,89 @@ const App = {
     }
   },
 
-  renderLoops() {
-    const d = this.lp, pick = this.lpPick, filter = this.lpFilter || "";
-    const shown = d.loops.filter((l) => !filter || l.status === filter);
-    const loop = shown.find((l) => l.id === pick) || null;
-    // A 30 s refresh rebuilds the lists; keep the keyboard where it was.
-    const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.lp : "";
-    const total = { id: "", label: t("lp.all"), count: d.loops.length };
-    $("lp-filter").replaceChildren(...[total, ...d.statuses].map((s) => el("button", {
-      type: "button", class: s.id === filter ? "on" : "", "aria-pressed": String(s.id === filter), "data-lp": "f:" + s.id,
-      onclick: () => { this.lpFilter = s.id; this.lpPick = ""; this.renderLoops(); } }, s.label + " " + s.count)));
-    this.drawLoopMap(d, loop ? [loop] : filter ? shown : null);
-    this.renderLoopDetail(d, loop);
-    $("lp-list").replaceChildren(...(shown.length ? shown.map((l) => el("button", {
-      type: "button", class: "lp-item", "aria-pressed": String(l === loop), "data-lp": "l:" + l.id,
-      onclick: () => {
-        this.lpPick = l === loop ? "" : l.id;
-        this.renderLoops();
-        if (this.lpPick) $("lp-map").scrollIntoView({ block: "nearest" });
-      } },
-      el("span", { class: "chip " + LP_CLS[l.status] }, l.status_label),
-      el("span", null, el("b", null, l.name), l.desc))) : [el("div", { class: "empty" }, "—")]));
-    $("lp-records").replaceChildren(el("div", { class: "sub" }, t("lp.records_note")),
-      ...d.records.map((r) => el("p", null, el("b", null, r.name + t("lp.colon")), r.desc)));
-    if (focus) for (const b of $("lp-view").querySelectorAll("[data-lp]")) if (b.dataset.lp === focus) b.focus({ preventScroll: true });
+  // The selection is a loop, a node or an edge; a loop may also have one
+  // step marked. lpSelect is its only writer: map, bar, detail, list and
+  // address all follow it.
+  lpSelect(sel, reveal) {
+    this.lpSel = sel;
+    const hash = "#loops" + (sel && sel.loop ? "=" + sel.loop : "");
+    if (location.hash !== hash) history.replaceState(null, "", hash);
+    this.renderLoops();
+    if (!reveal || !sel || !sel.loop) return;
+    const loop = this.lp.loops.find((l) => l.id === sel.loop);
+    const node = this.lpMap.at[loop.ring[loop.blocks.length ? loop.blocks[0] : 0]];
+    const box = $("lp-map"), svg = box.firstElementChild;
+    const smooth = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    box.scrollTo({ left: node[0] * svg.clientWidth / svg.viewBox.baseVal.width - box.clientWidth / 2, behavior: smooth });
+    box.scrollIntoView({ block: "nearest", behavior: smooth });
   },
 
-  drawLoopMap(d, lit) {
-    const W = 172, H = 104, BW = 134, BH = 50, X0 = 78, Y0 = 82;
+  // A click never guesses: a step many loops share offers them instead.
+  lpClick(node, edge) {
+    const d = this.lp, now = this.lpSel || {};
+    const inRing = (l) => node ? l.ring.includes(node) : l.ring.some((id, i) => id + ">" + l.ring[(i + 1) % l.ring.length] === edge);
+    const cur = d.loops.find((l) => l.id === now.loop);
+    if (cur && inRing(cur)) return this.lpSelect(now.node === node && now.edge === edge ? { loop: cur.id } : { loop: cur.id, node, edge });
+    const crit = node && d.critical.find((c) => c.node === node);
+    if (crit) return this.lpSelect({ loop: crit.loop, node });
+    const mine = d.loops.filter(inRing);
+    this.lpSelect(mine.length === 1 ? { loop: mine[0].id, node, edge } : { node, edge });
+  },
+
+  renderLoops() {
+    const d = this.lp, focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.lp : "";
+    // Ages change on every refresh; anything else is a new map. Keeping the
+    // map keeps its focus, its scroll and the running animation.
+    const sig = LANG + JSON.stringify([d.nodes.map((n) => ({ ...n, age_s: n.age_s === null })), d.edges, d.loops, d.critical]);
+    if (!this.lpMap || this.lpMap.sig !== sig) this.buildLoopMap(d, sig);
+    for (const n of d.nodes) if (this.lpMap.age[n.id]) this.lpMap.age[n.id].textContent = n.age_s === null ? "" : ago(n.age_s);
+    const loop = d.loops.find((l) => l.id === (this.lpSel || {}).loop) || null;
+    if (!loop && this.lpSel && this.lpSel.loop) this.lpSel = null;     // a link to a loop that is gone
+    this.paintLoopMap(d, loop);
+    this.renderCritical(d);
+    this.renderLoopBar(d, loop);
+    this.renderLoopDetail(d, loop);
+    $("lp-list").replaceChildren(...d.loops.map((l) => el("button", {
+      type: "button", class: "lp-item", "aria-pressed": String(l === loop), "data-lp": "l:" + l.id,
+      onclick: () => this.lpSelect(l === loop ? null : { loop: l.id }, true) },
+      this.lpChip(l.status, l.status_label),
+      el("span", null, el("b", null, l.name), l.desc))));
+    $("lp-records").replaceChildren(el("div", { class: "sub" }, t("lp.records_note")),
+      ...d.records.map((r) => el("p", null, el("b", null, r.name + t("lp.colon")), r.desc)));
+    if (focus) for (const b of $("lp-view").querySelectorAll("[data-lp]")) if (b.dataset.lp === focus) { b.focus({ preventScroll: true }); break; }
+  },
+
+  lpChip(status, label) { return el("span", { class: "chip g " + LP_CLS[status], "data-g": LP_GLYPH[status] }, label); },
+
+  renderCritical(d) {
+    const name = Object.fromEntries(d.nodes.map((n) => [n.id, n.label]));
+    const loops = Object.fromEntries(d.loops.map((l) => [l.id, l]));
+    const works = (c) => c.status === "closed" || c.status === "partial";
+    const open = (c) => () => this.lpSelect({ loop: c.loop, node: c.node }, true);
+    const bad = d.critical.filter((c) => !works(c));
+    const at = (c) => {
+      const l = loops[c.loop];
+      return t("lp.stops", { p0: l.blocks.map((i) => name[l.ring[i]] + " → " + name[l.ring[(i + 1) % l.ring.length]]).join(t("lp.comma")) });
+    };
+    $("lp-crit").replaceChildren(
+      el("div", { class: "lp-head" },
+        el("h3", null, t(bad.length ? "lp.head" : "lp.head_ok", { p0: d.critical.length, p1: bad.length })),
+        el("p", null, t("lp.rule"))),
+      el("div", { class: "lp-bad" }, ...bad.map((c) => el("button", { type: "button", class: "lp-item", "data-lp": "c:" + c.node, onclick: open(c) },
+        this.lpChip(c.status, c.status_label),
+        el("span", null, el("b", null, name[c.node]), c.gap, el("span", { class: "why" }, at(c)))))),
+      ...["partial", "closed"].map((status) => d.critical.filter((c) => c.status === status)).filter((g) => g.length).map((group) =>
+        el("div", { class: "lp-ok" }, el("span", { class: "muted" }, group[0].status_label),
+          ...group.map((c) => el("button", { type: "button", class: "chip g " + LP_CLS[c.status], "data-g": LP_GLYPH[c.status],
+            "data-lp": "c:" + c.node, title: c.gap, onclick: open(c) }, name[c.node])))));
+  },
+
+  buildLoopMap(d, sig) {
+    const W = 172, H = 98, BW = 138, BH = 50, X0 = 82, Y0 = 82;
     const xy = (c, r) => [X0 + c * W, Y0 + r * H];
-    const at = {};
-    for (const n of d.nodes) at[n.id] = xy(n.col, n.row);
-    const nodesLit = new Set(), edgesLit = new Set();
-    for (const l of lit || []) l.ring.forEach((id, i) => {
-      nodesLit.add(id); edgesLit.add(id + ">" + l.ring[(i + 1) % l.ring.length]);
-    });
+    const at = {}, name = {}, crit = {}, age = {}, nodes = {}, edges = {};
+    for (const n of d.nodes) { at[n.id] = xy(n.col, n.row); name[n.id] = n.label; }
+    for (const c of d.critical) crit[c.node] = c;
     // Cut a path end back to the edge of the box it starts or stops in.
     const clip = (box, inside, next) => {
       const dx = next[0] - inside[0], dy = next[1] - inside[1];
@@ -4440,37 +4571,174 @@ const App = {
       const k = Math.min(tx, ty);
       return [inside[0] + dx * k, inside[1] + dy * k];
     };
-    const paths = d.edges.map((e) => {
-      const p = e.route.length ? e.route.map(([c, r]) => xy(c, r)) : [at[e.from], at[e.to]];
-      const n = p.length;
+    const line = (p) => "M" + p.map((q) => q.map(Math.round).join(" ")).join("L");
+    const hits = [];
+    for (const e of d.edges) {
+      const p = e.route.length ? e.route.map(([c, r]) => xy(c, r)) : [at[e.from], at[e.to]], n = p.length, key = e.from + ">" + e.to;
       const first = clip(at[e.from], p[0], p[1]), last = clip(at[e.to], p[n - 1], p[n - 2]);
       p[0] = first; p[n - 1] = last;
-      const on = edgesLit.has(e.from + ">" + e.to);
-      return svgEl("path", { d: "M" + p.map((q) => q.map(Math.round).join(" ")).join("L"),
-        class: "lp-e " + e.state + (on ? " lit" : lit ? " dim" : ""), "marker-end": "url(#lp-a-" + (on && e.state === "ok" ? "lit" : e.state) + ")",
-        "stroke-linejoin": "round" });
-    });
-    // Lit paths last, so a dimmed one never crosses over them.
-    paths.sort((a, b) => a.classList.contains("lit") - b.classList.contains("lit"));
-    const boxes = d.nodes.map((n) => {
-      const [x, y] = at[n.id], aged = n.age_s !== null;
-      return svgEl("g", { class: "lp-n " + n.kind + (lit && !nodesLit.has(n.id) ? " dim" : "") },
+      const g = svgEl("g", { class: "lp-g" }, svgEl("path", { d: line(p), class: "lp-e " + e.state,
+        "marker-end": "url(#lp-a-" + e.state + ")", "stroke-linejoin": "round" }));
+      let mark = null, badge = null;
+      if (e.state === "missing" || e.state === "off") {
+        const [x, y] = lpAlong(p, .5), unread = e.switch && e.switch.value === null;
+        mark = svgEl("g", null, svgEl("circle", { cx: x, cy: y, r: 10 }), svgEl("text", { x, y }, unread ? "?" : LP_GLYPH[e.state === "off" ? "off" : "broken"]));
+        badge = svgEl("g", { class: "lp-g lp-mark " + e.state }, mark);
+      }
+      const count = d.loops.filter((l) => l.ring.some((id, i) => id + ">" + l.ring[(i + 1) % l.ring.length] === key)).length;
+      hits.push(svgEl("path", { d: line(p), class: "lp-hit", "data-edge": key },
+        svgEl("title", null, name[e.from] + " → " + name[e.to] + t("lp.colon") + e.state_label + (count > 1 ? " (" + count + ")" : ""))));
+      edges[key] = { g, p, mark, badge, state: e.state };
+    }
+    const boxes = d.nodes.map((n, i) => {
+      const [x, y] = at[n.id], c = crit[n.id], bad = c && c.status !== "closed";
+      const second = bad ? svgEl("text", { x, y: y + 11, class: "age " + c.status }, LP_GLYPH[c.status] + " " + c.status_label)
+        : n.age_s !== null ? (age[n.id] = svgEl("text", { x, y: y + 11, class: "age" })) : null;
+      const no = svgEl("text", { x: x - BW / 2 + 3, y: y - BH / 2 + 3 });
+      const g = svgEl("g", { class: "lp-n " + n.kind + (c ? " crit" : ""), role: "button", tabindex: i ? -1 : 0, "data-node": n.id, "data-lp": "n:" + n.id,
+        "aria-label": [n.label, c && t("lp.critical"), c && c.status_label].filter(Boolean).join(", ") },
         svgEl("rect", { x: x - BW / 2, y: y - BH / 2, width: BW, height: BH, rx: 12 }),
-        svgEl("text", { x, y: aged ? y - 8 : y }, n.label),
-        aged ? svgEl("text", { x, y: y + 11, class: "age" }, ago(n.age_s)) : null);
+        svgEl("text", { x, y: second ? y - 8 : y, class: "name" }, n.label), second,
+        svgEl("g", { class: "no" }, svgEl("circle", { cx: x - BW / 2 + 3, cy: y - BH / 2 + 3, r: 9.5 }), no));
+      nodes[n.id] = { g, no };
+      return g;
     });
     const cols = Math.max(...d.nodes.map((n) => n.col)), rows = Math.max(...d.nodes.map((n) => n.row));
-    const box = $("lp-map"), left = box.scrollLeft;
-    box.replaceChildren(svgEl("svg", { viewBox: "0 0 " + (X0 * 2 + cols * W + 34) + " " + (Y0 + rows * H + 44), "aria-hidden": "true" },
+    const box = $("lp-map"), left = box.scrollLeft, lines = svgEl("g", null, ...Object.values(edges).map((e) => e.g));
+    // The dot runs under the boxes and the break marks: through one, into the other.
+    const dot = svgEl("circle", { r: 7, class: "lp-dot", visibility: "hidden" });
+    box.replaceChildren(svgEl("svg", { viewBox: "0 0 " + (X0 * 2 + cols * W + 34) + " " + (Y0 + rows * H + 66), role: "group", "aria-label": t("lp.map_label") },
       svgEl("defs", null, ...Object.entries({ ...LP_EDGE, lit: "--ok" }).map(([s, color]) => svgEl("marker", { id: "lp-a-" + s, viewBox: "0 0 8 8", refX: 7, refY: 4,
         markerWidth: 9, markerHeight: 9, markerUnits: "userSpaceOnUse", orient: "auto" },
         svgEl("path", { d: "M0 0L8 4L0 8z", style: "fill:var(" + color + ")" })))),
-      ...paths, ...boxes));
+      lines, dot, ...Object.values(edges).map((e) => e.badge).filter(Boolean), svgEl("g", null, ...hits), ...boxes));
     box.scrollLeft = left;
-    box.setAttribute("aria-label", t("lp.map_label"));
+    for (const run of this.lpRuns || []) run.cancel();
+    this.lpRuns = [];
+    this.lpMap = { sig, at, age, nodes, edges, lines, dot, flow: "" };
     const seen = new Map(d.edges.map((e) => [e.state, e.state_label]));
     $("lp-key").replaceChildren(...Object.keys(LP_EDGE).filter((s) => seen.has(s)).map((s) => el("span", null,
       svgEl("svg", { viewBox: "0 0 30 8", "aria-hidden": "true" }, svgEl("path", { d: "M0 4H30", class: "lp-e " + s })), seen.get(s))));
+  },
+
+  paintLoopMap(d, loop) {
+    const m = this.lpMap, sel = this.lpSel || {}, step = {};
+    const stop = loop && loop.blocks.length ? loop.blocks[0] : Infinity;
+    if (loop) loop.ring.forEach((id, i) => { step[id] = i; step[id + ">" + loop.ring[(i + 1) % loop.ring.length]] = i; });
+    const paint = (g, key, picked, late) => {
+      g.classList.toggle("lit", key in step);
+      g.classList.toggle("dim", !!loop && !(key in step));
+      g.classList.toggle("after", step[key] > late);
+      g.classList.toggle("sel", picked);
+    };
+    for (const [id, n] of Object.entries(m.nodes)) {
+      paint(n.g, id, sel.node === id, stop);
+      n.no.textContent = id in step ? step[id] + 1 : "";
+      n.g.setAttribute("aria-pressed", String(sel.node === id));
+    }
+    for (const [key, e] of Object.entries(m.edges)) {
+      paint(e.g, key, sel.edge === key, stop);
+      if (e.badge) paint(e.badge, key, false, stop);
+      if (key in step) m.lines.append(e.g);       // lit lines cross over dimmed ones
+    }
+    const flow = loop ? loop.id : "";
+    if (m.flow !== flow) { m.flow = flow; this.runLoopFlow(loop); }
+  },
+
+  // One dot travels the ring in its real direction. It waits at a step done
+  // by hand, and a broken loop's dot stops at the break and never gets round.
+  runLoopFlow(loop) {
+    const m = this.lpMap, SPEED = 330;
+    for (const run of this.lpRuns || []) run.cancel();
+    this.lpRuns = [];
+    m.dot.setAttribute("visibility", loop ? "visible" : "hidden");
+    if (!loop) return;
+    const stops = [];                              // [x, y, ms, opacity]
+    let ms = 0, block = null;
+    const go = (q) => {
+      const last = stops[stops.length - 1];
+      if (last) ms += Math.hypot(q[0] - last[0], q[1] - last[1]) / SPEED * 1000;
+      stops.push([q[0], q[1], ms, 1]);
+    };
+    const wait = (w, o) => { const last = stops[stops.length - 1]; ms += w; stops.push([last[0], last[1], ms, o]); };
+    go(m.at[loop.ring[0]]);
+    for (let i = 0; i < loop.ring.length && !block; i++) {
+      const to = loop.ring[(i + 1) % loop.ring.length], e = m.edges[loop.ring[i] + ">" + to];
+      if (loop.blocks.includes(i)) {
+        block = e;
+        const mid = lpAlong(e.p, .5);
+        for (const q of e.p) { if (lpBefore(e.p, q, .5)) go(q); }
+        go(mid); wait(1100, 1); wait(350, 0); wait(500, 0);
+        break;
+      }
+      for (const q of e.p) go(q);
+      if (e.state === "human" || e.state === "partial") wait(550, 1);
+      go(m.at[to]);
+    }
+    const end = block ? lpAlong(block.p, .5) : m.at[loop.ring[0]];
+    m.dot.style.transform = "translate(" + end[0] + "px," + end[1] + "px)";
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches || !m.dot.animate) return;
+    const frames = stops.map(([x, y, at, o]) => ({ transform: "translate(" + x + "px," + y + "px)", opacity: o, offset: at / ms }));
+    const timing = { duration: ms, iterations: Infinity };
+    this.lpRuns = [m.dot.animate(frames, timing)];
+    if (block) {                                   // the mark takes the hit as the dot arrives
+      const hit = ms - 1950, at = (x) => (hit + x) / ms;
+      this.lpRuns.push(block.mark.animate([{ transform: "scale(1)", offset: 0 }, { transform: "scale(1)", offset: at(0) },
+        { transform: "scale(1.5)", offset: at(160) }, { transform: "scale(1)", offset: at(520) }, { transform: "scale(1)", offset: 1 }], timing));
+    }
+    if (this.lpStill) for (const run of this.lpRuns) run.pause();
+  },
+
+  renderLoopBar(d, loop) {
+    const sel = this.lpSel, bar = $("lp-sel");
+    const name = Object.fromEntries(d.nodes.map((n) => [n.id, n.label]));
+    bar.hidden = !sel;
+    if (!sel) return bar.replaceChildren();
+    const at = sel.edge ? sel.edge.split(">").map((id) => name[id]).join(" → ") : sel.node ? name[sel.node] : "";
+    const mine = !sel.node && !sel.edge ? [] : d.loops.filter((l) => l !== loop && (sel.node ? l.ring.includes(sel.node)
+      : l.ring.some((id, i) => id + ">" + l.ring[(i + 1) % l.ring.length] === sel.edge)));
+    let say = mine.length ? t("lp.shared", { p0: mine.length }) : t("lp.nowhere");
+    if (loop) {
+      const states = loop.ring.map((id, i) => this.lpMap.edges[id + ">" + loop.ring[(i + 1) % loop.ring.length]].state);
+      const waits = states.filter((s) => s === "human" || s === "partial").length;
+      say = loop.blocks.length ? t("lp.flow_stop", { p0: loop.blocks[0] + 1 }) : t(waits ? "lp.flow_wait" : "lp.flow_ok", { p0: states.length, p1: waits });
+    }
+    // Only a new selection is announced; a refresh writes nothing here.
+    const key = LANG + this.lpMap.sig.length + JSON.stringify(sel) + !!this.lpStill;
+    if (this.lpBarKey === key && bar.firstChild) return;
+    this.lpBarKey = key;
+    const still = !!this.lpStill;
+    bar.replaceChildren(...[
+      el("span", { class: "say", role: "status" }, el("b", null, loop ? loop.name : at), " ", say),
+      loop ? this.lpChip(loop.status, loop.status_label) : null,
+      el("span", { class: "acts" },
+        loop && this.lpRuns.length ? el("button", { type: "button", "data-lp": "still", "aria-label": t(still ? "lp.play" : "lp.pause"), title: t(still ? "lp.play" : "lp.pause"),
+          onclick: () => { this.lpStill = !still; for (const run of this.lpRuns) run[still ? "play" : "pause"](); this.renderLoops(); } }, still ? "▶" : "❚❚") : null,
+        el("button", { type: "button", "data-lp": "close", "aria-label": t("lp.close"), title: t("lp.close"), onclick: () => this.lpSelect(null) }, "✕")),
+      mine.length ? el("span", { class: "also" }, loop ? el("span", { class: "muted" }, at + t("lp.colon") + t("lp.also")) : null,
+        ...mine.map((l) => el("button", { type: "button", class: "chip g " + LP_CLS[l.status], "data-g": LP_GLYPH[l.status], title: l.status_label,
+          onclick: () => this.lpSelect({ loop: l.id }) }, l.name))) : null].filter(Boolean));
+  },
+
+  // Arrow keys walk the map; Tab enters and leaves it in one stop.
+  lpKey(ev) {
+    if (!this.lpOpen || !this.lpMap) return;
+    if (ev.key === "Escape" && this.lpSel) return this.lpSelect(null);
+    const id = ev.target.dataset && ev.target.dataset.node, m = this.lpMap;
+    if (!id) return;
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); return this.lpClick(id); }
+    const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[ev.key];
+    if (!dir) return;
+    ev.preventDefault();
+    let best = null, least = Infinity;
+    for (const [other, q] of Object.entries(m.at)) {
+      const dx = q[0] - m.at[id][0], dy = q[1] - m.at[id][1], along = dx * dir[0] + dy * dir[1], off = Math.abs(dx * dir[1]) + Math.abs(dy * dir[0]);
+      if (along > 1 && along + off * 2 < least) { least = along + off * 2; best = other; }
+    }
+    if (!best) return;
+    m.nodes[id].g.setAttribute("tabindex", -1);
+    m.nodes[best].g.setAttribute("tabindex", 0);
+    m.nodes[best].g.focus();
   },
 
   renderLoopDetail(d, loop) {
@@ -4479,10 +4747,12 @@ const App = {
     if (!loop) return box.replaceChildren();
     const node = Object.fromEntries(d.nodes.map((n) => [n.id, n]));
     const edge = Object.fromEntries(d.edges.map((e) => [e.from + ">" + e.to, e]));
+    const sel = this.lpSel || {};
     const rows = loop.ring.map((id, i) => {
       const to = loop.ring[(i + 1) % loop.ring.length], e = edge[id + ">" + to];
-      return el("tr", null,
-        el("td", null, node[id].label + " → " + node[to].label),
+      const on = sel.node ? sel.node === id : sel.edge === id + ">" + to;
+      return el("tr", { class: on ? "on" : "" },
+        el("td", null, (i + 1) + ". " + node[id].label + " → " + node[to].label),
         el("td", null, el("span", { class: "chip " + LP_STEP[e.state] }, e.state_label)),
         el("td", null, e.note ? el("div", null, e.note) : null,
           e.switch ? el("div", null, t("lp.switch", { p0: e.switch.key, p1: t(e.switch.value ? "lp.on" : "lp.off") })) : null,
@@ -4490,8 +4760,7 @@ const App = {
         el("td", null, ago(node[id].age_s)));
     });
     box.replaceChildren(
-      el("h3", null, loop.name, el("span", { class: "chip " + LP_CLS[loop.status] }, loop.status_label),
-        el("button", { type: "button", "data-lp": "clear", onclick: () => { this.lpPick = ""; this.renderLoops(); } }, t("lp.clear"))),
+      el("h3", null, loop.name, this.lpChip(loop.status, loop.status_label)),
       el("p", null, loop.desc),
       ...(loop.gap ? [el("p", { class: "lp-gap " + loop.status }, el("b", null, t(loop.status === "broken" ? "lp.gap" : "lp.note") + t("lp.colon")), loop.gap)] : []),
       ...(loop.switch_unread ? [el("p", { class: "sub" }, t("lp.unread"))] : []),
@@ -4905,7 +5174,9 @@ const App = {
     this.current = m ? decodeURIComponent(m[1]) : null;
     this.newsOpen = location.hash === "#news";
     this.wfOpen = location.hash === "#workflows";
-    this.lpOpen = location.hash === "#loops";
+    const lp = location.hash.match(/^#loops(?:=([a-z_]+))?$/);
+    this.lpOpen = !!lp;
+    if (lp) this.lpSel = lp[1] ? { loop: lp[1] } : null;
     const view = this.newsOpen ? "news" : this.wfOpen ? "workflows" : this.lpOpen ? "loops" : "";
     for (const b of $("nav").children) b.classList.toggle("on", b.dataset.view === view);
     $("fleet-view").hidden = !!this.current || this.newsOpen || this.wfOpen || this.lpOpen;
@@ -5798,6 +6069,16 @@ const App = {
     setInterval(() => this.refreshNews(), 60000);
     setInterval(() => this.refreshWorkflows(), 30000);
     setInterval(() => this.refreshLoops(), 30000);
+    $("lp-map").addEventListener("click", (ev) => {
+      const hit = ev.target.closest("[data-node],[data-edge]");
+      if (hit) this.lpClick(hit.dataset.node, hit.dataset.edge);
+      else if (this.lpSel) this.lpSelect(null);
+    });
+    for (const [type, on] of [["pointerover", true], ["pointerout", false]]) $("lp-map").addEventListener(type, (ev) => {
+      const e = ev.target.dataset && this.lpMap && this.lpMap.edges[ev.target.dataset.edge];
+      if (e) e.g.classList.toggle("hot", on);
+    });
+    addEventListener("keydown", (ev) => this.lpKey(ev));
     setInterval(() => this.renderUpdated(), 1000);
     setInterval(() => this.renderBalance(), 1000);
   },

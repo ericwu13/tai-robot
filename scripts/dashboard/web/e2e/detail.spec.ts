@@ -45,7 +45,7 @@ test("nothing sticks out at the widths in between", async ({ page }, info) => {
   test.skip(info.project.name === "phone");
   await open(page, "TMF00_delta");
   const tabs = page.locator(".records .toolbar label");
-  for (const width of [761, 820, 1000, 1087, 1121, 1180]) {
+  for (const width of [761, 820, 900, 1000, 1087, 1101, 1121, 1180]) {
     await page.setViewportSize({ width, height: 900 });
     for (let i = 0; i < (await tabs.count()); i++) {
       await tabs.nth(i).click();

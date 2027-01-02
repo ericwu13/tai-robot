@@ -94,7 +94,9 @@ Window: the weekend, market closed until Mon 08:45 TPE. Per bot that has ≥1 mi
 Builds with this change stamp the `SendFutureOrderCLR` seq onto the trade when the order is sent
 (`Trade.entry_order_seq` / `exit_order_seq`, via `SimulatedBroker.note_real_order_sent`). The proof
 then no longer depends on a fill being confirmed. `real_pnl.is_real_order` decides those rows by
-the seq, and a stray price is no longer proof. This audit uses that same proof: it never
+the seq, and a stray price is no longer proof, except a `source: "paper"` row with no `real_lots`
+(missing or null) and no recorded real fill price > 0, which stays out even when it carries seqs
+(#587). Rows marked `handoff` keep the seq rule. This audit uses that same proof: it never
 auto-labels PAPER a trade with a non-empty entry or exit seq (the row stays UNKNOWN for hand
 review; `--override IDX=PAPER` still applies). Legacy rows, which lack the keys, keep the price
 rule, so this audit is still how to clear their planted prices.
