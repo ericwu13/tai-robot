@@ -542,9 +542,25 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) {
   .loops li > button {
     min-height: 44px;
+  }
+
+  .acts button {
+    width: 44px;
+  }
+}
+
+/* The page's header does not stay there, see app.css. */
+@media (max-height: 500px) {
+  .bar {
+    top: 16px;
+  }
+}
+
+@media (max-width: 760px) {
+  .loops li > button {
     padding-right: 16px;
     padding-left: 16px;
   }
@@ -577,10 +593,6 @@
 
   .bar h2 {
     margin-right: auto;
-  }
-
-  .acts button {
-    width: 44px;
   }
 
   .hint {

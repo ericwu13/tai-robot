@@ -442,6 +442,12 @@
   }
 }
 
+@media (max-width: 760px), (pointer: coarse) {
+  .shut > summary,
+  .by-date > summary {
+    min-height: 44px;
+  }}
+
 @media (max-width: 760px) {
   .news .lead-plot h2,
   .events,
@@ -454,11 +460,6 @@
   .by-date > summary {
     padding-right: 16px;
     padding-left: 16px;
-  }
-
-  .shut > summary,
-  .by-date > summary {
-    min-height: 44px;
   }
 
   .toolbar .aside,
@@ -513,8 +514,10 @@
   }
 
   /* The day and what W4 made of it, over the figures. */
+  /* Where a name takes two lines, the figures still stand on one. */
   .view .by-date tr {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
   }
 
   .by-date .date {

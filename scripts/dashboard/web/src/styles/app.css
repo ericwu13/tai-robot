@@ -44,7 +44,7 @@ p {
 /* Header */
 
 header {
-  --gutter: max(24px, (100vw - var(--page)) / 2);
+  --gutter: max(24px, var(--side), (100vw - var(--page)) / 2);
   position: sticky;
   top: 0;
   z-index: 1;
@@ -190,7 +190,7 @@ main {
   width: 100%;
   max-width: calc(var(--page) + 48px);
   margin: 0 auto;
-  padding: 24px;
+  padding: 24px max(24px, var(--side));
 }
 
 .banner {
@@ -210,14 +210,15 @@ footer {
   width: 100%;
   max-width: calc(var(--page) + 48px);
   margin: 0 auto;
-  padding: 0 24px 20px;
+  padding: 0 max(24px, var(--side)) 20px;
   color: var(--ink-soft);
   font-size: 0.75rem;
 }
 
-.toast {
+.toast,
+.tip {
   position: fixed;
-  inset: auto 24px 24px auto;
+  inset: auto max(24px, var(--side)) 24px auto;
   padding: 10px 16px;
   background: var(--raised);
   border: 1px solid var(--edge-strong);
@@ -231,6 +232,22 @@ footer {
 
 .toast:empty {
   visibility: hidden;
+}
+
+.tip {
+  max-width: min(60ch, 100vw - 2 * max(16px, var(--side)));
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* What a mouse finds by hovering is marked where it takes a tap. */
+@media (hover: none) {
+  main :is(h2, h3, p, span, small, th, b)[title]:not(.link *),
+  main li[title]:not(:has(*)),
+  main [title] > dt {
+    text-decoration: underline dotted var(--ink-soft);
+    text-underline-offset: 4px;
+  }
 }
 
 /* Not wide enough for one line: the state and the switches get their own.
@@ -256,6 +273,35 @@ footer {
   }
 }
 
+/* Fingers: a phone either way up, and a tablet. */
+@media (max-width: 760px), (pointer: coarse) {
+  nav a {
+    height: 44px;
+  }
+
+  .seg label {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .seg {
+    padding: 0;
+    border: 0;
+  }
+
+  /* The mark is smaller than the area that takes the tap. */
+  .seg [data-on]::before {
+    inset: 6px 2px;
+  }
+}
+
+/* A phone on its side: its little height is for the figures. */
+@media (max-height: 500px) {
+  header {
+    position: relative;
+  }
+}
+
 /* Phone: the views move to the thumb, the header keeps the state. */
 @media (max-width: 760px) {
   #app {
@@ -273,21 +319,6 @@ footer {
     grid-area: 1 / 2 / auto / -1;
     justify-self: end;
     gap: 0;
-  }
-
-  .seg label {
-    min-width: 44px;
-    height: 44px;
-  }
-
-  .seg {
-    padding: 0;
-    border: 0;
-  }
-
-  /* The mark is smaller than the area that takes the tap. */
-  .seg [data-on]::before {
-    inset: 6px 2px;
   }
 
   .market {
@@ -309,7 +340,7 @@ footer {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     margin: 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding: 0 var(--side) env(safe-area-inset-bottom);
     background: var(--layer);
     border-top: 1px solid var(--edge);
   }
@@ -330,15 +361,24 @@ footer {
   }
 
   main {
-    padding: 16px;
+    padding: 16px max(16px, var(--side));
   }
 
   footer {
     justify-content: flex-start;
-    padding: 0 16px 16px;
+    padding: 0 max(16px, var(--side)) 16px;
   }
 
-  .toast {
+  .toast,
+  .tip {
     inset: auto 16px calc(72px + env(safe-area-inset-bottom));
+  }
+}
+
+/* The smallest phones, and larger ones with the text enlarged: an em is the
+   text size set in the browser. */
+@media (max-width: 22em) {
+  main .seg {
+    flex-wrap: wrap;
   }
 }

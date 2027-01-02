@@ -351,6 +351,10 @@ pre {
 }
 
 @media (max-width: 1120px) {
+  .trades .num + :not(.num) {
+    padding-left: 16px;
+  }
+
   .beside[data-rail="true"],
   .pnl {
     grid-template-columns: minmax(0, 1fr);
@@ -377,11 +381,17 @@ pre {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) {
   .back {
     margin: -12px 0;
   }
 
+  .section button {
+    height: 44px;
+  }
+}
+
+@media (max-width: 760px) {
   .controls {
     width: 100%;
   }
@@ -416,10 +426,6 @@ pre {
 
   .votes li {
     grid-template-columns: 1fr auto;
-  }
-
-  .section button {
-    height: 44px;
   }
 
   /* Entry over exit, and simulated over real. */
@@ -479,5 +485,25 @@ pre {
     padding: 12px 16px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+}
+
+/* The smallest phones and enlarged text, as in app.css: what a trade made goes
+   below its prices. */
+@media (max-width: 22em) {
+  .view .trades tr:not(.section) {
+    grid-template-columns: 4fr 5fr 4fr;
+  }
+
+  .trades .why {
+    grid-area: 3 / 1;
+  }
+
+  .trades .sim {
+    grid-area: 3 / 2;
+  }
+
+  .trades .real {
+    grid-area: 3 / 3;
   }
 }
