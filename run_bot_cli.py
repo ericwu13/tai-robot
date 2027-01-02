@@ -18,6 +18,7 @@ Examples (source / oreopie):
   python run_bot_cli.py evolve-portfolio --config ../portfolio.yaml --dry-run --no-discord
   python run_bot_cli.py scorecard --config ../portfolio.yaml --day 2026-12-21
   python run_bot_cli.py monthly-netting --config ../portfolio.yaml --month 2026-12
+  python run_bot_cli.py news-outcome --config ../portfolio.yaml --news-log data/news/news_log.jsonl
 
 Packaged EXE (no Python on PATH), from the install folder:
   tai_backtest.exe list
@@ -216,6 +217,12 @@ def cmd_monthly_netting(args) -> int:
     return cli_main(args)
 
 
+def cmd_news_outcome(args) -> int:
+    # Offline: files only. Never imports COM, never logs in.
+    from src.scorecard.news_outcome import cli_main
+    return cli_main(args)
+
+
 def cmd_backtest(args) -> int:
     parse_yyyymmdd(args.start)
     parse_yyyymmdd(args.end)
@@ -234,6 +241,7 @@ COMMANDS = {
     "evolve-portfolio": cmd_evolve_portfolio,
     "scorecard": cmd_scorecard,
     "monthly-netting": cmd_monthly_netting,
+    "news-outcome": cmd_news_outcome,
 }
 
 
