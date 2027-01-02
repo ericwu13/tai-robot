@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type BookRange, getBook, getFleet } from "../api";
+import type { Answer } from "../control/send";
 import { Text, texts } from "../i18n";
+import { Detail } from "../views/detail";
 import { Overview } from "../views/fleet/Overview";
 import { NotYet } from "../views/NotYet";
 import { Header, LANGS, THEMES } from "./Header";
@@ -25,9 +27,14 @@ export function App() {
   );
   // Kept here so a look at a bot does not lose it. Every visit opens on real.
   const [paper, setPaper] = useState(false);
-  const reconnected = useReconnected(fleet.failed);
-
   const text = texts[lang];
+  const [toast, say] = useToast();
+  const wasDown = useRef(false);
+  useEffect(() => {
+    if (wasDown.current && !fleet.failed) say({ ok: true, message: text.reconnected });
+    wasDown.current = fleet.failed;
+  }, [fleet.failed]);
+
   const name = route.view === "bot" ? route.id : text.views[route.view];
   useLayoutEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-Hant-TW" : "en";
@@ -54,8 +61,10 @@ export function App() {
             {text.offline}
           </p>
         )}
-        {route.view !== "bots" ? (
-          <NotYet route={route} />
+        {route.view === "bot" ? (
+          <Detail key={route.id} id={route.id} fleet={fleet} theme={theme} onSay={say} />
+        ) : route.view !== "bots" ? (
+          <NotYet view={route.view} />
         ) : fleet.data && (book.data || book.failed) ? (
           // Not before the book has answered: without one the figures come from
           // the bots, and the page would open on a number it then corrects.
@@ -81,25 +90,20 @@ export function App() {
           </>
         )}
       </footer>
-      <p class="toast" role="status">
-        {reconnected && text.reconnected}
+      <p class="toast" role="status" data-bad={(toast && !toast.ok) || undefined}>
+        {toast?.message}
       </p>
     </Text.Provider>
   );
 }
 
-/** True for a few seconds once a failure is over. */
-function useReconnected(failed: boolean): boolean {
-  const [shown, setShown] = useState(false);
+/** The last thing worth saying, for a few seconds. */
+function useToast(): [Answer | null, (toast: Answer) => void] {
+  const [toast, setToast] = useState<Answer | null>(null);
   useEffect(() => {
-    if (!failed) return;
-    setShown(false);
-    return () => setShown(true);
-  }, [failed]);
-  useEffect(() => {
-    if (!shown) return;
-    const timer = setTimeout(() => setShown(false), TOAST_MS);
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), TOAST_MS);
     return () => clearTimeout(timer);
-  }, [shown]);
-  return shown;
+  }, [toast]);
+  return [toast, setToast];
 }

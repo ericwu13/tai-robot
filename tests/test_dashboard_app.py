@@ -129,13 +129,20 @@ def test_app_page_loads_only_committed_files():
     assert [r for r in refs if not r.startswith(("/static/app/", "data:"))] == []
 
 
-def test_app_has_no_control_request_yet():
-    """Stop and mode switches stay on the current page until the detail view
-    is ported (M3), which replaces this test with one that pins the request."""
-    names = _assets()
-    assert names
-    for name in names:
-        assert b"/api/control" not in _read(APP, *name.split("/")), name
+def test_app_has_exactly_one_control_request():
+    """Stop and mode switches leave the page in one place, as the POST
+    ``do_POST`` accepts: its header, JSON, nothing a plain form could send."""
+    scripts = {name: _read(APP, *name.split("/")).decode("utf-8")
+               for name in _assets() if name.startswith("assets/") and name.endswith(".js")}
+    calls = [js[m.start():m.start() + 250] for js in scripts.values()
+             for m in re.finditer("/api/control", js)]
+    assert len(calls) == 1
+    assert re.match(r"/api/control[`\"'],\{method:[`\"']POST[`\"']", calls[0]), calls[0]
+    assert re.search(r"[`\"']X-Dashboard-Control[`\"']:[`\"']1[`\"']", calls[0]), calls[0]
+    assert "application/json" in calls[0]
+    # Every other request is a GET; "dialog" is how the form closes its dialog.
+    methods = [m for js in scripts.values() for m in re.findall(r"method:[`\"'](\w+)", js)]
+    assert sorted(methods) == ["POST", "dialog"]
 
 
 @pytest.mark.parametrize("name", [

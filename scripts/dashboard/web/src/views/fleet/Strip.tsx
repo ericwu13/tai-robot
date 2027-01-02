@@ -1,10 +1,11 @@
 import { type Account, type Fleet, getAccount, type RealBook } from "../../api";
+import { isAlive, isReal } from "../../app/bots";
 import { int, lots, shortTime } from "../../app/format";
 import { useNow, usePoll } from "../../app/usePoll";
 import { Level } from "../../components/Level";
 import { Money } from "../../components/Money";
 import { useText } from "../../i18n";
-import { bookIsBehind, type Issue, isAlive, isReal, total } from "./rules";
+import { bookIsBehind, type Issue, total } from "./rules";
 
 interface Props {
   fleet: Fleet;

@@ -1,0 +1,594 @@
+.back {
+  justify-self: start;
+  color: var(--ink-soft);
+  font-size: var(--small);
+  text-decoration: none;
+}
+
+.back:hover {
+  color: var(--ink);
+}
+
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.who h2 {
+  font-size: var(--large);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.chip[data-tone="ok"],
+.chip[data-tone="real"] {
+  color: var(--action);
+}
+
+/* Real money is the one thing not to overlook. */
+.chip[data-tone="real"] {
+  background: var(--action);
+  border-color: transparent;
+  color: var(--on-action);
+  font-weight: 600;
+}
+
+.notes > span + span {
+  margin-left: 12px;
+}
+
+.pad {
+  padding: 4px 20px 12px;
+}
+
+.detail .toolbar {
+  padding: 12px 20px 8px;
+}
+
+.detail .toolbar h2 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+/* Controls */
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.danger {
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  color: var(--bad);
+}
+
+.danger:hover {
+  border-color: var(--bad);
+}
+
+main button:disabled {
+  border-color: var(--edge);
+  color: var(--ink-soft);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+dialog {
+  width: min(480px, calc(100vw - 32px));
+  padding: 24px;
+  background: var(--raised);
+  border: 1px solid var(--edge-strong);
+  border-radius: 12px;
+  color: var(--ink);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+
+dialog h3 {
+  margin-bottom: 12px;
+  color: var(--ink);
+  font-size: 1.125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+dialog p,
+dialog label {
+  margin-bottom: 12px;
+}
+
+dialog label {
+  display: block;
+}
+
+dialog input {
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin-top: 4px;
+  padding: 0 12px;
+  background: var(--ground);
+  border: 1px solid var(--edge-strong);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font: inherit;
+  /* 16px keeps iOS from zooming the page in. */
+  font-size: 1rem;
+}
+
+.choices {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+main .choices button {
+  height: 44px;
+  padding: 0 20px;
+}
+
+main .choices .primary:enabled {
+  background: var(--action);
+  border-color: transparent;
+  color: var(--on-action);
+  font-weight: 600;
+}
+
+main .choices .danger:enabled {
+  background: var(--bad);
+  border-color: transparent;
+  color: var(--ground);
+  font-weight: 600;
+}
+
+/* Figures: as many on a line as fit. */
+
+.cells {
+  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  overflow: hidden;
+}
+
+/* An edge above and left of every cell; the outer ones fall outside. */
+.cells > div {
+  margin: -1px 0 0 -1px;
+  border-top: 1px solid var(--edge);
+  border-left: 1px solid var(--edge);
+}
+
+/* Candles, and beside them what coloured their band. */
+
+.beside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.beside[data-rail="true"] {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+
+.read {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-height: 24px;
+  padding: 0 20px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.read b {
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.candles {
+  display: flex;
+  flex-direction: column;
+}
+
+.plot {
+  flex: 1 0 auto;
+  height: 420px;
+  margin: 0 8px 8px 12px;
+  /* Its canvases are layered; they stay under the page's header. */
+  isolation: isolate;
+}
+
+/* The library lays itself out with a table of its own. */
+.view .plot :is(table, tbody, tr, td) {
+  all: revert;
+  border-spacing: 0;
+}
+
+.candles > .empty {
+  display: grid;
+  place-content: center;
+  height: 452px;
+}
+
+.band-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-left: auto;
+}
+
+.band-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 4px;
+  margin-right: 5px;
+  background: var(--ink-soft);
+  vertical-align: middle;
+}
+
+.band-legend [data-regime="trending-up"]::before {
+  background: var(--up);
+}
+
+.band-legend [data-regime="trending-down"]::before {
+  background: var(--down);
+}
+
+.band-legend [data-regime="range-bound"]::before {
+  background: var(--action);
+}
+
+.band-legend [data-regime="transitional"]::before {
+  background: var(--warn);
+}
+
+.regime-now {
+  padding: 14px 20px;
+}
+
+.regime-now h2 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.regime-now ul,
+.votes ul {
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: var(--small);
+  list-style: none;
+}
+
+dl,
+dd {
+  margin: 0;
+}
+
+dt {
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.regime-now dl > div {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: 0 12px;
+  align-items: baseline;
+  padding: 8px 0;
+}
+
+.regime-now dl > div + div {
+  border-top: 1px solid var(--edge);
+}
+
+.regime-now small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* P&L: by day, and trade by trade. */
+
+.pnl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.by-day .check {
+  margin-left: auto;
+}
+
+.by-day .pnl-chart {
+  margin: 0 20px 12px;
+  cursor: pointer;
+}
+
+.by-day .notes {
+  padding: 0 20px 14px;
+}
+
+.by-trade {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--edge);
+}
+
+.by-trade h3 {
+  padding: 16px 20px 8px;
+}
+
+.by-trade .plot {
+  flex: 1;
+}
+
+.total.other {
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+
+.picked {
+  fill: var(--action);
+  opacity: 0.16;
+}
+
+/* Records */
+
+.trades small {
+  display: block;
+}
+
+.trades .num + :not(.num) {
+  padding-left: 36px;
+}
+
+.section button {
+  height: 28px;
+  margin-left: 12px;
+  font-weight: 400;
+}
+
+.more {
+  display: block;
+  margin: 12px 20px 16px;
+}
+
+.decisions td:first-child {
+  white-space: nowrap;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px 20px;
+  padding: 8px 20px 16px;
+}
+
+.votes {
+  display: grid;
+  gap: 8px;
+  padding: 14px 20px;
+  border-block: 1px solid var(--edge);
+}
+
+.votes ul {
+  margin: 0;
+}
+
+.votes li {
+  display: grid;
+  grid-template-columns: 10em 14em minmax(0, 1fr) auto;
+  gap: 2px 16px;
+  padding: 5px 0;
+}
+
+.dot-state::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border: 1px solid var(--ink-soft);
+  border-radius: 50%;
+}
+
+.dot-state[data-tone="ok"]::before {
+  background: var(--action);
+  border-color: var(--action);
+}
+
+.dot-state[data-tone="warn"]::before {
+  background: var(--warn);
+  border-color: var(--warn);
+}
+
+h3.pad {
+  padding-top: 14px;
+}
+
+.wide-table {
+  overflow-x: auto;
+  font-size: var(--small);
+}
+
+.wide-table td {
+  white-space: nowrap;
+}
+
+pre {
+  height: 420px;
+  margin: 0;
+  padding: 12px 20px;
+  overflow: auto;
+  border-top: 1px solid var(--edge);
+  color: var(--ink-soft);
+  font: 0.75rem / 1.6 ui-monospace, Consolas, "Microsoft JhengHei UI", monospace;
+}
+
+.strong {
+  color: var(--ink);
+}
+
+@media (max-width: 1120px) {
+  .beside[data-rail="true"],
+  .pnl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .regime-now dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 0 24px;
+  }
+
+  .regime-now dl > div + div {
+    border-top: 0;
+  }
+
+  .by-trade {
+    border-top: 1px solid var(--edge);
+    border-left: 0;
+  }
+
+  .by-trade .plot {
+    flex: none;
+    height: 200px;
+  }
+}
+
+@media (max-width: 760px) {
+  .back {
+    margin: -12px 0;
+  }
+
+  .controls {
+    width: 100%;
+  }
+
+  .controls button {
+    flex: 1;
+  }
+
+  .detail .toolbar {
+    padding: 8px 16px;
+  }
+
+  .records .toolbar {
+    padding: 4px 8px;
+  }
+
+  .band-legend,
+  .by-day .check {
+    margin-left: 0;
+  }
+
+  .cells {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cells .value {
+    font-size: 1.125rem;
+  }
+
+  .read,
+  .pad,
+  .facts,
+  .votes,
+  .by-day .notes {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .plot {
+    height: 320px;
+    margin: 0 4px 8px 8px;
+  }
+
+  .candles > .empty {
+    height: 352px;
+  }
+
+  .by-day .pnl-chart {
+    margin: 0 16px 12px;
+  }
+
+  .votes li {
+    grid-template-columns: 1fr auto;
+  }
+
+  .section button {
+    height: 44px;
+  }
+
+  /* Entry over exit, and simulated over real. */
+  .view .trades tr:not(.section) {
+    grid-template-columns: 3fr 5fr 4fr 4fr;
+  }
+
+  .view .trades .num + :not(.num) {
+    padding-left: 0;
+  }
+
+  .trades .side,
+  .trades .source {
+    grid-area: 1 / 1;
+  }
+
+  .trades .source {
+    padding-top: 1.7em;
+    font-size: var(--small);
+  }
+
+  .trades .sim {
+    grid-area: 1 / 4;
+  }
+
+  .trades .why {
+    grid-area: 2 / 1;
+    overflow-wrap: anywhere;
+  }
+
+  .trades .exit-time {
+    grid-area: 2 / 2;
+  }
+
+  .trades .exit-price {
+    grid-area: 2 / 3;
+  }
+
+  .trades .real {
+    grid-area: 2 / 4;
+  }
+
+  .view .trades .section > *,
+  .view .trades .empty {
+    grid-column: 1 / -1;
+  }
+
+  .view .trades .empty {
+    text-align: center;
+  }
+
+  .view .decisions tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  pre {
+    padding: 12px 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}

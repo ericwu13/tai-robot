@@ -1,6 +1,7 @@
 import type { Strings } from "./en";
 
 export const zh: Strings = {
+  lang: "zh",
   title: "機器人監控",
   language: "語言",
   theme: "主題",
@@ -255,6 +256,10 @@ export const zh: Strings = {
       legend:
         "主表每列是一筆已平倉的 sleeve 實單，策略只標該 sleeve。價格來自該筆自己的進出場委託成交；對不到成交的一邊標未歸屬，不估價。帳戶來回合計維持不變；橋接＝該時段或當日的帳戶淨額減策略列淨額合計。毛額＝（出場−進場）×方向×口數×點值；淨額再扣手續費與期交稅。",
     },
+  },
+  outdated: {
+    body: "這個畫面載入失敗，dashboard 可能剛更新過。",
+    reload: "重新整理",
   },
   notYet: {
     body: "這個畫面還沒搬過來。",

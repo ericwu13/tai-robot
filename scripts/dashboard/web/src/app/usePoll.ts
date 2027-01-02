@@ -9,6 +9,8 @@ export interface Poll<T> {
   /** When it arrived (`Date.now()`). */
   at: number | null;
   failed: boolean;
+  /** Loads again at once. */
+  refresh: () => void;
 }
 
 /** Runs `start` while the tab is visible. What it returns stops it again. */
@@ -33,7 +35,13 @@ function useWhileVisible(start: () => () => void, deps: unknown[]) {
  * Paused while the tab is hidden; coming back loads at once.
  */
 export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, everyMs: number): Poll<T> {
-  const [poll, setPoll] = useState<Poll<T>>({ data: null, at: null, failed: false });
+  const [asked, setAsked] = useState(0);
+  const [poll, setPoll] = useState<Poll<T>>({
+    data: null,
+    at: null,
+    failed: false,
+    refresh: () => setAsked((n) => n + 1),
+  });
   useWhileVisible(() => {
     let stopped = false;
     let request: AbortController;
@@ -44,7 +52,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, everyMs: n
       let next: (last: Poll<T>) => Poll<T>;
       try {
         const data = await load(request.signal);
-        next = () => ({ data, at: Date.now(), failed: false });
+        next = (last) => ({ ...last, data, at: Date.now(), failed: false });
       } catch {
         next = (last) => ({ ...last, failed: true });
       }
@@ -59,7 +67,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, everyMs: n
       clearTimeout(timer);
       request.abort();
     };
-  }, [load, everyMs]);
+  }, [load, everyMs, asked]);
   return poll;
 }
 

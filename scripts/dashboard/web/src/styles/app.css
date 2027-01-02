@@ -258,6 +258,11 @@ footer {
   border-radius: var(--radius);
 }
 
+.toast[data-bad] {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
 .toast:empty {
   visibility: hidden;
 }

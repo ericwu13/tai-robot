@@ -27,7 +27,7 @@ export function useSetting<T extends string>(
 }
 
 /** An on/off choice, kept as the current page keeps it ("1" or "0"). */
-export function useSwitch(key: string): [boolean, (on: boolean) => void] {
-  const [value, setValue] = useSetting(key, ["0", "1"]);
+export function useSwitch(key: string, first = false): [boolean, (on: boolean) => void] {
+  const [value, setValue] = useSetting(key, first ? ["1", "0"] : ["0", "1"]);
   return [value === "1", (on) => setValue(on ? "1" : "0")];
 }

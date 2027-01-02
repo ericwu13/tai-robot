@@ -4,10 +4,11 @@ import { ago, dayName, int, lots, shownSession, signed } from "../src/app/format
 import { en } from "../src/i18n/en";
 import { zh } from "../src/i18n/zh";
 import { gapNote, holdings, sumTrips } from "../src/views/fleet/holdings";
-import { bookIsBehind, findIssues, staleReason, total, visibleBots } from "../src/views/fleet/rules";
+import { staleReason } from "../src/app/bots";
+import { bookIsBehind, findIssues, total, visibleBots } from "../src/views/fleet/rules";
 import {
   clampView, type Day, fromPeak, hasReal, inView, rangeView, ticks, toDays, zoomView,
-} from "../src/views/fleet/series";
+} from "../src/components/series";
 import { book, bot, fleet, held, point, trip } from "./fixtures";
 
 describe("figures as text", () => {
@@ -130,6 +131,7 @@ describe("the days on the chart", () => {
   test("a market day without a trade keeps the total level", () => {
     const candle = (trading_day: string) => ({
       session: "", trading_day, is_current: false, open: 1, high: 2, low: 0, close: 1, change: null,
+      change_pct: null,
     });
     const market = { symbol: "TMF00", days: ["2026-12-25", "2026-12-28", "2026-12-29"].map(candle) };
     const days = toDays({ points, market }, "real");

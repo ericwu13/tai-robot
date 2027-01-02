@@ -1,14 +1,17 @@
 import { vi } from "vitest";
-import type { Book, Bot, Fleet, PnlPoint, RealBook, Sum, Trip } from "../src/api";
+import type {
+  BarsWindow, Book, Bot, BotDetail, Candle, Fleet, PnlPoint, RealBook, RegimeDetail, Sum, Trade, Trip,
+} from "../src/api";
 
 const sum = (over: Partial<Sum> = {}): Sum => ({
   gross_pnl: 0, net_pnl: 0, trades: 0, wins: 0, losses: 0, missing: 0, estimated: 0, ...over,
 });
 
 export const bot = (over: Partial<Bot> = {}): Bot => ({
-  id: "TMF00_a", bot_name: "a", symbol: "TMF00", strategy: "S", state: "RUNNING",
+  id: "TMF00_a", bot_name: "a", symbol: "TMF00", strategy: "S", interval_s: 900, state: "RUNNING",
   trading_mode: "paper", active: true, heartbeat_age_s: 2, last_activity_age_s: 2,
   inflight_call: "", trades: 10, win_rate: 0.5, pnl_total: 0, pnl_session: 0, pnl_today: 0,
+  session_start: "2026-12-29 15:00", headless: true, supports_mode_request: true,
   position: null, real: null, loss: null, session_stale: false, sleeve: null,
   last_decision: null, regime: null, pending: null, ...over,
 });
@@ -19,11 +22,11 @@ export const held = (over: Partial<NonNullable<Bot["position"]>> = {}): Bot["pos
 
 export const real = (over: Partial<NonNullable<Bot["real"]>> = {}): Bot["real"] => ({
   trades: 1, estimated: 0, unreliable: 0, missing: 0, slippage_total: 0, pnl_total: 0,
-  pnl_session_real: 0, pnl_today_real: 0, trades_session: 0, trades_session_real: 0, ...over,
+  sim_pnl_same_trades: 0, trusted_from: "2026-07-26", pnl_session: 0, pnl_session_real: 0, pnl_today_real: 0, trades_session: 0, trades_session_real: 0, ...over,
 });
 
 export const fleet = (bots: Bot[] = [], over: Partial<Fleet["market"]> = {}): Fleet => ({
-  host: "TRADER", now: "2026-12-29 22:00:00", bots,
+  host: "TRADER", now: "2026-12-29 22:00:00", bots, control_enabled: false,
   market: {
     session: "NIGHT", closes_at: "05:00", next_open: "", degraded: false,
     shown: { date: "2026-12-29", slot: "NIGHT" }, ...over,
@@ -50,16 +53,50 @@ export const trip = (over: Partial<Trip> = {}): Trip => ({
 /** A trading day's point; its night opened the calendar day before. */
 export const point = (day: string, over: Partial<PnlPoint> = {}): PnlPoint => ({
   session: new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10),
-  trading_day: day, is_current: false, sim_pnl: 0, sim_cumulative: 0, real_pnl: 0,
-  real_est_pnl: 0, real_cumulative: 0, real: 0, estimated: 0, missing: 0, ...over,
+  trading_day: day, is_current: false, sim_pnl: 0, sim_cumulative: 0, trades: 0, real_pnl: 0,
+  real_est_pnl: 0, real_cumulative: 0, real_est_cumulative: 0, real: 0, estimated: 0,
+  unreliable: 0, missing: 0, ...over,
 });
 export { sum };
+
+export const trade = (over: Partial<Trade> = {}): Trade => ({
+  side: "LONG", entry_dt: "2026-12-28 20:00", entry_price: 45000, real_entry_price: 0,
+  exit_dt: "2026-12-28 21:00", exit_price: 45010, real_exit_price: 0, pnl: 100, real_status: "",
+  real_pnl: null, real_net: null, real_reason: "", exit_tag: "stop", source: "",
+  session: "2026-12-28", ...over,
+});
+
+export const detail = (over: Partial<BotDetail> = {}): BotDetail => ({
+  bot: bot(), equity: [], trades: [], decisions: [], log_file: "", log: [], regime: null, ...over,
+});
+
+export const regime = (over: Partial<RegimeDetail> = {}): RegimeDetail => ({
+  effective: "trending-down", since: "2026-12-08", active_leg: "short", pause: null,
+  raw: "trending-down", pending_label: "", pending_count: 3, manual_override: "auto",
+  last_assessed: "2026-12-28|NIGHT", long_strategy: "L", short_strategy: "S", news_enabled: false,
+  next: { date: "2026-12-28", action: "hold", strategy: "S", executed: true, executed_at: "2026-12-29T05:02:00" },
+  features: {}, votes: [], flags: [], history: [], band: [], vote_status: null, ...over,
+});
+
+/** Taipei time as the server writes it: a wall clock in UTC seconds. */
+export const at = (time: string) => Date.parse(`${time.replace(" ", "T")}:00Z`) / 1000;
+export const candle = (time: string, close = 45000): Candle => ({
+  time: at(time), open: 45000, high: Math.max(45000, close), low: Math.min(45000, close), close,
+});
+export const bars = (over: Partial<BarsWindow> = {}): BarsWindow => ({
+  bars: [], markers: [], oldest_day: "20261229", newest_day: "20261229", has_more: false,
+  complete: true, ...over,
+});
 
 export interface Replies {
   fleet: Fleet;
   book: Book;
   points: PnlPoint[];
   account: unknown;
+  detail: BotDetail | null;
+  bars: BarsWindow | ((query: URLSearchParams) => BarsWindow | Promise<BarsWindow>);
+  /** What POST /api/control answers. */
+  control: unknown;
   /** Paths that fail. */
   down: string[];
 }
@@ -69,18 +106,25 @@ export function serve(over: Partial<Replies> = {}) {
   const calls: string[] = [];
   const replies: Replies = {
     fleet: fleet(), book: { available: false }, points: [], account: { status: "unavailable" },
-    down: [], ...over,
+    detail: null, bars: bars(), control: { ok: true, message: "done" }, down: [], ...over,
   };
-  vi.stubGlobal("fetch", async (url: string) => {
+  const sent: RequestInit[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     calls.push(url);
+    if (init.method) sent.push(init);
     if (replies.down.some((path) => url.startsWith(path))) throw new TypeError("offline");
-    const range = new URL(url, "http://x").searchParams.get("range");
+    const query = new URL(url, "http://x").searchParams;
+    const range = query.get("range");
     const reply = url.startsWith("/api/fleet") ? replies.fleet
       : url.startsWith("/api/portfolio") ? (replies.book.available ? { ...replies.book, range } : replies.book)
       : url.startsWith("/api/account") ? replies.account
-      : url.startsWith("/pnl-history/fleet") ? replies.points
+      : url.startsWith("/pnl-history/") ? replies.points
+      : url.startsWith("/api/bot?") ? replies.detail
+      : url.startsWith("/api/bars") ? (typeof replies.bars === "function" ? await replies.bars(query) : replies.bars)
+      : url === "/api/control" ? replies.control
       : null;
+    if (typeof reply === "string") return new Response(reply);
     return new Response(JSON.stringify(reply), { status: reply === null ? 404 : 200 });
   });
-  return { calls, replies };
+  return { calls, sent, replies };
 }
