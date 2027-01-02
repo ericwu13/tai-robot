@@ -442,6 +442,12 @@
   }
 }
 
+@media (max-width: 760px), (pointer: coarse) {
+  .shut > summary,
+  .by-date > summary {
+    min-height: 44px;
+  }}
+
 @media (max-width: 760px) {
   .news .lead-plot h2,
   .events,
@@ -454,11 +460,6 @@
   .by-date > summary {
     padding-right: 16px;
     padding-left: 16px;
-  }
-
-  .shut > summary,
-  .by-date > summary {
-    min-height: 44px;
   }
 
   .toolbar .aside,

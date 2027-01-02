@@ -275,7 +275,8 @@ select:hover {
   flex-wrap: wrap;
   gap: 0 10px;
   color: var(--ink-soft);
-  font-size: var(--small);
+  /* The chart is laid out in pixels: enlarged text would run into it. */
+  font-size: min(var(--small), 15px);
   line-height: 28px;
   white-space: nowrap;
 }
@@ -291,7 +292,7 @@ select:hover {
 
 .pnl-chart text {
   fill: var(--ink-soft);
-  font-size: 0.75rem;
+  font-size: min(0.75rem, 14px);
 }
 
 .grid,
@@ -619,8 +620,19 @@ summary {
   margin-top: 8px;
 }
 
-/* Phone: every row becomes a small block with its labels inside. */
-@media (max-width: 760px) {
+/* Many columns on a tablet, or on a phone on its side. */
+@media (max-width: 1120px) {
+  :is(th, td):not(:first-child) {
+    padding-left: 6px;
+  }
+
+  :is(th, td):not(:last-child) {
+    padding-right: 6px;
+  }
+}
+
+/* Fingers, as in app.css. */
+@media (max-width: 760px), (pointer: coarse) {
   main a {
     display: inline-flex;
     align-items: center;
@@ -642,6 +654,21 @@ summary {
     min-height: 44px;
   }
 
+  /* As tall as the others without pushing the lines of text apart. */
+  .issues a,
+  .name a,
+  .drivers a {
+    padding-block: max(0px, 22px - 0.5lh);
+    margin-block: min(0px, 0.5lh - 22px);
+  }
+
+  .issues li {
+    padding: 10px 0;
+  }
+}
+
+/* Phone: every row becomes a small block with its labels inside. */
+@media (max-width: 760px) {
   .lead,
   .strip {
     grid-template-columns: minmax(0, 1fr);
@@ -762,5 +789,25 @@ summary {
   .ledger .notes {
     padding-right: 16px;
     padding-left: 16px;
+  }
+}
+
+/* The smallest phones and enlarged text, as in app.css. */
+@media (max-width: 22em) {
+  .view tr,
+  .view .days tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .view .trips tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .view .strategy {
+    grid-column: auto;
+  }
+
+  .view .move {
+    grid-column: 1 / -1;
   }
 }

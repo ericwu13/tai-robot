@@ -26,14 +26,6 @@
 
 /* Eight columns on a tablet: their words wrap before the page scrolls. */
 @media (min-width: 761px) and (max-width: 1120px) {
-  .workflows :is(th, td):not(:first-child) {
-    padding-left: 6px;
-  }
-
-  .workflows :is(th, td):not(:last-child) {
-    padding-right: 6px;
-  }
-
   .workflows td:not(.state) {
     white-space: normal;
   }

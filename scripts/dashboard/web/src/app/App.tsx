@@ -7,6 +7,7 @@ import { Header, LANGS, THEMES } from "./Header";
 import { lazy } from "./lazy";
 import { useRoute } from "./route";
 import { runtimeText, versionsDiffer } from "./runtime";
+import { Tip } from "./Tip";
 import { usePoll } from "./usePoll";
 import { useSetting } from "./useSetting";
 
@@ -101,6 +102,7 @@ export function App() {
       <p class="toast" role="status" data-bad={(toast && !toast.ok) || undefined}>
         {toast?.message}
       </p>
+      <Tip />
     </Text.Provider>
   );
 }

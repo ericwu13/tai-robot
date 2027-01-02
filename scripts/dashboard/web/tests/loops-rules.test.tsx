@@ -94,7 +94,9 @@ describe("the dot", () => {
     expect(round.stops.at(-1)).toEqual({ at: layout.at.get("votes"), ms: round.ms, opacity: 1 });
     const still = (id: string) => {
       const { stops } = tripOf(loop(id), layout);
-      return stops.filter(({ at, ms }, i) => i && ms - stops[i - 1]!.ms === 550 && at === stops[i - 1]!.at).length;
+      // The times are sums of fractions, so not exactly 550 apart.
+      const waited = (i: number) => Math.abs(stops[i]!.ms - stops[i - 1]!.ms - 550) < 0.001;
+      return stops.filter(({ at }, i) => i && waited(i) && at === stops[i - 1]!.at).length;
     };
     expect([still("position"), still("halt")]).toEqual([0, 2]);
   });
