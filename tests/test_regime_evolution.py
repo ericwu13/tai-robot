@@ -1,5 +1,5 @@
 """Tests for regime settings wiring, evolved-params overlay, outcome
-fitness, gene bounds, and fitness-gated write."""
+fitness, gene bounds, and fitness-gated proposal write."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from src.daily_report.regime_classifier import RegimeResult
+from src.regime.manager import RegimeManager
 from src.regime.state_machine import RegimeConfig
 from src.regime.config_loader import (
     EVOLVED_MAX_AGE_DAYS, _load_evolved_params, build_regime_config,
@@ -25,7 +27,6 @@ from src.evolution.regime_pipeline import (
     clamp_genes,
     mutate,
     MIN_FITNESS_THRESHOLD,
-    _write_evolved_params,
     run_regime_evolution,
 )
 
@@ -257,43 +258,49 @@ class TestGeneBounds:
             assert child.adx_strong > child.adx_enter
 
 
-# ── 5. Evolved params not written if fitness below threshold ─────────
+# ── 5. Proposal not written if fitness below threshold ───────────────
+# #595: the pipeline reads regime_history.csv and writes proposals only.
+# The rest of that contract is in tests/test_regime_proposals.py.
+
+
+def _write_history(bot_dir, adx: float, pnl: float, nights: int = 15) -> str:
+    """History written by the real RegimeManager: up-trend nights."""
+    bot_dir.mkdir()
+    mgr = RegimeManager(str(bot_dir), RegimeConfig(enabled=True))
+    mgr._get_regime_result = lambda: RegimeResult(
+        label="", trend_strength="", volatility="", direction="bullish",
+        adx_value=adx, plus_di_value=30.0, minus_di_value=10.0,
+        atr_value=100.0, atr_ratio=1.0, ema_50=22000.0,
+        last_close=22100.0, ema_slope=50.0)
+    for i in range(nights):
+        day = f"2026-07-{i+1:02d}"
+        assert mgr.classify_session(day, "NIGHT") is not None
+        mgr.do_record_session_result(day, "NIGHT", pnl, 1)
+    return str(bot_dir / "regime_history.csv")
 
 
 class TestFitnessGatedWrite:
     def test_no_write_below_threshold(self, tmp_path):
-        reports_dir = tmp_path / "reports"
-        reports_dir.mkdir()
-        # Write reports with range-bound only → fitness = 0
-        for i in range(15):
-            report = _make_report("range-bound", 100)
-            report["date"] = f"2026-07-{i+1:02d}"
-            (reports_dir / f"2026-07-{i+1:02d}.json").write_text(
-                json.dumps(report))
-        evolved_path = tmp_path / "data" / "regime" / "regime_evolved_params.json"
+        # ADX below every candidate's adx_enter → range-bound → fitness = 0
+        history = _write_history(tmp_path / "TMF00_bot", adx=10.0, pnl=100)
+        proposals = tmp_path / "data" / "regime" / "proposals"
         result = run_regime_evolution(
-            reports_dir=str(reports_dir),
+            history_path=history,
             base_dir=str(tmp_path),
         )
         assert result is None
-        assert not evolved_path.exists()
+        assert not proposals.exists()
 
     def test_write_when_fitness_sufficient(self, tmp_path):
-        reports_dir = tmp_path / "reports"
-        reports_dir.mkdir()
-        for i in range(15):
-            report = _make_report("trending-up", 5000)
-            report["date"] = f"2026-07-{i+1:02d}"
-            (reports_dir / f"2026-07-{i+1:02d}.json").write_text(
-                json.dumps(report))
+        history = _write_history(tmp_path / "TMF00_bot", adx=45.0, pnl=5000)
         result = run_regime_evolution(
-            reports_dir=str(reports_dir),
+            history_path=history,
             base_dir=str(tmp_path),
         )
-        evolved_path = tmp_path / "data" / "regime" / "regime_evolved_params.json"
+        proposals = list((tmp_path / "data" / "regime" / "proposals").iterdir())
         assert result is not None
         assert result.fitness >= MIN_FITNESS_THRESHOLD
-        assert evolved_path.exists()
-        data = json.loads(evolved_path.read_text())
+        assert len(proposals) == 1
+        data = json.loads(proposals[0].read_text())
         assert data["adx_enter"] > 0
         assert data["fitness_score"] > 0

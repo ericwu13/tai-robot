@@ -1,6 +1,11 @@
-"""Regime threshold evolution — mutate ADX thresholds and confirm_sessions,
-evaluate via outcome-based fitness on rolling daily report history, and
-persist the best parameters to ``data/regime/regime_evolved_params.json``.
+"""Regime threshold tuning — mutate ADX thresholds and confirm_sessions,
+score each candidate by replaying a bot's ``regime_history.csv`` under
+that candidate's own thresholds, and write the best one as a proposal
+under ``data/regime/proposals/``.
+
+Proposals only (#595): nothing here writes ``regime_evolved_params.json``
+or any live config, and no live or portfolio loader reads the proposals
+folder. Nothing in the app starts this pipeline.
 
 Uses the same validation philosophy as the strategy SEE pipeline: gene
 bounds, fitness floor, and rolling-window evaluation. No AI codegen —
@@ -9,15 +14,19 @@ the genes are numeric parameters on the RegimeConfig dataclass.
 
 from __future__ import annotations
 
+import csv
+import dataclasses
 import json
 import os
 import random
 from dataclasses import dataclass
-from datetime import datetime
-from glob import glob
-from typing import Any
+from datetime import date
 
 from src.evolution.regime_fitness import compute_regime_fitness
+from src.regime.episodes import parse_history
+from src.regime.replay import HistoryRow, ReplaySession, replay
+from src.regime.state_machine import RegimeConfig
+from src.utils.fileio import open_shared_text
 
 REGIME_GENE_BOUNDS: dict[str, tuple[float, float]] = {
     "adx_enter": (18.0, 32.0),
@@ -25,12 +34,21 @@ REGIME_GENE_BOUNDS: dict[str, tuple[float, float]] = {
     "confirm_sessions": (1, 3),
 }
 
-EVOLVED_PARAMS_PATH = os.path.join("data", "regime", "regime_evolved_params.json")
+PROPOSALS_DIR = os.path.join("data", "regime", "proposals")
 ROLLING_WINDOW_SESSIONS = 60
+MIN_HISTORY_SESSIONS = 10
 MIN_FITNESS_THRESHOLD = 0.3
 POPULATION_SIZE = 8
 MUTATION_STD_RATIO = 0.15
 NUM_GENERATIONS = 5
+
+# The non-gene RegimeConfig fields RegimeStateMachine.step reads. They
+# are recorded in the proposal so its score can be reproduced.
+_FIXED_FIELDS = (
+    "adx_exit", "max_flips", "flip_window", "pause_sessions",
+    "vote_quorum_up", "vote_quorum_down", "pause_freezes_exits",
+    "exits_count_as_flips", "transitional_resets_streak",
+)
 
 
 @dataclass
@@ -39,6 +57,14 @@ class RegimeCandidate:
     adx_strong: float
     confirm_sessions: int
     fitness: float = 0.0
+
+
+@dataclass
+class ScoredSession:
+    """One assessed NIGHT row and the P&L recorded for that session."""
+    row: HistoryRow
+    pnl: float | None = None
+    trades: int = 0
 
 
 def clamp_genes(candidate: RegimeCandidate) -> RegimeCandidate:
@@ -56,77 +82,137 @@ def clamp_genes(candidate: RegimeCandidate) -> RegimeCandidate:
     return candidate
 
 
-def mutate(parent: RegimeCandidate) -> RegimeCandidate:
-    """Create a mutated child from a parent candidate."""
-    adx_enter = parent.adx_enter + random.gauss(0, parent.adx_enter * MUTATION_STD_RATIO)
-    adx_strong = parent.adx_strong + random.gauss(0, parent.adx_strong * MUTATION_STD_RATIO)
-    cs_delta = random.choice([-1, 0, 0, 1])
+def mutate(parent: RegimeCandidate, rng=random) -> RegimeCandidate:
+    """Create a mutated child from a parent candidate.
+
+    ADX genes are rounded to the 0.1 precision the history records, so
+    the values scored are the values proposed.
+    """
+    adx_enter = round(parent.adx_enter + rng.gauss(0, parent.adx_enter * MUTATION_STD_RATIO), 1)
+    adx_strong = round(parent.adx_strong + rng.gauss(0, parent.adx_strong * MUTATION_STD_RATIO), 1)
+    cs_delta = rng.choice([-1, 0, 0, 1])
     confirm_sessions = parent.confirm_sessions + cs_delta
     child = RegimeCandidate(
         adx_enter=adx_enter,
         adx_strong=adx_strong,
         confirm_sessions=confirm_sessions,
     )
-    return clamp_genes(child)
+    child = clamp_genes(child)
+    child.adx_strong = round(child.adx_strong, 1)  # enter + 1.0 float noise
+    return child
 
 
-def load_recent_reports(
-    reports_dir: str = "",
-    max_sessions: int = ROLLING_WINDOW_SESSIONS,
-) -> list[dict]:
-    """Load the most recent daily report JSONs that contain regime data."""
-    if not reports_dir:
-        reports_dir = os.path.join("data", "daily-reports")
-    if not os.path.isdir(reports_dir):
-        return []
-    paths = sorted(glob(os.path.join(reports_dir, "*.json")))
-    reports = []
-    for p in paths:
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            continue
-        if data.get("regime_switching"):
-            reports.append(data)
-    return reports[-max_sessions:]
+def load_history(history_path: str) -> list[ScoredSession]:
+    """Assessed NIGHT rows of a ``regime_history.csv`` with their P&L.
 
-
-def evaluate_candidate(candidate: RegimeCandidate, reports: list[dict]) -> float:
-    """Evaluate a candidate's fitness against historical reports.
-
-    The reports already contain trade outcomes under the regime labels
-    that were active when those trades were made. Fitness measures how
-    well the label→direction prediction aligned with actual P&L.
+    Rows come from the replay script's ``load_rows``. P&L is joined by
+    (date, session) through ``parse_history``, which merges the separate
+    result row a mid-session stop leaves before the catch-up
+    classification. A missing file gives no rows.
     """
-    if not reports:
+    if not history_path or not os.path.isfile(history_path):
+        return []
+    from scripts.replay_regime_rules import load_rows
+
+    rows = load_rows(history_path, "NIGHT")
+    with open_shared_text(history_path, encoding="utf-8-sig", newline="") as f:
+        recorded = {(s.date, s.slot): s for s in parse_history(list(csv.reader(f)))}
+    history = []
+    for row in rows:
+        rec = recorded.get((row.date, "NIGHT"))
+        history.append(ScoredSession(
+            row=row,
+            pnl=rec.pnl if rec else None,
+            trades=(rec.trades or 0) if rec else 0,
+        ))
+    return history
+
+
+def _genes(candidate: RegimeCandidate) -> dict:
+    return {
+        "adx_enter": float(candidate.adx_enter),
+        "adx_strong": float(candidate.adx_strong),
+        "confirm_sessions": int(candidate.confirm_sessions),
+    }
+
+
+def candidate_config(candidate: RegimeCandidate,
+                     base_cfg: RegimeConfig | None = None) -> RegimeConfig:
+    """The RegimeConfig a candidate is replayed under.
+
+    The candidate's genes are set last, on top of *base_cfg* (default:
+    the RegimeConfig defaults), so no loader default, settings value or
+    evolved-params overlay in that base can shadow them. This function
+    reads no file itself.
+    """
+    return dataclasses.replace(base_cfg or RegimeConfig(), **_genes(candidate))
+
+
+def replay_candidate(candidate: RegimeCandidate, history: list[ScoredSession],
+                     base_cfg: RegimeConfig | None = None) -> list[ReplaySession]:
+    """Replay the history through the live state machine from a fresh state."""
+    return replay([s.row for s in history], candidate_config(candidate, base_cfg))
+
+
+def _traded(session: ScoredSession) -> bool:
+    return session.pnl is not None and session.trades > 0
+
+
+def evaluate_candidate(candidate: RegimeCandidate, history: list[ScoredSession],
+                       base_cfg: RegimeConfig | None = None) -> float:
+    """Score a candidate's replayed labels against the recorded P&L.
+
+    The whole history is replayed so the state is warm; the last
+    ``ROLLING_WINDOW_SESSIONS`` sessions are scored. Each replayed
+    effective label is paired with the same session's P&L in the shape
+    ``compute_regime_fitness`` reads. A session without trades is
+    skipped, as that function skips a report without trades.
+    """
+    if not history:
         return 0.0
-    return compute_regime_fitness(reports)
+    sessions = replay_candidate(candidate, history, base_cfg)
+    scored = [
+        {
+            "regime_switching": {"effective_regime": replayed.effective},
+            "trades": [{"pnl": rec.pnl}] if _traded(rec) else [],
+        }
+        for replayed, rec in zip(sessions, history)
+    ]
+    return compute_regime_fitness(scored[-ROLLING_WINDOW_SESSIONS:])
 
 
 def run_regime_evolution(
-    reports_dir: str = "",
+    history_path: str = "",
     base_dir: str = "",
     seed: RegimeCandidate | None = None,
+    base_cfg: RegimeConfig | None = None,
 ) -> RegimeCandidate | None:
-    """Run the regime threshold evolution loop.
+    """Run the regime threshold search over one ``regime_history.csv``.
 
     Returns the best candidate if it clears the fitness threshold,
-    otherwise None. Writes to ``regime_evolved_params.json`` on success.
+    otherwise None. On success writes one proposal file under
+    ``<base_dir>/data/regime/proposals/``. The search is seeded from the
+    last history date, so the same inputs give the same proposal.
     """
-    reports = load_recent_reports(reports_dir)
-    if len(reports) < 10:
+    history = load_history(history_path)
+    if len(history) < MIN_HISTORY_SESSIONS:
         return None
+    try:
+        # The date names the file, so it must be a plain ISO date.
+        proposal_date = date.fromisoformat(history[-1].row.date).isoformat()
+    except ValueError:
+        return None
+    rng = random.Random(proposal_date)
 
     if seed is None:
-        seed = RegimeCandidate(adx_enter=25.0, adx_strong=30.0, confirm_sessions=2)
-
-    seed.fitness = evaluate_candidate(seed, reports)
+        seed = RegimeCandidate(**_genes(base_cfg or RegimeConfig()))
+    seed = dataclasses.replace(seed)
+    seed.fitness = evaluate_candidate(seed, history, base_cfg)
 
     population = [seed]
     for _ in range(POPULATION_SIZE - 1):
-        child = mutate(seed)
-        child.fitness = evaluate_candidate(child, reports)
+        child = mutate(seed, rng)
+        child.fitness = evaluate_candidate(child, history, base_cfg)
         population.append(child)
 
     for _gen in range(NUM_GENERATIONS):
@@ -134,9 +220,9 @@ def run_regime_evolution(
         survivors = population[:max(2, POPULATION_SIZE // 2)]
         children = []
         while len(children) < POPULATION_SIZE - len(survivors):
-            parent = random.choice(survivors)
-            child = mutate(parent)
-            child.fitness = evaluate_candidate(child, reports)
+            parent = rng.choice(survivors)
+            child = mutate(parent, rng)
+            child.fitness = evaluate_candidate(child, history, base_cfg)
             children.append(child)
         population = survivors + children
 
@@ -146,20 +232,31 @@ def run_regime_evolution(
     if best.fitness < MIN_FITNESS_THRESHOLD:
         return None
 
-    _write_evolved_params(best, base_dir)
+    source = os.path.basename(os.path.dirname(os.path.abspath(history_path)))
+    window = history[-ROLLING_WINDOW_SESSIONS:]
+    cfg = candidate_config(best, base_cfg)
+    _write_proposal({
+        "proposal": True,
+        "date": proposal_date,
+        "source": source,
+        **_genes(best),
+        "fitness_score": round(best.fitness, 4),
+        "baseline": {**_genes(seed), "fitness_score": round(seed.fitness, 4)},
+        "fixed_config": {name: getattr(cfg, name) for name in _FIXED_FIELDS},
+        "window": {
+            "first_date": window[0].row.date,
+            "last_date": window[-1].row.date,
+            "sessions": len(window),
+            "traded_sessions": sum(1 for s in window if _traded(s)),
+        },
+    }, base_dir)
     return best
 
 
-def _write_evolved_params(candidate: RegimeCandidate, base_dir: str = "") -> None:
-    path = os.path.join(base_dir, EVOLVED_PARAMS_PATH) if base_dir else EVOLVED_PARAMS_PATH
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    data = {
-        "adx_enter": round(candidate.adx_enter, 1),
-        "adx_strong": round(candidate.adx_strong, 1),
-        "confirm_sessions": candidate.confirm_sessions,
-        "evolved_at": datetime.now().strftime("%Y-%m-%d"),
-        "fitness_score": round(candidate.fitness, 4),
-    }
+def _write_proposal(data: dict, base_dir: str = "") -> None:
+    folder = os.path.join(base_dir, PROPOSALS_DIR)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{data['date']}_{data['source']}_regime_proposal.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")

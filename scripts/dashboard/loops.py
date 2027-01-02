@@ -344,9 +344,8 @@ LOOPS: tuple[Loop, ...] = (
          ("用過去的交易結果調整 regime 門檻，再讓下一次判定使用。",
           "Past trade results tune the regime thresholds for the next call."),
          ("trades", "regime_params", "regime", *_TO_FILL),
-         gap=("沒有任何地方啟動它。評分也沒有用到候選參數，所以就算啟動，每組參數的分數都一樣。",
-              "Nothing starts it. Its score also ignores the candidate's parameters, so every "
-              "candidate would score the same even if it ran."),
+         gap=("沒有任何地方啟動它。就算啟動，它也只寫出建議檔，沒有程式會讀取。",
+              "Nothing starts it. Even if it ran, it only writes a proposal file that no code reads."),
          never_called="src/evolution/regime_pipeline.py::run_regime_evolution"),
     Loop("inv_vol", ("波動度配重", "Volatility weights"),
          ("依每個 sleeve 近期損益的波動度，決定下次分到多少口數。",
