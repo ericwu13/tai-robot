@@ -36,5 +36,9 @@ export default defineConfig(({ command }) => ({
       ]),
     ),
   },
-  test: { environment: "happy-dom", include: ["tests/**/*.test.tsx"] },
+  test: {
+    environment: "happy-dom",
+    include: ["tests/**/*.test.tsx"],
+    setupFiles: ["tests/setup.ts"],
+  },
 }));

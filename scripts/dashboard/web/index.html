@@ -1,11 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>tai-robot</title>
     <link rel="icon" href="data:," />
+    <script>
+      // Before the first paint, so a light page does not flash dark.
+      try {
+        if (localStorage.getItem("dashboardTheme") === "light") document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </head>
   <body>

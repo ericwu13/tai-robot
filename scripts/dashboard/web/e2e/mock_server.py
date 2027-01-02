@@ -50,9 +50,22 @@ def make_bot(base: str, name: str, *, mode: str, pnl: list[int]) -> None:
             f.write("datetime,open,high,low,close,volume\n" + "".join(rows))
 
 
+def make_portfolio(root: str) -> None:
+    """The coordinator's book, saved by an older version than the dashboard's."""
+    folder = os.path.join(root, "data", "portfolio_state")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "portfolio_state.json"), "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "updated_at": now_tpe().isoformat(), "symbol": "TMF00",
+                   "execution_mode": "paper", "current_real_net_qty": 0, "target_net_qty": 0,
+                   "app_version": "2.19.1", "capital_api_version": "2.13.57",
+                   "sleeves": [{"sleeve_id": s, "strategy_name": "Demo", "execution_mode": "paper",
+                                "virtual_position": 0, "trades": 0} for s in ("alpha", "bravo")]}, f)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root:
         bots = os.path.join(root, "data", "live")
         make_bot(bots, "TMF00_alpha", mode="paper", pnl=[420, -180, 260])
         make_bot(bots, "TMF00_bravo", mode="paper", pnl=[-300, 150])
+        make_portfolio(root)
         sys.exit(server.main(["--port", str(PORT), "--base-dir", bots]))
