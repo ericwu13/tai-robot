@@ -1304,6 +1304,9 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
     reject for an order that is no longer pending (already filled,
     rejected, or booked from OpenInterest) is only logged: a reject adds
     no position, and the next OpenInterest read still checks the book.
+    A tracked entry reject with nothing filled is handled in
+    ``note_order_rejected``: one notice, and that sleeve's sim entry
+    is flattened (#603).
     """
 
     def _reject(rej) -> None:
@@ -1348,7 +1351,7 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
             # The poller's exit-reject halt is for an order that did not fill.
             if poller is not None and getattr(poller, "_order_seq", "") == rej.seq_no:
                 poller.reset()
-            coord.note_order_rejected(rej.seq_no)
+            coord.note_order_rejected(rej.seq_no, reason=reason)
             return
         tracked = False
         if poller is not None:
@@ -1359,7 +1362,7 @@ def bind_portfolio_rejection(coord, tracker, poller) -> None:
                 f"not tracked by fill poller: {reason}"
             )
             return
-        coord.note_order_rejected(rej.seq_no)
+        coord.note_order_rejected(rej.seq_no, reason=reason)
 
     # #411 stores the callback on the tracker. There is no setter.
     tracker._on_order_rejected = _reject

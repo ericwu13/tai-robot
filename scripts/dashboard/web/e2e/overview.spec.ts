@@ -33,7 +33,7 @@ test("nothing sticks out at the widths in between", async ({ page }, info) => {
   test.skip(info.project.name === "phone");
   await open(page, "en");
   await page.locator(".orders > summary").click();
-  for (const width of [761, 820, 1000, 1087, 1121, 1180]) {
+  for (const width of [761, 820, 900, 1000, 1087, 1101, 1121, 1180]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate("document.documentElement.scrollWidth - innerWidth"), `${width}`).toBe(0);
   }

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from scripts.dashboard import loops, server
+from src.portfolio.notices import ORDER_FAILED_REMINDER_S
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone(timedelta(hours=8)))
@@ -116,6 +117,15 @@ def test_text_is_present_in_both_languages():
         assert not _CJK.search(en), en
 
 
+def test_halt_texts_give_the_real_reminder_interval():
+    """#607: a halt that leaves a real position open is not a single alert."""
+    every = ORDER_FAILED_REMINDER_S // 60
+    halt = next(loop for loop in loops.LOOPS if loop.id == "halt")
+    for zh, en in (loops.EDGES["halt", "guard"].note, halt.gap, loops.CRITICAL["halt"].gap):
+        assert f"每 {every} 分鐘" in zh, zh
+        assert f"every {every} minutes" in en, en
+
+
 # ── status ──────────────────────────────────────────────────────────────
 
 def test_status_without_a_portfolio_file(install):
@@ -127,7 +137,7 @@ def test_status_without_a_portfolio_file(install):
         "inv_vol": "off", "dd_throttle": "off",
         "news_score": "broken", "scorecard": "broken", "regime_params": "broken",
         "broker_check": "broken", "risk_off": "broken",
-        "order_result": "partial", "halt": "partial", "liveness": "partial",
+        "order_result": "closed", "halt": "partial", "liveness": "partial",
     }
     assert rows["inv_vol"]["switch_unread"] is True
 

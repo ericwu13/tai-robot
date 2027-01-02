@@ -262,31 +262,32 @@ EDGES: dict[tuple[str, str], Edge] = {
 
 EDGES.update({
     ("orders", "sizing"): Edge(
-        "partial",
         code=("scripts/run_portfolio.py::bind_portfolio_rejection",
               f"{_COORD}.note_order_rejected"),
-        note=("進場單送出後完全沒成交就被退回時，不會發通知；下一根 K 棒會再送一次，沒有次數上限。",
-              "When an accepted entry is later rejected with nothing filled, no notice goes out. The next "
-              "bar sends it again, with no limit."),
+        note=("進場單被退回且一口都沒成交時，通知一次，並把該策略的模擬倉平掉；策略自己回到空手、再出現新的進場訊號之前，不會再送。",
+              "An entry rejected with nothing filled posts one notice and flattens that sleeve's sim. "
+              "It sends again only after the strategy itself goes flat and then gives a new entry signal."),
         route=((4, 2), (4, 1.62), (2.2, 1.62), (2.2, 2))),
     ("guard", "halt"): Edge(
-        code=(f"{_GUARD}.on_position_unknown", f"{_COORD}._flush_halt_alert"),
+        code=(f"{_GUARD}.on_position_unknown", f"{_COORD}._flush_halt_alert",
+              f"{_COORD}._maybe_remind_halted_open_book"),
         route=((2.85, 2), (2.85, 1))),
     ("halt", "guard"): Edge(
         "human",
         code=("scripts/run_portfolio.py::clear_portfolio_halt",),
-        note=("只通知一次，之後不再提醒。停止期間不送任何單，包括停損和收盤平倉。",
-              "One alert, then no reminder. While halted no order goes out, "
-              "stops and the session-end close included."),
+        note=("停止時通知一次。實單部位還開著時，盤中每 15 分鐘再提醒。停止期間不送任何單，包括停損和收盤平倉。",
+              "One alert when it halts, then a reminder every 15 minutes of trading while a real "
+              "position is open. While halted no order goes out, stops and the session-end close "
+              "included."),
         route=((3.15, 1), (3.15, 2))),
     ("fills", "broker_check"): Edge(
         code=("src/scorecard/reconcile.py::reconcile_day",),
         route=((4.85, 2), (4.85, 1), (4, 1))),
     ("broker_check", "halt"): Edge(
         "missing",
-        note=("每天比對口數、費用和損益，但不一致時只寫進檔案，沒有通知，也不會停止交易。",
-              "Lots, fees and P&L are compared every day, but a mismatch only goes into a "
-              "file. Nobody is told and nothing stops.")),
+        note=("每天比對口數、費用和損益。不一致時發一則 Discord 通知，但不會停止交易。",
+              "Lots, fees and P&L are compared every day. A mismatch posts one Discord "
+              "notice and does not stop trading.")),
     ("bars", "liveness"): Edge(
         code=("src/live/tick_watchdog.py::TickWatchdog",
               "scripts/run_portfolio.py::PortfolioHeartbeat"),
@@ -317,9 +318,8 @@ LOOPS: tuple[Loop, ...] = (
          ("每天拿自己的成交、口數和損益跟券商比對。",
           "Our own fills, lots and P&L are compared with the broker's every day."),
          ("broker_check", "halt", "guard", "orders", "fills"),
-         gap=("比對有做，但結果沒有人看得到。要只通知，還是也暫停新倉，由你決定。",
-              "The check runs, but nobody sees the result. Whether a mismatch should only alert "
-              "or also pause entries is the owner's choice.")),
+         gap=("不一致會通知一次，但不會暫停新倉。",
+              "A mismatch posts one notice and does not pause entries.")),
     Loop("risk_off", ("新聞暫停訊號", "News stop signal"),
          ("重大事件或跨市場急跌時，暫停或縮小部位。",
           "A major event or a cross-market drop pauses or shrinks the position."),
@@ -371,16 +371,14 @@ LOOPS: tuple[Loop, ...] = (
     Loop("order_result", ("委託結果", "Order result"),
          ("成交、退單或逾時的結果，決定下一張單。",
           "A fill, a reject or a timeout decides the next order."),
-         ("orders", "sizing", "guard"),
-         gap=("成交和出場退單都有處理；進場退單沒有通知，也沒有重送上限。",
-              "Fills and rejected exits are handled. A rejected entry sends no notice and has no resend limit.")),
+         ("orders", "sizing", "guard")),
     Loop("halt", ("停止交易", "Trading halt"),
          ("部位無法確認時停止送單，等人檢查後解除。",
           "Orders stop when the position cannot be confirmed, until a person clears it."),
          ("guard", "halt"),
-         gap=("由人解除是刻意的設計，但只提醒一次；停止期間手上的部位沒有停損。",
-              "Clearing it by hand is by design, but there is only one alert, and an open "
-              "position has no stop while halted.")),
+         gap=("由人解除是刻意的設計。停止期間手上的部位沒有停損，只有每 15 分鐘的提醒。",
+              "Clearing it by hand is by design. While halted an open position has no stop, "
+              "only a reminder every 15 minutes.")),
     Loop("liveness", ("程式與報價存活", "Process and feed"),
          ("報價或程式停住時，重啟或通知。",
           "A stalled feed or process is restarted or reported."),
@@ -399,7 +397,8 @@ LOOPS: tuple[Loop, ...] = (
 
 CRITICAL: dict[str, Critical] = {
     "broker_check": Critical("broker_check", (
-        "帳不一致只寫進檔案，沒有人會知道。", "A mismatch with the broker goes into a file and nobody is told.")),
+        "帳不一致會通知一次，但不會停止交易。",
+        "A mismatch posts one notice and does not stop trading.")),
     "news_score": Critical("news_score", (
         "評分準不準，沒有人對答案。", "Nobody checks whether the scores were right.")),
     "risk_off": Critical("risk_off", (
@@ -409,10 +408,10 @@ CRITICAL: dict[str, Critical] = {
     "dd": Critical("dd_throttle", (
         "虧損再深也不會縮小部位，頁面和通知也看不到。",
         "A deeper loss does not shrink the position, and no page or alert shows it.")),
-    "orders": Critical("order_result", (
-        "進場單送出後被退回，沒有通知，也會一直重送。", "An entry rejected after it was accepted sends no notice and is sent again.")),
+    "orders": Critical("order_result"),
     "halt": Critical("halt", (
-        "只提醒一次；停止期間部位沒有停損。", "One alert only; an open position has no stop while halted.")),
+        "停止期間部位沒有停損，只有每 15 分鐘的提醒。",
+        "While halted an open position has no stop, only a reminder every 15 minutes.")),
     "liveness": Critical("liveness", (
         "程式結束後沒有東西會重啟它。", "Nothing restarts a process that died.")),
     "strategy": Critical("evolution", (
@@ -429,6 +428,10 @@ RECORDS: tuple[Record, ...] = (
            ("發到 Discord 給你看", "Posted to Discord for you to read"),
            ("src/daily_report/report_generator.py::generate_daily_report",
             "src/scorecard/monthly_netting.py::maybe_post_finished_month")),
+    Record(("對帳不一致通知", "Reconciliation mismatch notice"),
+           ("每個交易日最多一則，發到日報頻道",
+            "At most one notice per trading day, posted to the daily-report channel"),
+           ("src/scorecard/recon_notice.py::maybe_post_mismatch",)),
     Record(("設定快照", "Config snapshots"),
            ("每天存一份設定，月報只列出檔名", "A daily copy of the settings; the monthly report lists the file names"),
            ("src/scorecard/monthly_netting.py::write_config_snapshot",)),
