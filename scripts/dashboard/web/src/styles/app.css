@@ -49,9 +49,11 @@ header {
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 20px;
   min-height: 56px;
+  max-width: 100%;
   padding: 0 var(--gutter);
   background: var(--layer);
   border-bottom: 1px solid var(--edge);
@@ -65,7 +67,9 @@ h1 {
 
 nav {
   display: flex;
+  flex-wrap: wrap;
   margin-right: auto;
+  min-width: 0;
 }
 
 nav a,
@@ -229,12 +233,22 @@ footer {
   visibility: hidden;
 }
 
-/* Not wide enough for one line: the state and the switches get their own. */
-@media (max-width: 1120px) {
+/* Not wide enough for one line: the state and the switches get their own.
+   1100px covers the English one-line header (~1089px) plus font-metric slack. */
+@media (max-width: 1100px) {
   header {
     flex-wrap: wrap;
-    gap: 4px 20px;
+    gap: 4px 12px;
     padding-block: 10px;
+  }
+
+  header > :not(.session) {
+    max-width: 100%;
+  }
+
+  .market,
+  .differ {
+    white-space: normal;
   }
 
   .updated {

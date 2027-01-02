@@ -75,7 +75,8 @@ def _runner(strategy, folder):
 
 def _feed(r, closes, start=0):
     for i, c in enumerate(closes, start):
-        r.check_tick_exit(c, tick_dt="")
+        tick_dt = (T0 + timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M:%S")
+        r.check_tick_exit(c, tick_dt=tick_dt)
         r.feed_1m_bar(Bar(symbol="TMF00", dt=T0 + timedelta(minutes=i), open=c, high=c, low=c,
                           close=c, volume=1, interval=60))
 

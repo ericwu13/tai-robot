@@ -201,6 +201,18 @@ def generate_due(
         if doc is not None:
             written.append(day)
             emit(f"[SCORECARD] wrote {day} status={doc.get('status')}")
+            # Mismatch notice uses this in-memory doc. A tick that writes
+            # nothing never reaches here, so it does no marker or settings
+            # read. The notice never raises into generate_due.
+            try:
+                from src.scorecard.recon_notice import maybe_post_mismatch
+                maybe_post_mismatch(runtime, day, doc, log=emit)
+            except Exception as exc:
+                emit(
+                    f"[SCORECARD] recon mismatch notice failed: "
+                    f"[{type(exc).__name__}] {exc}"
+                )
+                logger.warning("recon mismatch notice failed", exc_info=True)
     # Once-per-day scorecard job. The live tick calls this from
     # maybe_generate_from_tick. Snapshot and monthly post are guarded
     # calls after the writes and never raise into the caller.

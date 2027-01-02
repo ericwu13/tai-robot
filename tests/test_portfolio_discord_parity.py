@@ -110,9 +110,14 @@ class TestOrderFailed:
         assert sent is not None and "Order Sent" in posted[-1][0]
         seq = coord._pending_order["seq"]
         assert coord.note_order_rejected(seq, now=_at(9, 50))   # IOC killed, nothing filled
+        # #603: the reject posts one Order Failed and does not re-send.
+        assert posted[-1][0].startswith("❌ **委託失敗 Order Failed**")
+        assert "nothing filled" in posted[-1][0]
+        posted_after_reject = len(posted)
         ex.decline = ("code:1001", "錯誤碼 code 1001 | rejected")
         coord.rebalance(now=_at(9, 51))
-        assert len(posted) == 4 and posted[-1][0].startswith("❌ **委託失敗 Order Failed**")
+        assert len(posted) == posted_after_reject
+        assert coord._pending_order is None
 
     def test_a_raising_notifier_stays_off_the_order_path(self, tmp_path):
         calls: list[str] = []

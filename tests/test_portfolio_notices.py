@@ -156,8 +156,14 @@ def test_coordinator_posts_first_alert_then_15m_reminder_then_clears(tmp_path):
     assert sent is not None
     seq = coord._pending_order["seq"]
     assert coord.note_order_rejected(seq, now=_at(9, 32))
+    # #603: the reject itself posts one Order Failed. The sleeve stays
+    # flat, so the next rebalance does not send and cannot decline again.
+    assert posted[-1][0].startswith("❌ **委託失敗 Order Failed**")
+    assert "nothing filled" in posted[-1][0]
+    assert len([text for text, _p in posted if text.startswith("❌")]) == 3
     clock.advance(60)
     ex.decline = ("code:1038", "錯誤碼 code 1038 | Cert Not Verified")
+    posted_after_reject = len(posted)
     coord.rebalance(now=_at(9, 33))
-    assert posted[-1][0].startswith("❌ **委託失敗 Order Failed**")
-    assert len([text for text, _p in posted if text.startswith("❌")]) == 3
+    assert len(posted) == posted_after_reject
+    assert coord._pending_order is None
