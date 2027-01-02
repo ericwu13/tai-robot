@@ -23,7 +23,8 @@ const PHONES = {
   "a phone on its side": { width: 844, height: 390, notch: NOTCH },
 };
 
-/** English words broken in two, and text beyond the screen or under the camera. */
+/** English words broken in two, and text beyond the screen or under the camera.
+    A name such as BbandSmaShort is no word: where it is too long, it may break. */
 const badText = (page: Page, notch: number) =>
   page.locator("#app").evaluate((app, notch) => {
     const found: string[] = [];
@@ -41,7 +42,7 @@ const badText = (page: Page, notch: number) =>
         const boxes = [...range.getClientRects()].filter((box) => box.width);
         if (boxes.some((box) => box.left < notch - 1 || box.right > innerWidth - notch + 1))
           found.push(`outside: ${word[0]}`);
-        if (!mono && /^[A-Za-z]+$/.test(word[0]) && boxes.length > 1) found.push(`broken: ${word[0]}`);
+        if (!mono && /^[A-Z]?[a-z]+$/.test(word[0]) && boxes.length > 1) found.push(`broken: ${word[0]}`);
       }
     }
     return found;

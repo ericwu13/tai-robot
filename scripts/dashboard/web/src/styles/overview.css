@@ -808,6 +808,8 @@ summary {
   [data-label]::before {
     content: attr(data-label);
     display: block;
+    /* A figure stays on one line; its name need not. */
+    white-space: normal;
     color: var(--ink-soft);
     font-size: 0.75rem;
     font-weight: 400;

@@ -378,7 +378,7 @@ footer {
 /* The smallest phones, and larger ones with the text enlarged: an em is the
    text size set in the browser. */
 @media (max-width: 22em) {
-  .seg {
+  main .seg {
     flex-wrap: wrap;
   }
 }

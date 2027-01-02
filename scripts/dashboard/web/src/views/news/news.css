@@ -514,8 +514,10 @@
   }
 
   /* The day and what W4 made of it, over the figures. */
+  /* Where a name takes two lines, the figures still stand on one. */
   .view .by-date tr {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
   }
 
   .by-date .date {
