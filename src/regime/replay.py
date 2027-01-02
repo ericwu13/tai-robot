@@ -71,8 +71,13 @@ class ReplaySession:
 
 
 def parse_votes(cell: str) -> list[str]:
-    """``"W2:trending-down+W3:trending-up"`` -> the two ``SRC:dir`` parts."""
-    return [p for p in (cell or "").split("+") if p.strip()]
+    """``"W2:trending-down+W3:trending-up"`` -> the two ``SRC:dir`` parts.
+
+    ``append_history`` ends the cell with ``*`` when the votes accelerated
+    the confirmation. That marker is dropped, or the last vote would never
+    match and the replay would miss exactly those confirmations.
+    """
+    return [p for p in (cell or "").strip().removesuffix("*").split("+") if p.strip()]
 
 
 def _result_from_row(row: HistoryRow) -> RegimeResult:

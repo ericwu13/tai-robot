@@ -2,7 +2,9 @@
 
 Evaluates how well a set of regime thresholds (adx_enter, adx_strong,
 confirm_sessions) predicted market direction by looking at actual trade
-outcomes under each effective regime label in daily report JSONs.
+outcomes under each effective regime label. Inputs have the daily report
+shape; ``regime_pipeline`` builds them from replayed ``regime_history.csv``
+sessions.
 """
 
 from __future__ import annotations
