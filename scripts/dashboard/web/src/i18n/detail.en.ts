@@ -87,7 +87,6 @@ export const en = {
     older: "Loading earlier candles…",
     empty: "No candle data",
     failed: "The candles could not be read. Trying again every 10 seconds.",
-    noLibrary: "The chart program could not be loaded. Reload the page to try again.",
     ohlc: ["O", "H", "L", "C"],
     entry: (side: string, price: string) => `${side} ${price}`,
     exit: (pnl: string) => `Exit ${pnl}`,
@@ -121,7 +120,6 @@ export const en = {
     keeps: "The open position keeps trading",
     latest: "Latest read",
     manual: (what: string) => `Manual: ${what}`,
-    slots: { NIGHT: "Night", DAY: "Day" } as Record<string, string>,
     features: {
       atr: "ATR ratio",
       slope: "EMA slope",
@@ -205,7 +203,6 @@ export const en = {
     older: "Earlier",
     count: (n: number) => `(${n})`,
     noTrusted: "No trusted real fill",
-    more: (n: number) => `Show ${n} more`,
     side: "Side",
     entryTime: "Entry time",
     entry: "Entry price",

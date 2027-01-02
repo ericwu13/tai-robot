@@ -1,0 +1,118 @@
+/* What the views loaded on demand share. */
+
+.chip[data-tone="ok"],
+.chip[data-tone="real"] {
+  color: var(--action);
+}
+
+/* Real money is the one thing not to overlook. */
+.chip[data-tone="real"] {
+  background: var(--action);
+  border-color: transparent;
+  color: var(--on-action);
+  font-weight: 600;
+}
+
+.pad {
+  padding: 4px 20px 12px;
+}
+
+.notes > span + span {
+  margin-left: 12px;
+}
+
+.panel .toolbar {
+  padding: 12px 20px 8px;
+}
+
+.panel .toolbar h2 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+/* Figures: as many on a line as fit. */
+
+.cells {
+  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  overflow: hidden;
+}
+
+/* An edge above and left of every cell; the outer ones fall outside. */
+.cells > div {
+  margin: -1px 0 0 -1px;
+  border-top: 1px solid var(--edge);
+  border-left: 1px solid var(--edge);
+}
+
+.read {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-height: 24px;
+  padding: 0 20px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.read b {
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.plot {
+  flex: 1 0 auto;
+  height: 420px;
+  margin: 0 8px 8px 12px;
+  /* Its canvases are layered; they stay under the page's header. */
+  isolation: isolate;
+}
+
+/* The library lays itself out with a table of its own. */
+.view .plot :is(table, tbody, tr, td) {
+  all: revert;
+  border-spacing: 0;
+}
+
+dl,
+dd {
+  margin: 0;
+}
+
+dt {
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.more {
+  display: block;
+  margin: 12px 20px 16px;
+}
+
+h3.pad {
+  padding-top: 14px;
+}
+
+@media (max-width: 760px) {
+  .panel .toolbar {
+    padding: 8px 16px;
+  }
+
+  .cells {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cells .value {
+    font-size: 1.125rem;
+  }
+
+  .read,
+  .pad {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .plot {
+    height: 320px;
+    margin: 0 4px 8px 8px;
+  }
+}

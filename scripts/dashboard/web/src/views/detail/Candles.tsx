@@ -9,7 +9,7 @@ import type {
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Bot, Candle, Marker, RegimeDetail } from "../../api";
 import { int, signed } from "../../app/format";
-import { look, token, useCharts } from "../../components/charts";
+import { look, scrollWithKeys, token, useCharts } from "../../components/charts";
 import { RegimeName } from "../../components/chips";
 import { Money } from "../../components/Money";
 import { Seg } from "../../components/Seg";
@@ -226,7 +226,7 @@ function Plot({ bot, candles, interval, markers, band, theme, onLeftEdge }: Plot
         )}
       </p>
       {failed ? (
-        <p class="empty">{say.noLibrary}</p>
+        <p class="empty">{text.noLibrary}</p>
       ) : (
         <div
           ref={box}
@@ -234,14 +234,7 @@ function Plot({ bot, candles, interval, markers, band, theme, onLeftEdge }: Plot
           role="img"
           tabIndex={0}
           aria-label={say.label(bot.bot_name)}
-          onKeyDown={(e) => {
-            const scale = drawing?.chart.timeScale();
-            if (e.key === "End") scale?.scrollToRealTime();
-            else if (e.key === "ArrowLeft") scale?.scrollToPosition(scale.scrollPosition() - 12, false);
-            else if (e.key === "ArrowRight") scale?.scrollToPosition(scale.scrollPosition() + 12, false);
-            else return;
-            e.preventDefault();
-          }}
+          onKeyDown={(e) => drawing && scrollWithKeys(e, drawing.chart)}
         />
       )}
     </>

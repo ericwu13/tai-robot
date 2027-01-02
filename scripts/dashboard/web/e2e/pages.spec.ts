@@ -21,8 +21,8 @@ for (const lang of ["en", "zh"])
       await expect(market(page)).toBeVisible();
       await expect(page.locator(".differ")).toBeVisible();
 
-      for (const [i, hash] of ["#news", "#workflows", "#loops"].entries()) {
-        const link = page.locator("nav a").nth(i + 1);
+      for (const [i, hash] of ["#workflows", "#loops"].entries()) {
+        const link = page.locator("nav a").nth(i + 2);
         await link.click();
         await expect(link).toHaveAttribute("aria-current", "page");
         await expect(page.locator("h2")).toHaveText((await link.textContent())!);
@@ -80,7 +80,7 @@ test("an outage is announced, then cleared", async ({ page }, info) => {
 
 test("everything to tap on a phone is at least 44 px high", async ({ page }, info) => {
   test.skip(info.project.name !== "phone");
-  await page.goto("/app#news");
+  await page.goto("/app#loops");
   await expect(page.locator(".action")).toBeVisible();
   expect(await tooSmallToTap(page)).toEqual([]);
 });

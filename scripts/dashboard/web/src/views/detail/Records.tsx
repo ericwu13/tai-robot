@@ -5,11 +5,11 @@ import { maybeReal } from "../../app/bots";
 import { dayName, int, shownSession } from "../../app/format";
 import { Money } from "../../components/Money";
 import { Seg } from "../../components/Seg";
+import { useFirst } from "../../components/useFirst";
 import { useText } from "../../i18n";
 import { useDetailText } from "../../i18n/detail";
 import type { Picked } from "./Detail";
 import { RegimeEvidence } from "./Regime";
-import { useFirst } from "./useFirst";
 
 export type Tab = "trades" | "decisions" | "regime" | "log";
 

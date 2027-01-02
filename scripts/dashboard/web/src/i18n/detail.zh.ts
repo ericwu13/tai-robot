@@ -84,7 +84,6 @@ export const zh: DetailStrings = {
     older: "載入更早的 K 線…",
     empty: "沒有 K 線資料",
     failed: "讀不到 K 線，每 10 秒會再試一次。",
-    noLibrary: "圖表程式載入失敗，請重新整理頁面。",
     ohlc: ["開", "高", "低", "收"],
     entry: (side, price) => `${side} ${price}`,
     exit: (pnl) => `出 ${pnl}`,
@@ -117,7 +116,6 @@ export const zh: DetailStrings = {
     keeps: "目前部位照常交易",
     latest: "最近判斷",
     manual: (what) => `手動指定：${what}`,
-    slots: { NIGHT: "夜盤", DAY: "日盤" },
     features: {
       atr: "ATR 比",
       slope: "EMA 斜率",
@@ -190,7 +188,6 @@ export const zh: DetailStrings = {
     older: "先前",
     count: (n) => `（${n} 筆）`,
     noTrusted: "沒有可信實單",
-    more: (n) => `再顯示 ${n} 筆`,
     side: "方向",
     entryTime: "進場時間",
     entry: "進場價",
