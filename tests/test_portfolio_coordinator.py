@@ -684,6 +684,31 @@ class TestCoordinatorEndToEndLiveSimulation:
         assert coord.reconcile_account_net(2) is False
         assert coord.guard.halted is True
 
+    def test_tick_exit_with_empty_tick_dt_still_sends_the_exit(self, tmp_path):
+        """#597: an empty tick_dt must still flatten on that tick, as master does."""
+        sent_orders: list[NetOrderIntent] = []
+        specs = [
+            SleeveSpec("s_exit", "ExitOnDrop1m", family="pullback_long",
+                       execution_mode="real"),
+        ]
+        coord = self._make_coord(
+            tmp_path, specs, {"s_exit": _ExitOnDrop1m()},
+            executor=lambda it: (sent_orders.append(it), f"SEQ-{len(sent_orders)}")[1],
+        )
+        t0 = datetime(2026, 12, 1, 9, 0)
+        coord.on_1m_bar(Bar("TMF00", t0, 41000, 41010, 40990, 41005, 50, 60), now=t0)
+        assert coord.current_real_net_qty == 1
+        sent_orders.clear()
+
+        exit_intent = coord.on_tick(
+            40895, qty=5, bid=40895, ask=40900, tick_dt="",
+            now=datetime(2026, 12, 1, 9, 0, 30),
+        )
+        assert exit_intent is not None
+        assert exit_intent.buy_sell == "SELL"
+        assert coord.sleeves["s_exit"].broker.position_size == 0
+        assert coord.current_real_net_qty == 0
+
     def test_history_catchup_suppress_strategy_blocks_stale_orders(self, tmp_path):
         sent_orders: list[NetOrderIntent] = []
         specs = [
@@ -1421,7 +1446,9 @@ class TestMustFixes:
             ) is None
             assert sent == []
             assert coord.sleeves["s"].broker.position_size == 1
-            assert len(notes) == 1
+            # Halt alert, then one loud notice that the session-end close did not run.
+            assert len(notes) == 2
+            assert "SESSION-END CLOSE DID NOT RUN" in notes[1]
             assert sum("unconfirmed" in msg.lower() for msg in coord.alerts) == 1
 
         _case(0, "flat")
@@ -2404,7 +2431,7 @@ class TestSessionEndLatchAndReversal:
                 now=datetime(2026, 12, 3, 13, minute, 10),
             ) is None
         assert len(sent) == 1
-        assert len(calls) == 1
+        assert len(calls) == 2
         text, priority = calls[0]
         reason = coord.guard.halt_reason
         assert priority is True
@@ -2412,6 +2439,10 @@ class TestSessionEndLatchAndReversal:
         assert "book +1" in text
         assert "unconfirmed" in text.lower()
         assert "assumed filled" not in text.lower()
+        skip, skip_pri = calls[1]
+        assert skip_pri is True
+        assert "SESSION-END CLOSE DID NOT RUN" in skip
+        assert "book +1" in skip
         raw = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
         assert raw["guard_halted"] is True
         assert raw["guard_reason"] == reason
@@ -2438,7 +2469,11 @@ class TestSessionEndLatchAndReversal:
             41000, qty=1, tick_dt="2026-12-03 13:44:20",
             now=datetime(2026, 12, 3, 13, 44, 20),
         ) is None
-        assert len(again) == 1
+        # Restart drops the in-memory session key, so the skip alert may send once more.
+        assert len(again) == 2
+        assert "still halted" in again[0][0].lower()
+        assert again[1][1] is True
+        assert "SESSION-END CLOSE DID NOT RUN" in again[1][0]
         kept = json.loads((tmp_path / "portfolio" / STATE_FILENAME).read_text(encoding="utf-8"))
         assert kept["current_real_net_qty"] == 1
         assert kept["guard_halted"] is True

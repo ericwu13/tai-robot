@@ -97,10 +97,15 @@ def _row(**kw):
 
 
 def test_order_sent_with_lost_confirm_is_a_real_order_not_paper():
-    # source downgraded to "paper", no price recorded, but the seq is there.
+    # source downgraded to "paper", no price recorded, seqs present, no
+    # real_lots: #587 keeps the row out until a real fill price is recorded.
     t = _row(entry_order_seq=SEQ_E, exit_order_seq=SEQ_X, seq_tracked=True)
-    assert real_pnl.is_real_order(t)
-    assert real_pnl.classify(t, PV)["status"] == "missing"
+    assert not real_pnl.is_real_order(t)
+    assert real_pnl.classify(t, PV)["status"] == ""
+    stamped = _row(entry_order_seq=SEQ_E, exit_order_seq=SEQ_X, seq_tracked=True,
+                   real_lots=1)
+    assert real_pnl.is_real_order(stamped)
+    assert real_pnl.classify(stamped, PV)["status"] == "missing"
 
 
 def test_planted_price_on_a_stamped_paper_row_is_not_proof():
@@ -122,8 +127,12 @@ def test_legacy_untracked_row_with_stamped_exit_seq_is_a_real_order():
     that row as a real order, not paper."""
     t = _row(entry_order_seq="", exit_order_seq=SEQ_X, seq_tracked=False,
              source="paper", real_entry_price=0, real_exit_price=0)
-    assert real_pnl.is_real_order(t)
-    assert real_pnl.classify(t, PV)["status"] == "missing"
+    # Paper, no real_lots, prices 0: seqs alone no longer prove a real fill.
+    assert not real_pnl.is_real_order(t)
+    assert real_pnl.classify(t, PV)["status"] == ""
+    priced = _row(entry_order_seq="", exit_order_seq=SEQ_X, seq_tracked=False,
+                  source="paper", real_entry_price=0, real_exit_price=44921)
+    assert real_pnl.is_real_order(priced)
 
 
 def test_legacy_real_trade_survives_a_save_by_the_new_build():

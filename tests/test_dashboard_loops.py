@@ -10,6 +10,8 @@ import functools
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -108,6 +110,7 @@ def test_text_is_present_in_both_languages():
     pairs += [p for r in loops.RECORDS for p in (r.name, r.desc)]
     pairs += [e.note for e in loops.EDGES.values() if any(e.note)]
     pairs += [loop.gap for loop in loops.LOOPS if any(loop.gap)]
+    pairs += [c.gap for c in loops.CRITICAL.values() if any(c.gap)]
     for zh, en in pairs:
         assert zh and en
         assert not _CJK.search(en), en
@@ -123,6 +126,8 @@ def test_status_without_a_portfolio_file(install):
         "evolution": "partial", "memory": "partial",
         "inv_vol": "off", "dd_throttle": "off",
         "news_score": "broken", "scorecard": "broken", "regime_params": "broken",
+        "broker_check": "broken", "risk_off": "broken",
+        "order_result": "closed", "halt": "partial", "liveness": "partial",
     }
     assert rows["inv_vol"]["switch_unread"] is True
 
@@ -164,6 +169,41 @@ def test_a_missing_step_wins_over_a_switch(install):
     assert by_id(loops.loops(NOW, str(base), None))["news_score"]["status"] == "broken"
 
 
+# ── critical outputs ────────────────────────────────────────────────────
+
+def test_every_critical_output_names_the_loop_that_corrects_it():
+    rings = {loop.id: loop.ring for loop in loops.LOOPS}
+    for node, crit in loops.CRITICAL.items():
+        assert node in loops.NODES
+        assert node in rings[crit.loop], f"{node} is not in its loop {crit.loop}"
+
+
+def test_critical_outputs_carry_their_loops_status(install):
+    base, write = install
+    write("risk:\n  dd_throttle_enabled: true\n")
+    out = loops.loops(NOW, str(base), None)
+    rows, crit = by_id(out), {c["node"]: c for c in out["critical"]}
+    assert set(crit) == set(loops.CRITICAL)
+    assert all(c["status"] == rows[c["loop"]]["status"] for c in crit.values())
+    assert crit["broker_check"]["status"] == "broken" and crit["broker_check"]["gap"]
+    # A closed loop has no gap to report, whatever the text for the open case says.
+    assert (crit["dd"]["status"], crit["dd"]["gap"]) == ("closed", "")
+    order = [c["status"] for c in out["critical"]]
+    assert order == sorted(order, key=loops.LOOP_STATUSES.index)
+
+
+def test_blocks_name_the_steps_where_a_loop_stops(install):
+    base, _ = install
+    out = loops.loops(NOW, str(base), None)
+    state = {(e["from"], e["to"]): e["state"] for e in out["edges"]}
+    for row in out["loops"]:
+        ring = row["ring"]
+        stops = [i for i, node in enumerate(ring)
+                 if state[node, ring[(i + 1) % len(ring)]] in ("missing", "off")]
+        assert row["blocks"] == stops
+        assert bool(stops) == (row["status"] in ("broken", "off"))
+
+
 # ── data age ────────────────────────────────────────────────────────────
 
 def test_node_age_is_the_newest_matching_file(install):
@@ -177,6 +217,20 @@ def test_node_age_is_the_newest_matching_file(install):
     nodes = {n["id"]: n for n in loops.loops(NOW, str(base), None)["nodes"]}
     assert nodes["trades"]["age_s"] == 60
     assert nodes["scorecard"]["age_s"] is None
+
+
+@pytest.mark.parametrize("folder", ["live/_portfolio", "portfolio_state"])
+def test_portfolio_ages_are_found_in_both_state_folders(install, folder):
+    """The example config keeps state under data/live, production beside it."""
+    base, _ = install
+    state = base.parent / folder
+    state.mkdir(parents=True)
+    at = NOW.timestamp() - 120
+    for name in ("net_orders.jsonl", "portfolio_state.json", "loss_baseline.json", "regime_state.json"):
+        (state / name).write_text("{}", encoding="utf-8")
+        os.utime(state / name, (at, at))
+    nodes = {n["id"]: n["age_s"] for n in loops.loops(NOW, str(base), None)["nodes"]}
+    assert {nodes[n] for n in ("orders", "fills", "book", "sizing", "account", "regime")} == {120}
 
 
 def test_news_nodes_use_the_configured_paths(install, tmp_path):
@@ -232,3 +286,55 @@ def test_page_has_the_tab():
     html = (ROOT / "scripts/dashboard/static/index.html").read_text(encoding="utf-8")
     assert 'data-view="loops"' in html and 'id="lp-view"' in html
     assert "/api/loops" in html
+
+
+def _page_node(code: str):
+    """Run page functions under node; the program goes in on stdin."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    run = subprocess.run([node, "-"], input=code, capture_output=True, text=True,
+                         encoding="utf-8", timeout=30)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def _html() -> str:
+    return (ROOT / "scripts/dashboard/static/index.html").read_text(encoding="utf-8")
+
+
+def test_break_mark_sits_halfway_along_a_bent_line():
+    html = _html()
+    code = html[html.index("function lpSpans"):html.index("function svgEl")]
+    assert _page_node(code + """
+      const p = [[0, 0], [10, 0], [10, 30]];
+      console.log(JSON.stringify([lpAlong(p, .5), lpAlong(p, 0), lpAlong(p, 1),
+        p.filter((q) => lpBefore(p, q, .5)).length]));
+    """) == [[10, 10], [0, 0], [10, 30], 2]
+
+
+def test_what_a_click_on_the_map_selects(install):
+    """One owner opens it, a shared step offers its loops, a critical output opens its own."""
+    base, _ = install
+    html = _html()
+    method = html[html.index("  lpClick(node, edge) {"):html.index("  renderLoops() {")]
+    data = json.dumps(loops.loops(NOW, str(base), None, "en"))
+    got = _page_node("const lp = " + data + ";\nconst A = { lp, lpSel: null, lpSelect(s) { this.lpSel = s; },\n" + method + """};
+      const click = (from, ...a) => { A.lpSel = from; A.lpClick(...a); return A.lpSel; };
+      console.log(JSON.stringify({
+        one: click(null, undefined, "broker_check>halt"),
+        shared: click(null, undefined, "orders>fills"),
+        critical: click(null, "book"),
+        input: click(null, "articles"),
+        inside: click({ loop: "position" }, "fills"),
+        again: click({ loop: "position", node: "fills" }, "fills"),
+      }));
+    """)
+    assert got == {
+        "one": {"loop": "broker_check", "edge": "broker_check>halt"},
+        "shared": {"edge": "orders>fills"},
+        "critical": {"loop": "position", "node": "book"},
+        "input": {"node": "articles"},
+        "inside": {"loop": "position", "node": "fills"},
+        "again": {"loop": "position"},
+    }
