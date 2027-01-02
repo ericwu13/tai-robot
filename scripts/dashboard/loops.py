@@ -250,9 +250,11 @@ EDGES: dict[tuple[str, str], Edge] = {
               "thresholds from portfolio.yaml.")),
     ("fills", "outcome"): Edge(
         "missing",
-        note=("沒有自動把訊號跟之後的走勢對答案。W2 只有人工執行的工具 scripts/score_fires.py。",
+        note=("沒有自動把訊號跟之後的走勢對答案。只有人工執行的工具：W2 用 scripts/score_fires.py，"
+              "W3 用 news-outcome 指令。",
               "Nothing automatic compares a signal with the move that followed. "
-              "W2 has a tool run by hand, scripts/score_fires.py.")),
+              "The only tools are run by hand: scripts/score_fires.py for W2 and "
+              "the news-outcome command for W3.")),
     ("outcome", "news_score"): Edge(
         "missing",
         note=("評分的 prompt 和門檻不會因結果而調整。",
@@ -330,8 +332,8 @@ LOOPS: tuple[Loop, ...] = (
          ("新聞評分變成投票，影響 regime 和部位，最後反映在成交。",
           "A news score becomes a vote, moves the regime and the position, and ends in fills."),
          ("news_score", "votes", "regime", *_TO_FILL, "outcome"),
-         gap=("評分對不對，沒有任何程式回頭檢查。大盤方向的程式註解記錄：2026-12 檢查時，W2／W3／W4 投票預測後 1–5 天並不比隨機好。",
-              "No code checks whether the scores were right. A note in the market-bias code "
+         gap=("評分對不對，只有人工執行的 news-outcome 會檢查 W3。大盤方向的程式註解記錄：2026-12 檢查時，W2／W3／W4 投票預測後 1–5 天並不比隨機好。",
+              "Only the hand-run news-outcome checks scores, for W3. A note in the market-bias code "
               "records a 2026-12 check: the W2/W3/W4 votes did no better than chance on the next 1–5 days.")),
     Loop("scorecard", ("每日 scorecard", "Daily scorecard"),
          ("每天收盤後整理每個 sleeve 的成績，原本是要用來校準成交模型。",
@@ -400,7 +402,7 @@ CRITICAL: dict[str, Critical] = {
         "帳不一致會通知一次，但不會停止交易。",
         "A mismatch posts one notice and does not stop trading.")),
     "news_score": Critical("news_score", (
-        "評分準不準，沒有人對答案。", "Nobody checks whether the scores were right.")),
+        "評分準不準，沒有程式自動對答案。", "No automatic check of whether scores were right.")),
     "risk_off": Critical("risk_off", (
         "暫停值不值得，沒有人計算。", "Nobody works out whether a stop was worth it.")),
     "regime": Critical("regime_params", (
@@ -448,6 +450,11 @@ RECORDS: tuple[Record, ...] = (
            ("W1 記下的市場預測值，列在新聞訊號頁",
             "Market forecasts W1 keeps, listed on the news tab"),
            ("scripts/news_bridge/calendar_bridge.py::record_forecasts",)),
+    Record(("W3 評分對答案", "W3 score outcomes"),
+           ("人工執行 news-outcome，比對每則評分和下一個日盤的走勢，只記錄不調整",
+            "news-outcome, run by hand, compares each score with the next day session's move "
+            "and only records it"),
+           ("src/scorecard/news_outcome.py::build_month",)),
 )
 
 

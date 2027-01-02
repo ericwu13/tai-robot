@@ -37,7 +37,7 @@ HEADLESS_MODES = ("paper", "auto")
 # in lockstep with build_parser's subparsers — tests assert equality.
 CLI_COMMANDS = frozenset({
     "deploy", "stop", "restart-keep", "list", "status", "strategies", "backtest",
-    "evolve-portfolio", "scorecard", "monthly-netting",
+    "evolve-portfolio", "scorecard", "monthly-netting", "news-outcome",
 })
 
 STOP_FILENAME = "STOP"
@@ -1151,6 +1151,23 @@ def build_parser() -> argparse.ArgumentParser:
                     help="post the short summary to daily_report_channel_id")
     mn.add_argument("--settings", default="",
                     help="settings.yaml for --post (read-only)")
+
+    no = sub.add_parser(
+        "news-outcome",
+        help="compare W3 news scores with the next day session's move "
+             "(offline, record-only: no COM, no login)",
+        epilog=("Reads the W3 history and recorded 1-minute bars and writes "
+                "<parent of log_dir>/scorecards/news_outcome/YYYY-MM.json."),
+    )
+    no.add_argument("--config", required=True, help="portfolio.yaml")
+    no.add_argument("--news-log", required=True,
+                    help="W3 history base path, e.g. data/news/news_log.jsonl "
+                         "(every monthly file is read)")
+    no.add_argument("--month", default="",
+                    help="YYYY-MM of the target sessions (default: every month)")
+    no.add_argument("--bars-dir", default="",
+                    help="dir of bars_1m_YYYYMMDD.csv (default: every "
+                         "<log_dir>/<symbol>_* dir, merged)")
     return p
 
 

@@ -219,6 +219,23 @@ W1-W4 keep what is needed to test their signals against it later:
 | W3 | `news/news_log_YYYYMM.jsonl` and `news/raw/raw_news_YYYYMM.jsonl`: every article, with `published_at` |
 | W4 | `chips_history.jsonl` |
 
+### W3 score outcomes (record-only)
+
+`python run_bot_cli.py news-outcome --config portfolio.yaml --news-log <state dir>/news/news_log.jsonl [--month YYYY-MM] [--bars-dir DIR]`
+compares each W3 score with the price move of the first TAIFEX day session
+after its target night, from that session's open to its close
+(`src/scorecard/news_outcome.py`). It writes only
+`<parent of log_dir>/scorecards/news_outcome/YYYY-MM.json`, one file per
+month of target sessions, and changes no score, threshold or vote.
+
+- A score after the night's 04:58 classification, or a day whose 1-minute
+  bars do not reach both the open and the close, is `not_checked`. Neutral
+  scores are counted and not judged. A zero move is `not_matched`.
+- `session_net` is judged once per session by the sign of the last value
+  logged at or before 04:58, with no vote threshold applied.
+- `target_night` in the same file is a separate diagnostic over the target
+  night itself.
+
 ## Dashboard files (display-only)
 
 Written for the web dashboard (`scripts/dashboard/`); nothing reads them
