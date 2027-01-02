@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { animate } from "./motion";
 
 /**
  * The mark behind the chosen item (its `::before`) slides over from the item
@@ -13,10 +14,10 @@ export function useSlide<T extends HTMLElement>(chosen: string) {
     const to = box.current?.querySelector<HTMLElement>("[data-on]") ?? null;
     last.current = to;
     if (!from || !to || from === to || !to.offsetWidth) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const shift = from.offsetLeft - to.offsetLeft;
     const scale = from.offsetWidth / to.offsetWidth;
-    to.animate(
+    animate(
+      to,
       [
         { transform: `translateX(${shift}px) scaleX(${scale})`, transformOrigin: "0 50%" },
         { transform: "none", transformOrigin: "0 50%" },
