@@ -1,5 +1,7 @@
 """Shared test fixtures."""
 
+import functools
+import gc
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -23,6 +25,45 @@ def pytest_configure(config):
         "real_clock: this test needs the real wall clock; "
         "the TAI_TEST_NOW travel fixture leaves it unfrozen",
     )
+    _track_tk_roots()
+
+
+_tk_root_built = False
+
+
+def _track_tk_roots():
+    """Note every ``tk.Tk`` / ``tk.Tcl`` built in this process."""
+    try:
+        import tkinter as tk
+    except ImportError:
+        return
+    real_init = tk.Tk.__init__
+
+    @functools.wraps(real_init)
+    def __init__(self, *args, **kwargs):
+        global _tk_root_built
+        _tk_root_built = True
+        real_init(self, *args, **kwargs)
+
+    tk.Tk.__init__ = __init__
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """After a test that built a Tk root, collect garbage on the main thread.
+
+    A root sits in a reference cycle, so ``destroy()`` does not free it. If
+    another thread's garbage collection gets to it first, each image or
+    variable stalls that thread for about 1 s and freeing the interpreter
+    aborts the process. Not a fixture: pytest holds the fixture values
+    (``item.funcargs``) until every teardown is done.
+    """
+    global _tk_root_built
+    result = yield
+    if _tk_root_built:
+        _tk_root_built = False
+        gc.collect()
+    return result
 
 
 def _parse_tai_test_now(raw: str) -> datetime:
