@@ -283,9 +283,9 @@ EDGES.update({
         route=((4.85, 2), (4.85, 1), (4, 1))),
     ("broker_check", "halt"): Edge(
         "missing",
-        note=("每天比對口數、費用和損益，但不一致時只寫進檔案，沒有通知，也不會停止交易。",
-              "Lots, fees and P&L are compared every day, but a mismatch only goes into a "
-              "file. Nobody is told and nothing stops.")),
+        note=("每天比對口數、費用和損益。不一致時發一則 Discord 通知，但不會停止交易。",
+              "Lots, fees and P&L are compared every day. A mismatch posts one Discord "
+              "notice and does not stop trading.")),
     ("bars", "liveness"): Edge(
         code=("src/live/tick_watchdog.py::TickWatchdog",
               "scripts/run_portfolio.py::PortfolioHeartbeat"),
@@ -316,9 +316,8 @@ LOOPS: tuple[Loop, ...] = (
          ("每天拿自己的成交、口數和損益跟券商比對。",
           "Our own fills, lots and P&L are compared with the broker's every day."),
          ("broker_check", "halt", "guard", "orders", "fills"),
-         gap=("比對有做，但結果沒有人看得到。要只通知，還是也暫停新倉，由你決定。",
-              "The check runs, but nobody sees the result. Whether a mismatch should only alert "
-              "or also pause entries is the owner's choice.")),
+         gap=("不一致會通知一次，但不會暫停新倉。",
+              "A mismatch posts one notice and does not pause entries.")),
     Loop("risk_off", ("新聞暫停訊號", "News stop signal"),
          ("重大事件或跨市場急跌時，暫停或縮小部位。",
           "A major event or a cross-market drop pauses or shrinks the position."),
@@ -396,7 +395,8 @@ LOOPS: tuple[Loop, ...] = (
 
 CRITICAL: dict[str, Critical] = {
     "broker_check": Critical("broker_check", (
-        "帳不一致只寫進檔案，沒有人會知道。", "A mismatch with the broker goes into a file and nobody is told.")),
+        "帳不一致會通知一次，但不會停止交易。",
+        "A mismatch posts one notice and does not stop trading.")),
     "news_score": Critical("news_score", (
         "評分準不準，沒有人對答案。", "Nobody checks whether the scores were right.")),
     "risk_off": Critical("risk_off", (
@@ -425,6 +425,10 @@ RECORDS: tuple[Record, ...] = (
            ("發到 Discord 給你看", "Posted to Discord for you to read"),
            ("src/daily_report/report_generator.py::generate_daily_report",
             "src/scorecard/monthly_netting.py::maybe_post_finished_month")),
+    Record(("對帳不一致通知", "Reconciliation mismatch notice"),
+           ("每個交易日最多一則，發到日報頻道",
+            "At most one notice per trading day, posted to the daily-report channel"),
+           ("src/scorecard/recon_notice.py::maybe_post_mismatch",)),
     Record(("設定快照", "Config snapshots"),
            ("每天存一份設定，月報只列出檔名", "A daily copy of the settings; the monthly report lists the file names"),
            ("src/scorecard/monthly_netting.py::write_config_snapshot",)),
