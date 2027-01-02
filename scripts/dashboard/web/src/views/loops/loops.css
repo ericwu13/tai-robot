@@ -1,0 +1,602 @@
+/* Status drawings */
+
+.loops .mark {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.loops .mark .half {
+  fill: currentColor;
+  stroke: none;
+}
+
+.loops svg.mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.loops .mark[data-tone="ok"] {
+  color: var(--action);
+}
+
+.loops .mark[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.loops .mark[data-tone="bad"] {
+  color: var(--bad);
+}
+
+.loops .mark[data-tone="off"] {
+  color: var(--ink-soft);
+}
+
+.loops .chip .mark {
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+
+.loops :is(h2, h3, ul) {
+  margin: 0;
+}
+
+.loops h2 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.loops ul {
+  padding: 0;
+  list-style: none;
+}
+
+/* What is at stake beside the map that shows why */
+
+.overview {
+  display: grid;
+  grid-template-columns: 332px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+/* Holds the bar: it stays in sight with the map, the steps and the list. */
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+/* A whole row takes the click. */
+.loops li > button {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  padding: 7px 20px;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  font-size: var(--small);
+  text-align: left;
+}
+
+.loops li > button:hover,
+.loops li > button[aria-pressed="true"] {
+  background: var(--raised);
+}
+
+.loops li > button[aria-pressed="true"] {
+  box-shadow: inset 2px 0 var(--action);
+}
+
+.loops li > button:focus-visible {
+  outline-offset: -2px;
+}
+
+.loops li b {
+  font-weight: 600;
+}
+
+.critical {
+  padding-bottom: 8px;
+}
+
+.critical h2 {
+  padding: 16px 20px 0;
+  font-size: 1.125rem;
+  line-height: 1.4;
+}
+
+/* Each half of it is kept whole. */
+.critical h2 span {
+  white-space: nowrap;
+}
+
+.critical > .notes {
+  padding: 4px 20px 12px;
+}
+
+.critical .group {
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--edge);
+}
+
+.critical h3 {
+  padding: 0 20px 2px;
+}
+
+.critical h3.ok {
+  color: var(--action);
+}
+
+.critical h3.off {
+  color: var(--ink-soft);
+}
+
+.critical .mark {
+  margin-top: 3px;
+}
+
+.critical li span > * {
+  display: block;
+}
+
+/* The map. Importance is the weight of an outline; health is a drawing and a
+   word, never colour alone. */
+
+.scroller {
+  overflow-x: auto;
+  padding: 8px;
+  /* Clear of the page's header and of the bar when it is brought into view. */
+  scroll-margin: 72px 0 84px;
+}
+
+.scroller > svg {
+  display: block;
+  width: 100%;
+  min-width: 940px;
+  height: auto;
+}
+
+.map text {
+  fill: currentColor;
+  font-size: 13.5px;
+  dominant-baseline: central;
+}
+
+.stroke {
+  fill: none;
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.stroke[data-state="lit"] {
+  stroke: var(--action);
+}
+
+.stroke[data-state="partial"],
+.stroke[data-state="human"] {
+  stroke: var(--warn);
+}
+
+.stroke[data-state="partial"] {
+  stroke-dasharray: 12 4;
+}
+
+.stroke[data-state="off"] {
+  stroke-dasharray: 2 4;
+}
+
+.stroke[data-state="missing"] {
+  stroke: var(--bad);
+  stroke-width: 2;
+  stroke-dasharray: 7 5;
+}
+
+.arrow {
+  fill: var(--ink-soft);
+}
+
+.arrow[data-state="lit"] {
+  fill: var(--action);
+}
+
+.arrow[data-state="partial"],
+.arrow[data-state="human"] {
+  fill: var(--warn);
+}
+
+.arrow[data-state="missing"] {
+  fill: var(--bad);
+}
+
+.line,
+.break,
+.box {
+  transition: opacity 160ms ease-out;
+}
+
+[data-dim] > :is(.line, .break) {
+  opacity: 0.2;
+}
+
+.lit .stroke,
+.line[data-picked] .stroke {
+  stroke-width: 3.5;
+}
+
+.lit [data-late] .stroke {
+  stroke-width: 1.5;
+}
+
+/* Wide enough for a finger. */
+.hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.break {
+  color: var(--bad);
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.break[data-state="off"] {
+  color: var(--ink-soft);
+}
+
+.break circle {
+  fill: var(--layer);
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.break text {
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.map .dot {
+  fill: var(--action);
+  stroke: var(--layer);
+  stroke-width: 2;
+  pointer-events: none;
+  /* On a layer of its own, or every step repaints the map. */
+  will-change: transform, opacity;
+}
+
+.box {
+  outline: none;
+  cursor: pointer;
+}
+
+.box[data-dim] {
+  opacity: 0.55;
+}
+
+.box rect {
+  fill: var(--raised);
+  stroke: var(--edge-strong);
+}
+
+.box[data-kind="input"] rect {
+  fill: var(--layer);
+}
+
+.box[data-kind="human"] rect {
+  stroke: var(--warn);
+}
+
+.box[data-kind="missing"] {
+  color: var(--bad);
+}
+
+.box[data-kind="missing"] rect {
+  fill: var(--layer);
+  stroke: var(--bad);
+  stroke-dasharray: 5 4;
+}
+
+.box[data-critical] rect {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.box[data-critical] .label {
+  font-weight: 600;
+}
+
+.box:is(:focus-visible, [data-picked]) rect {
+  stroke: var(--action);
+  stroke-width: 3.5;
+}
+
+.map .status text,
+.map .age {
+  font-size: 12px;
+}
+
+.map .age {
+  fill: var(--ink-soft);
+}
+
+.status {
+  color: var(--bad);
+}
+
+.status[data-status="partial"] {
+  color: var(--warn);
+}
+
+.status[data-status="off"] {
+  color: var(--ink-soft);
+}
+
+/* Its place in the chosen loop; grey from where nothing arrives any more. */
+.step circle {
+  fill: var(--action);
+}
+
+.step[data-late] circle {
+  fill: var(--ink-soft);
+}
+
+.map .step text {
+  fill: var(--on-action);
+  font-size: 12px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+@media (hover: hover) {
+  .line:hover {
+    opacity: 1;
+  }
+
+  .line:hover .stroke {
+    stroke-width: 3.5;
+  }
+
+  .box:hover rect {
+    stroke: var(--action);
+  }
+}
+
+.map .key svg {
+  width: 30px;
+  height: 8px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.map .key .outline {
+  height: 12px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.hint {
+  margin-left: auto;
+}
+
+/* The choice in one line: over the map while its steps are below the fold. */
+
+.bar {
+  position: sticky;
+  inset: 72px 0 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 9px 10px 9px 20px;
+  background: var(--raised);
+  border-color: var(--edge-strong);
+}
+
+.bar > p:not(.sr, .also) {
+  flex: 1 1 240px;
+  color: var(--ink-soft);
+}
+
+.acts {
+  display: flex;
+  gap: 6px;
+}
+
+.bar button {
+  background: var(--layer);
+}
+
+.acts button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  padding: 0;
+}
+
+.acts svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.acts .open {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.also {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: var(--small);
+}
+
+.also button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The steps */
+
+.steps .prose {
+  padding-top: 12px;
+}
+
+.steps b {
+  font-weight: 600;
+}
+
+.steps th[scope="row"] {
+  font-weight: 400;
+}
+
+.steps code {
+  display: block;
+  color: var(--ink-soft);
+  /* The plain word alone picks a serif face in a Chinese page. */
+  font-family: ui-monospace, Consolas, Menlo, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.steps tr[data-on] {
+  background: var(--raised);
+}
+
+.steps .state {
+  white-space: nowrap;
+}
+
+/* Every loop, and what has none */
+
+.every h2,
+.kept h2 {
+  padding: 14px 20px 8px;
+}
+
+.every ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  padding-bottom: 8px;
+}
+
+.every .chip {
+  flex: none;
+  align-self: start;
+}
+
+.every li span b {
+  display: block;
+}
+
+.kept .notes {
+  padding: 0 20px 8px;
+}
+
+.kept dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 8px 20px;
+  padding: 0 20px 16px;
+  font-size: var(--small);
+}
+
+.kept dt {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.kept dd {
+  color: var(--ink-soft);
+}
+
+/* Beside the list the map would be too small to read. */
+@media (max-width: 1359px) {
+  .overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .critical ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .loops li > button {
+    min-height: 44px;
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .critical h2,
+  .critical h3,
+  .critical > .notes,
+  .every h2,
+  .kept h2,
+  .kept .notes,
+  .kept dl {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  /* Over the views at the bottom of the screen. */
+  .bar {
+    inset: auto 0 calc(65px + env(safe-area-inset-bottom));
+    padding: 8px 8px 8px 16px;
+  }
+
+  .bar > p:not(.sr, .also) {
+    flex: 1 0 100%;
+    order: 1;
+  }
+
+  .also {
+    order: 2;
+  }
+
+  .bar h2 {
+    margin-right: auto;
+  }
+
+  .acts button {
+    width: 44px;
+  }
+
+  .hint {
+    margin-left: 0;
+  }
+
+  .view .steps tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .steps td[data-label] {
+    grid-column: 1 / -1;
+  }
+
+  .steps td[data-label]::before {
+    display: inline;
+    margin-right: 6px;
+  }
+}

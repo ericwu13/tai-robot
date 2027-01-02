@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 
 export const VIEWS = ["bots", "news", "workflows", "loops"] as const;
 export type View = (typeof VIEWS)[number];
-export type Route = { view: View } | { view: "bot"; id: string };
+export type Route = { view: View; loop?: string } | { view: "bot"; id: string };
 
 /** The current page's hashes, so its links and bookmarks work here too. */
 export function parseRoute(hash: string): Route {
@@ -15,6 +15,8 @@ export function parseRoute(hash: string): Route {
       return { view: "bot", id };
     }
   }
+  const loop = /^loops=([a-z_]+)$/.exec(name)?.[1];
+  if (loop) return { view: "loops", loop };
   return { view: VIEWS.find((view) => view === name) ?? "bots" };
 }
 

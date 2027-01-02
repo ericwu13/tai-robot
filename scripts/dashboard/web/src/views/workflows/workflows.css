@@ -1,0 +1,75 @@
+.workflows th[scope="row"] {
+  font-weight: 600;
+}
+
+.workflows td > small,
+.workflows th > small {
+  display: block;
+  font-weight: 400;
+}
+
+/* Times and names are read whole. */
+.workflows td:not(.schedule, .result) {
+  white-space: nowrap;
+}
+
+/* Long messages and file names stay inside their column. */
+.workflows .result {
+  width: 24%;
+  overflow-wrap: anywhere;
+}
+
+.workflows .notes.pad {
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+
+/* Eight columns on a tablet: their words wrap before the page scrolls. */
+@media (min-width: 761px) and (max-width: 1120px) {
+  .workflows :is(th, td):not(:first-child) {
+    padding-left: 6px;
+  }
+
+  .workflows :is(th, td):not(:last-child) {
+    padding-right: 6px;
+  }
+
+  .workflows td:not(.state) {
+    white-space: normal;
+  }
+}
+
+/* Phone: what it is and how it went, then the times. */
+@media (max-width: 760px) {
+  .view.workflows tr {
+    grid-template-columns: 3fr 4fr 3fr;
+  }
+
+  .workflows th[scope="row"] {
+    grid-column: span 2;
+  }
+
+  .workflows .state {
+    order: 1;
+    text-align: right;
+  }
+
+  .workflows .result {
+    order: 2;
+    width: auto;
+  }
+
+  .workflows tr > :nth-child(n + 4):not(.result) {
+    order: 3;
+    white-space: normal;
+  }
+
+  .workflows tr > .schedule,
+  .workflows tr > :last-child:not(.result) {
+    order: 4;
+  }
+
+  .workflows .schedule {
+    grid-column: span 2;
+  }
+}

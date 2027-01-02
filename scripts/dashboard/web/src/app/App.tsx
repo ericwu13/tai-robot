@@ -3,7 +3,6 @@ import { type BookRange, getBook, getFleet } from "../api";
 import type { Answer } from "../control/send";
 import { Text, texts } from "../i18n";
 import { Overview } from "../views/fleet/Overview";
-import { NotYet } from "../views/NotYet";
 import { Header, LANGS, THEMES } from "./Header";
 import { lazy } from "./lazy";
 import { useRoute } from "./route";
@@ -13,6 +12,8 @@ import { useSetting } from "./useSetting";
 
 const Detail = lazy(() => import("../views/detail/Detail").then((file) => file.Detail));
 const News = lazy(() => import("../views/news/News").then((file) => file.News));
+const Workflows = lazy(() => import("../views/workflows/Workflows").then((file) => file.Workflows));
+const Loops = lazy(() => import("../views/loops/Loops").then((file) => file.Loops));
 
 const POLL_MS = 5000;
 const TOAST_MS = 6000;
@@ -68,8 +69,10 @@ export function App() {
           <Detail key={route.id} id={route.id} fleet={fleet} theme={theme} onSay={say} />
         ) : route.view === "news" ? (
           <News fleet={fleet.data} offline={fleet.failed} theme={theme} />
-        ) : route.view !== "bots" ? (
-          <NotYet view={route.view} />
+        ) : route.view === "workflows" ? (
+          <Workflows offline={fleet.failed} />
+        ) : route.view === "loops" ? (
+          <Loops route={route} offline={fleet.failed} />
         ) : fleet.data && (book.data || book.failed) ? (
           // Not before the book has answered: without one the figures come from
           // the bots, and the page would open on a number it then corrects.

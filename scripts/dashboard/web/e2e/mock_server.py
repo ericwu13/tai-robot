@@ -304,6 +304,9 @@ def make_fleet(root: str) -> str:
              "execution_mode": "paper", "trades": 27}]})
     with open(os.path.join(folder, "net_orders.jsonl"), "w", encoding="utf-8") as f:
         f.writelines(json.dumps(o) + "\n" for o in orders)
+    # The loops map shows these switches; the rest are off. JSON is YAML.
+    dump(os.path.join(root, "portfolio.yaml"), {
+        "regime_overlay": {"enabled": True}, "risk": {"enable_inv_vol_weights": True}})
     return base
 
 

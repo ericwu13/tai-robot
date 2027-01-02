@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { choose, cutOff, problems, tooSmallToTap } from "./helpers";
+import { choose, cutOff, problems } from "./helpers";
 
 const market = (page: Page) => page.locator(".market:not(:text-is('Loading…'), :text-is('讀取中…'))");
 
@@ -21,12 +21,12 @@ for (const lang of ["en", "zh"])
       await expect(market(page)).toBeVisible();
       await expect(page.locator(".differ")).toBeVisible();
 
-      for (const [i, hash] of ["#workflows", "#loops"].entries()) {
-        const link = page.locator("nav a").nth(i + 2);
+      for (const [i, view] of ["bots", "news", "workflows", "loops"].entries()) {
+        const link = page.locator("nav a").nth(i);
         await link.click();
         await expect(link).toHaveAttribute("aria-current", "page");
-        await expect(page.locator("h2")).toHaveText((await link.textContent())!);
-        await expect(page.locator(".action")).toHaveAttribute("href", `/legacy${hash}`);
+        await expect(page.locator(view === "bots" ? ".lead .figure" : `.view.${view}`)).toBeVisible();
+        await expect(page).toHaveTitle(new RegExp(`^${await link.textContent()} \\| `));
       }
       expect(await problems(page)).toEqual([]);
       expect(outside).toEqual([]);
@@ -76,13 +76,6 @@ test("an outage is announced, then cleared", async ({ page }, info) => {
   await expect(page.locator(".toast")).toHaveText("Connected again", { timeout: 8000 });
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("back.png") });
-});
-
-test("everything to tap on a phone is at least 44 px high", async ({ page }, info) => {
-  test.skip(info.project.name !== "phone");
-  await page.goto("/app#loops");
-  await expect(page.locator(".action")).toBeVisible();
-  expect(await tooSmallToTap(page)).toEqual([]);
 });
 
 test("the chosen mark slides over, unless motion is reduced", async ({ page }) => {

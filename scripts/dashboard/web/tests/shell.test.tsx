@@ -80,9 +80,6 @@ describe("App", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(screen.getByRole("link", { current: "page" }).textContent).toBe("Loops");
-    expect(screen.getByRole("link", { name: "See Loops on the current dashboard" }).getAttribute("href")).toBe(
-      "/legacy#loops",
-    );
     expect(document.title).toBe("Loops | Bot monitor");
   });
 

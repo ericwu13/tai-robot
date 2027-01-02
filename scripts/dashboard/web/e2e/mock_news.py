@@ -6,6 +6,7 @@ import random
 from datetime import datetime, timedelta
 
 from scripts.news_bridge.rss_scorer import EMA_DECAY, w3_session_target
+from src.news.bridge_runs import record_run
 
 HEADLINES = {
     "bullish": ["Foundry raises full-year capital spending plan", "Chip makers lead gains in New York",
@@ -108,6 +109,23 @@ def quotes(now: datetime) -> dict:
             "^HSI": row("alert", 25801.2, -1.12, 2, 1.5, shut)}}
 
 
+def _runs(bridge: str, start: datetime) -> None:
+    """A day of run logs. W4 writes none, as an older bridge; W5 is pressed by hand, never yet."""
+    minute = timedelta(minutes=1)
+    last = start - 10 * minute
+    record_run(bridge, "W1", ok=True, result="2 events, 2 forecasts", host="DEMO-PC",
+               finished_at=start.replace(hour=10, minute=0))
+    for i in reversed(range(30)):
+        record_run(bridge, "W2", ok=True, result="NQ -1.4%, SOX -2.2%", host="DEMO-PC",
+                   finished_at=start - 25 * minute - 2 * i * minute)
+    for i in reversed(range(40)):
+        bad = i in (0, 7)
+        record_run(bridge, "W3", ok=not bad, exit_code=int(bad), host="DEMO-PC",
+                   result="" if bad else "3 articles scored",
+                   error="Gemini timed out reading C:\\bridge\\news\\feeds.json" if bad else "",
+                   finished_at=last - 30 * i * minute)
+
+
 def write_news(bridge: str, start: datetime, days: list[datetime], price_at, dump) -> float:
     """What the four bridges leave behind, in ``bridge``. Returns tonight's news total."""
     minute = timedelta(minutes=1)
@@ -122,6 +140,7 @@ def write_news(bridge: str, start: datetime, days: list[datetime], price_at, dum
         "fetch_error_streak": 2, "last_fetch_error": "TWSE BFI82U HTTP 503",
         "daily": {row["date"]: row for row in chips[-12:]}})
     dump(os.path.join(bridge, "crossmarket_quotes.json"), quotes(start))
+    _runs(bridge, start)
     day = timedelta(days=1)
     dump(os.path.join(bridge, "events.json"), {"version": 1, "events": [
         {"date": f"{start:%Y-%m-%d}", "name": "FOMC minutes", "severity": "high", "sessions": ["NIGHT"]},

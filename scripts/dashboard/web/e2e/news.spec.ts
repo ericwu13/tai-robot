@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { choose, cutOff, hasColour, problems, swipeUp, tooSmallToTap } from "./helpers";
+import { choose, cutOff, hasColour, pieces, problems, swipeUp, tooSmallToTap } from "./helpers";
 
 async function open(page: Page, lang = "en", theme = "dark", more: Record<string, string> = {}) {
   await choose(page, lang, theme, more);
@@ -65,20 +65,6 @@ for (const lang of ["zh", "en"])
     });
     await expect(current.locator("#n-table tbody tr").nth(5)).toBeVisible();
 
-    /** Every piece of text and of every tooltip, without spaces, case and signs
-        that only decorate. */
-    const pieces = (page: Page, root: string) =>
-      page.locator(root).evaluate((view) => {
-        const clean = (text: string) =>
-          text.replace(/[▶▼▲●■→⚠・·,，、;；:：。.\s\ufe0f()（）|]/gu, "").toLowerCase();
-        const found: string[] = [];
-        for (const e of [view, ...view.querySelectorAll<HTMLElement>("*")] as HTMLElement[]) {
-          if (!e.checkVisibility() || e.closest(".plot, .chart, .cchart")) continue;
-          found.push(...e.title.split(/\n|・| · /));
-          found.push([...e.childNodes].map((n) => (n.nodeType === 3 ? n.textContent : "")).join(""));
-        }
-        return { found: [...new Set(found.map(clean))].filter(Boolean), whole: clean(view.textContent!) };
-      }, undefined);
     const [ours, theirs] = [await pieces(page, "main"), await pieces(current, "#news-view")];
     expect(theirs.found.length).toBeGreaterThan(300);
     const said = [ours.whole, ...ours.found].join("|");

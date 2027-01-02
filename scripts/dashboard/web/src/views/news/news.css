@@ -353,15 +353,6 @@
   color: var(--warn);
 }
 
-.key {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 16px;
-  padding: 0 20px 12px;
-  color: var(--ink-soft);
-  font-size: 0.75rem;
-}
-
 .key i {
   margin-right: 4px;
   font-style: normal;
@@ -457,7 +448,6 @@
   .drivers,
   .filters,
   .verdict,
-  .key,
   .decided,
   .quotes li,
   .shut > summary,

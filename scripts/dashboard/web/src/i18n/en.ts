@@ -282,10 +282,6 @@ export const en = {
     body: "This page could not be loaded. The dashboard may have been updated.",
     reload: "Reload",
   },
-  notYet: {
-    body: "This view has not moved here yet.",
-    open: (name: string) => `See ${name} on the current dashboard`,
-  },
 };
 
 export type Strings = typeof en;

@@ -30,6 +30,16 @@
   font-weight: 600;
 }
 
+/* A chart's or a map's signs. */
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  padding: 0 20px 12px;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
 /* Figures: as many on a line as fit. */
 
 .cells {
@@ -106,7 +116,8 @@ h3.pad {
   }
 
   .read,
-  .pad {
+  .pad,
+  .key {
     padding-right: 16px;
     padding-left: 16px;
   }

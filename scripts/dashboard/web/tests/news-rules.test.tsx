@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { texts } from "../src/i18n";
 import { newsTexts } from "../src/i18n/news";
@@ -7,13 +6,7 @@ import {
   byDate, findIssues, isShut, joinTrend, score, sentimentCap, sentimentSteps, tailOf, yi, type KnownFlows,
 } from "../src/views/news/rules";
 import { bot, fleet, flowDay, flows, pulse, trend, vote } from "./fixtures";
-
-/** A function of the current page. */
-function current(name: string) {
-  const page = readFileSync("../static/index.html", "utf8").replaceAll("\r", "");
-  const code = new RegExp(`\\nfunction ${name}\\([\\s\\S]*?\\n\\}\\n`).exec(page)![0];
-  return new Function(`${code}; return ${name}`)();
-}
+import { legacyFunction as current } from "./legacy";
 
 const bar = (time: number, close = 1): Bar => ({ time, open: 1, high: 1, low: 1, close });
 const run = (t: number, session_net: number, ghost: number | null = null): Run => ({ t, session_net, ghost });
