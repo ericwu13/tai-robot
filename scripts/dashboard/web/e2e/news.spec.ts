@@ -38,9 +38,13 @@ test("nothing sticks out at the widths in between", async ({ page }, info) => {
   test.skip(info.project.name === "phone");
   await open(page);
   await unfold(page);
-  for (const width of [320, 430, 600, 761, 820, 1000, 1121, 1180]) {
-    await page.setViewportSize({ width, height: 900 });
-    expect(await page.evaluate("document.documentElement.scrollWidth - innerWidth"), `${width}`).toBe(0);
+  // Every system has its own font; the second one is as wide as they come.
+  for (const font of ["system-ui", "Verdana, 'DejaVu Sans'"]) {
+    await page.addStyleTag({ content: `:root { --font: ${font} }` });
+    for (const width of [320, 430, 600, 761, 820, 1000, 1101, 1121, 1180]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate("document.documentElement.scrollWidth - innerWidth"), `${width}, ${font}`).toBe(0);
+    }
   }
 });
 
