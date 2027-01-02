@@ -38,7 +38,17 @@ and never used again. Nothing shows that today; 工作流程 only shows W1–W5.
   references and data ages. File paths of the host never reach a client.
 - Records kept only to be looked at (decision log, AI usage, …) are listed
   apart as 刻意不閉環, so they do not read as faults.
-- Page: `#loops`, filter, SVG map, detail of the selected loop, loop list.
+- `CRITICAL` names the outputs that, when wrong, late or ignored, send a
+  wrong order, miss a protective one, or let losses run unchecked. Each names
+  the one loop that corrects it and takes that loop's status.
+- Page: critical outputs (worst first), SVG map, selection bar, detail of the
+  selected loop, loop list. `#loops=<id>` opens a loop.
+- A click picks a loop when only one owns the step, or when the box is a
+  critical output (its own loop). A shared step lists its loops instead.
+  Arrow keys, Enter and Esc do the same.
+- One dot travels the selected loop, waits at steps done by hand, and stops at
+  the first break. It can be paused, a refresh does not restart it, and
+  reduced motion shows only the numbered steps.
 
 ## Tasks
 

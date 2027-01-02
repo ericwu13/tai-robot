@@ -288,6 +288,25 @@ def _price_check(real: int, sim: int, when: datetime | None) -> str:
     return ""
 
 
+def _handoff_marked(value) -> bool:
+    return str(value or "").strip() == "handoff"
+
+
+def _real_lots_unset(trade: dict) -> bool:
+    """True when ``real_lots`` is missing or JSON/Python null."""
+    return "real_lots" not in trade or trade.get("real_lots") is None
+
+
+def _recorded_real_fill(trade: dict) -> bool:
+    """True when a recorded real entry or exit price is > 0.
+
+    Handoff prices are not recorded broker fills; ``side_price`` reads
+    those separately and ``is_real_order`` does not treat them as proof.
+    """
+    return (_int(trade.get("real_entry_price")) > 0
+            or _int(trade.get("real_exit_price")) > 0)
+
+
 def is_real_order(trade: dict) -> bool:
     """``source == "real"``, a recorded order seq, or (legacy rows only)
     any recorded real fill price.
@@ -297,7 +316,13 @@ def is_real_order(trade: dict) -> bool:
     but its confirmation was lost (a dropped race, an OpenInterest error,
     a missed deal row).
 
-    A non-empty ``entry_order_seq`` or ``exit_order_seq`` (the
+    A paper row with no ``real_lots`` (missing or null) counts as real
+    only when it has a recorded real fill price > 0. A capped paper leg
+    that kept the shared order seqs and recorded prices 0 stays out
+    (#587). Rows with ``real_lots`` set, non-paper rows, paper rows with
+    a real price, and rows marked ``handoff`` keep the previous rule.
+
+    Otherwise a non-empty ``entry_order_seq`` or ``exit_order_seq`` (the
     SendFutureOrderCLR seq, written when the order is accepted) is proof
     on any row. That includes a position restored from an older file:
     ``seq_tracked`` stays False, but ``note_real_order_sent`` can still
@@ -317,6 +342,12 @@ def is_real_order(trade: dict) -> bool:
                 return False
         except (TypeError, ValueError):
             pass
+    if (str(trade.get("source") or "") == "paper"
+            and _real_lots_unset(trade)
+            and not _recorded_real_fill(trade)
+            and not (_handoff_marked(trade.get("entry_handoff"))
+                     or _handoff_marked(trade.get("exit_handoff")))):
+        return False
     if str(trade.get("source") or "") == "real":
         return True
     if (str(trade.get("entry_order_seq") or "").strip()
@@ -325,10 +356,6 @@ def is_real_order(trade: dict) -> bool:
     if trade.get("seq_tracked") is True:
         return False
     return bool(_int(trade.get("real_entry_price")) or _int(trade.get("real_exit_price")))
-
-
-def _handoff_marked(value) -> bool:
-    return str(value or "").strip() == "handoff"
 
 
 def handoff_charge_flags(trade: dict) -> tuple[bool, bool]:

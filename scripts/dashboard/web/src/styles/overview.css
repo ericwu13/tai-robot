@@ -274,6 +274,7 @@ select:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 0 10px;
+  max-width: 100%;
   color: var(--ink-soft);
   font-size: var(--small);
   line-height: 28px;
@@ -421,6 +422,7 @@ select:hover {
 
 table {
   width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
 }
 
@@ -582,6 +584,29 @@ summary {
   margin-bottom: 20px;
 }
 
+/* Mid widths: nowrap trip headers otherwise push the page past the window. */
+@media (max-width: 900px) {
+  th,
+  td {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  th:first-child,
+  td:first-child {
+    padding-left: 12px;
+  }
+
+  th:last-child,
+  td:last-child {
+    padding-right: 12px;
+  }
+
+  thead th {
+    white-space: normal;
+  }
+}
+
 .strategy,
 .reason {
   color: var(--ink-soft);
@@ -658,7 +683,13 @@ summary {
   }
 
   .lead-plot {
-    padding: 8px 16px;
+    padding: 8px;
+  }
+
+  /* The day, its P&L and a note have to stay on the 28px line. */
+  .chart-head {
+    gap: 0 6px;
+    font-size: 0.75rem;
   }
 
   .lead-plot .check {

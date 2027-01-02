@@ -1,0 +1,70 @@
+name: Dashboard UI
+
+# Builds and tests scripts/dashboard/web. Read-only: it never commits the
+# build back, it fails when the committed scripts/dashboard/static/app is not
+# what the source builds to.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/dashboard/**"
+      - ".github/workflows/dashboard-ui.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-ui-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: scripts/dashboard/web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: scripts/dashboard/web/.nvmrc
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # The browser tests run the real dashboard server; the font is for the
+      # zh screenshots. Chrome is already on the runner.
+      - name: Install
+        run: |
+          pip install pyyaml httpx holidays
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          npm ci --ignore-scripts
+
+      - name: Build
+        run: npm run build
+
+      - name: Committed build matches the source
+        run: |
+          git status --porcelain -- ../static/app | tee /tmp/drift
+          test ! -s /tmp/drift || { echo "::error::Run npm run build in scripts/dashboard/web and commit static/app"; exit 1; }
+
+      - name: Size budget
+        run: npm run size
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Browser tests
+        run: npm run e2e
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dashboard-screenshots
+          path: scripts/dashboard/web/test-results
+          if-no-files-found: ignore

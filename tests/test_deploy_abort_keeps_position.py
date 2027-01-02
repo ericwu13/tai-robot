@@ -13,6 +13,7 @@ The abort sites now call ``_abort_deploy(reason)``. The user's own stop
 calls ``_stop_live()`` and still flattens.
 """
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -20,6 +21,7 @@ import pytest
 
 import run_backtest as rb
 from src.backtest.broker import OrderSide, Trade
+from src.live import live_runner
 from src.live.fill_poller import FillPoller
 from src.live.live_runner import LiveRunner
 from src.live.session_store import load_session
@@ -171,10 +173,24 @@ SUBSCRIBE_ABORTS = [
 ]
 
 
+@pytest.fixture
+def mid_session_clock(monkeypatch):
+    """Pin Taipei now to mid-session.
+
+    ``_start_live_tick_subscription`` flattens an open lot in the last
+    2 minutes before a close (04:58-05:00 and 13:43-13:45 TPE). These
+    abort tests need the position still open when the abort runs.
+    """
+    monkeypatch.setattr(
+        live_runner, "_taipei_now",
+        lambda: datetime(2026, 12, 3, 9, 1, tzinfo=live_runner._TZ_TAIPEI),
+    )
+
+
 @pytest.mark.parametrize("arrange", SUBSCRIBE_ABORTS)
 @pytest.mark.parametrize("mode", ["auto", "semi_auto"])
 def test_subscribe_abort_sends_no_order_and_keeps_position(
-        tmp_path, monkeypatch, arrange, mode):
+        tmp_path, monkeypatch, arrange, mode, mid_session_clock):
     runner = _runner(tmp_path, mode)
     app, discord = _app(monkeypatch, runner, mode)
     arrange(app, monkeypatch)
@@ -195,7 +211,8 @@ def test_subscribe_abort_sends_no_order_and_keeps_position(
     assert saved["exit_levels"]["stop"] == 22400
 
 
-def test_abort_alert_names_symbol_side_qty_and_reason(tmp_path, monkeypatch):
+def test_abort_alert_names_symbol_side_qty_and_reason(
+        tmp_path, monkeypatch, mid_session_clock):
     runner = _runner(tmp_path, "auto", side="SHORT")
     app, discord = _app(monkeypatch, runner, "auto")
     app._quote_connected = False
@@ -287,7 +304,8 @@ def test_tv_warmup_error_abort_sends_no_order(tmp_path, monkeypatch):
     assert app._live_runner is None
 
 
-def test_paper_abort_keeps_the_paper_position(tmp_path, monkeypatch):
+def test_paper_abort_keeps_the_paper_position(
+        tmp_path, monkeypatch, mid_session_clock):
     runner = _runner(tmp_path, "paper")
     app, discord = _app(monkeypatch, runner, "paper", confirmed=False)
     app._quote_connected = False
@@ -300,7 +318,8 @@ def test_paper_abort_keeps_the_paper_position(tmp_path, monkeypatch):
     assert load_session(runner.session_path)["broker"]["position_size"] == 1
 
 
-def test_resume_after_abort_manages_the_position(tmp_path, monkeypatch):
+def test_resume_after_abort_manages_the_position(
+        tmp_path, monkeypatch, mid_session_clock):
     runner = _runner(tmp_path, "auto")
     app, _discord = _app(monkeypatch, runner, "auto")
     app._quote_connected = False
@@ -388,7 +407,8 @@ def test_abort_popup_comes_after_teardown(tmp_path, monkeypatch):
     assert seen == [(None, rb.LiveState.STOPPED, 1)]
 
 
-def test_abort_does_not_latch_the_daily_report(tmp_path, monkeypatch):
+def test_abort_does_not_latch_the_daily_report(
+        tmp_path, monkeypatch, mid_session_clock):
     """A keep-position abort must not burn this session's report.
 
     The debounce key is persisted. Emitting while the position stays
