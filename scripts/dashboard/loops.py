@@ -269,14 +269,16 @@ EDGES.update({
               "It sends again only after the strategy itself goes flat and then gives a new entry signal."),
         route=((4, 2), (4, 1.62), (2.2, 1.62), (2.2, 2))),
     ("guard", "halt"): Edge(
-        code=(f"{_GUARD}.on_position_unknown", f"{_COORD}._flush_halt_alert"),
+        code=(f"{_GUARD}.on_position_unknown", f"{_COORD}._flush_halt_alert",
+              f"{_COORD}._maybe_remind_halted_open_book"),
         route=((2.85, 2), (2.85, 1))),
     ("halt", "guard"): Edge(
         "human",
         code=("scripts/run_portfolio.py::clear_portfolio_halt",),
-        note=("只通知一次，之後不再提醒。停止期間不送任何單，包括停損和收盤平倉。",
-              "One alert, then no reminder. While halted no order goes out, "
-              "stops and the session-end close included."),
+        note=("停止時通知一次。實單部位還開著時，盤中每 15 分鐘再提醒。停止期間不送任何單，包括停損和收盤平倉。",
+              "One alert when it halts, then a reminder every 15 minutes of trading while a real "
+              "position is open. While halted no order goes out, stops and the session-end close "
+              "included."),
         route=((3.15, 1), (3.15, 2))),
     ("fills", "broker_check"): Edge(
         code=("src/scorecard/reconcile.py::reconcile_day",),
@@ -374,9 +376,9 @@ LOOPS: tuple[Loop, ...] = (
          ("部位無法確認時停止送單，等人檢查後解除。",
           "Orders stop when the position cannot be confirmed, until a person clears it."),
          ("guard", "halt"),
-         gap=("由人解除是刻意的設計，但只提醒一次；停止期間手上的部位沒有停損。",
-              "Clearing it by hand is by design, but there is only one alert, and an open "
-              "position has no stop while halted.")),
+         gap=("由人解除是刻意的設計。停止期間手上的部位沒有停損，只有每 15 分鐘的提醒。",
+              "Clearing it by hand is by design. While halted an open position has no stop, "
+              "only a reminder every 15 minutes.")),
     Loop("liveness", ("程式與報價存活", "Process and feed"),
          ("報價或程式停住時，重啟或通知。",
           "A stalled feed or process is restarted or reported."),
@@ -408,7 +410,8 @@ CRITICAL: dict[str, Critical] = {
         "A deeper loss does not shrink the position, and no page or alert shows it.")),
     "orders": Critical("order_result"),
     "halt": Critical("halt", (
-        "只提醒一次；停止期間部位沒有停損。", "One alert only; an open position has no stop while halted.")),
+        "停止期間部位沒有停損，只有每 15 分鐘的提醒。",
+        "While halted an open position has no stop, only a reminder every 15 minutes.")),
     "liveness": Critical("liveness", (
         "程式結束後沒有東西會重啟它。", "Nothing restarts a process that died.")),
     "strategy": Critical("evolution", (
